@@ -32,7 +32,7 @@ bool loadFont(float size) {
     const char* merge[] = {"/System/Library/Fonts/AppleSDGothicNeo.ttc"};
 #else
     const char* main[] = {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"};
-    const char* merge[] = {"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"};
+    const char* merge[] = {"/usr/share/fonts/truetype/nanum/NanumGothic.ttf"}; // the Noto CJK collection opens on its JP face
 #endif
     bool loaded = false;
     for (const char* path : main)
@@ -49,15 +49,16 @@ bool loadFont(float size) {
     mergeConfig.MergeMode = true;
     for (const char* path : merge)
         if (SDL_GetPathInfo(path, nullptr) && io.Fonts->AddFontFromFileTTF(path, size, &mergeConfig)) break;
-#if defined(_WIN32)
-    // Icon font (engine docs/TOOL_DESIGN.md section 2): Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on 10. Returns whether it loaded
-    for (const char* icons : {"C:\\Windows\\Fonts\\SegoeIcons.ttf", "C:\\Windows\\Fonts\\segmdl2.ttf"}) {
+    // Icon font (engine docs/TOOL_DESIGN.md section 2): Fluent UI System Icons beside the executable on every OS
+    // (third_party/fluent-icons, copied there by CMake)
+    {
+        const char* base = SDL_GetBasePath();
+        const std::string icons = std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf";
         ImFontConfig config;
         config.MergeMode = true;
-        config.GlyphOffset = ImVec2(0.0f, 3.0f);
-        if (SDL_GetPathInfo(icons, nullptr) && io.Fonts->AddFontFromFileTTF(icons, size, &config)) return true;
+        config.GlyphOffset = ImVec2(0.0f, 2.0f);
+        if (SDL_GetPathInfo(icons.c_str(), nullptr) && io.Fonts->AddFontFromFileTTF(icons.c_str(), size + 1.0f, &config)) return true;
     }
-#endif
     return false;
 }
 

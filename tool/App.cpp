@@ -22,15 +22,15 @@ namespace form = mktool::form;
 namespace {
 
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
-constexpr const char* kIconFolder = "\xEE\xA2\xB7";    // U+E8B7 Files
-constexpr const char* kIconLibrary = "\xEE\xA3\xB1";   // U+E8F1
-constexpr const char* kIconTree = "\xEE\xA3\xBD";      // U+E8FD
-constexpr const char* kIconInspector = "\xEE\xA7\xA9"; // U+E9E9 Properties
-constexpr const char* kIconData = "\xEE\xA3\xAF";      // U+E8EF Values
-constexpr const char* kIconCode = "\xEE\xA5\x83";      // U+E943 Source
-constexpr const char* kIconWarning = "\xEE\x9E\xBA";   // U+E7BA Problems
-constexpr const char* kIconPreview = "\xEE\x9F\xB4";   // U+E7F4
-constexpr const char* kIconLanguage = "\xEF\x8A\xB7";  // U+F2B7 LocaleLanguage
+constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder Files
+constexpr const char* kIconLibrary = "\xEE\x9D\xA2";   // library
+constexpr const char* kIconTree = "\xEF\x9E\xAE";      // text_bullet_list_tree
+constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Properties
+constexpr const char* kIconData = "\xEF\x9D\x9D";      // table Values
+constexpr const char* kIconCode = "\xEF\x8B\xAF";      // code Source
+constexpr const char* kIconWarning = "\xEF\xA1\xA9";   // warning Problems
+constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
+constexpr const char* kIconLanguage = "\xEF\x93\xB3";  // local_language LocaleLanguage
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark. Same as MkRender tool/App.cpp
@@ -125,12 +125,12 @@ constexpr Resolution kResolutions[] = {
 
 // Glyph SDF value → alpha. The engine's shader sharpens by the drawn size (sdfScale); a fixed ramp around 0.5 is enough here
 constexpr float kGlyphRamp = 5.0f;
-// Glyphs from engine docs/TOOL_DESIGN.md section 2 (Segoe Fluent Icons / MDL2 Assets)
-constexpr const char* kIconAdd = "\xEE\x9C\x90";     // U+E710
-constexpr const char* kIconRemove = "\xEE\x9C\xB8";  // U+E738 remove from a list
-constexpr const char* kIconRefresh = "\xEE\x9C\xAC"; // U+E72C
-constexpr const char* kIconCopy = "\xEE\xA3\x88";    // U+E8C8
-constexpr const char* kIconEdit = "\xEE\x9C\x8F";    // U+E70F
+// Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
+constexpr const char* kIconAdd = "\xEF\x84\x89";     // add
+constexpr const char* kIconRemove = "\xEE\xAF\x90";  // subtract remove from a list
+constexpr const char* kIconRefresh = "\xEF\x84\xBD"; // arrow_clockwise
+constexpr const char* kIconCopy = "\xEF\x8C\xAB";    // copy
+constexpr const char* kIconEdit = "\xEF\x8F\x9D";    // edit
 
 int stringCallback(ImGuiInputTextCallbackData* data) {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
