@@ -2,7 +2,7 @@
 
 Game screen UI runtime, part of the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family. Free, MIT.
 
-> **Beta (v0.x).** APIs and the `.ui` format may change between versions until v1.0. Feedback and bug reports are welcome.
+> **Beta (v0.x).** APIs and the `.ui` format may change between versions. Feedback and bug reports are welcome.
 
 Screens are text files (`.ui`, `@format ui 1`) that merge in git: a board with frames, text and images, Flex/Grid layout,
 multi-style text with SDF glyphs, SDF shapes (radii, strokes, gradients, shadows), widgets (buttons, toggles, sliders,
