@@ -341,6 +341,21 @@ void testPenpotExpected() {
           "expected pause.ui parses as an exported screen");
 }
 
+// A bad line names the file and line, and says what to use instead
+void testLoadWarnings() {
+    MemoryHost host;
+    mkui::Document doc;
+    const std::string text = "@format ui 1\nboard Main 100 100\n  frame Box\n    pading 4\n    size 10\n  end\nend\n";
+    check(!mkui::parseDocument(text, "ui/typo.ui", doc, host), "a typo is an error");
+    bool hint = false, got = false;
+    for (const std::string& e : doc.errors) {
+        hint |= e.find("ui/typo.ui(4): unknown property 'pading'; did you mean 'padding'?") != std::string::npos;
+        got |= e.find("ui/typo.ui(5): bad 'size'") != std::string::npos && e.find("(got \"size 10\")") != std::string::npos;
+    }
+    check(hint, "unknown property suggests the closest keyword");
+    check(got, "a bad value shows the line it got");
+}
+
 // <img:path> inside text: one picture quad per tag, one em tall and as wide as its aspect ratio, wrapping with the words
 void testInlineImage() {
     ImageHost host;
@@ -488,6 +503,7 @@ void testImageGradient() {
 
 int main() {
     testPenpotExpected();
+    testLoadWarnings();
     testImageGradient();
     testDocument();
     testSourceRoundTrip();
