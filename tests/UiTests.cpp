@@ -501,6 +501,87 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testStyles() {
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\n"
+                                "style button\n  size $w 40\n  fill #111111\n  radius $r\n  shadow 0 1 2 0 #000000\n  on hover fill #222222\n  button t.go\nend\n"
+                                "style danger\n  style button\n  fill #800000\nend\n"
+                                "style big\n  style button\n  size 300 80\nend\n"
+                                "style shared\n  opacity 0.5\nend\n"
+                                "number r 12\nnumber w 100\n"; // numbers after the styles that name them
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.styles.size() == 4, "theme styles load");
+
+    const std::string text = "@format ui 1\n"
+                             "# local\n"
+                             "style shared\n  # inside\n  opacity 0.25\nend\n"
+                             "style label\n  style shared\n  content styled\n  fontSize 30\nend\n"
+                             "board t 100 100\n"
+                             "  frame a\n    radius 3\n    style danger big\n    shadow 0 9 9 0 #000000\n    on hover fill #333333\n  end\n"
+                             "  text b\n    key own.key\n    style label\n  end\n"
+                             "  use c ui/part.ui\n    set inner style shared\n  end\n"
+                             "end\n";
+    host.files["ui/part.ui"] = "@format ui 1\nstyle partOnly\n  clip\nend\nboard part 10 10\n  style partOnly\n  frame inner\n    opacity 1\n  end\nend\n";
+    mkui::Document doc;
+    check(mkui::parseDocument(text, "ui/styles.ui", doc, host, &theme) && doc.nodes.size() == 5, "styled screen parses");
+    check(doc.styles.size() == 2, "the file's own styles are kept (not the component's)");
+    if (doc.nodes.size() == 5) {
+        const mkui::Node& a = doc.nodes[1];
+        check(a.visual.fill.c0.rgba == mkui::rgba(0x80, 0, 0, 255), "a shared base applies once: danger beats it after big");
+        check(a.w == 300 && a.h == 80, "a later style wins");
+        check(a.visual.radii[0] == 3, "the node's own line wins, wherever it stands");
+        check(a.visual.shadows.size() == 1 && a.visual.shadows[0].dy == 9, "own shadows replace the style's");
+        check(a.widget == mkui::WidgetKind::Button && a.action == "t.go", "a style gives behaviour");
+        check(a.states.size() == 1 && a.states[0].lines == std::vector<std::string>{"fill #333333"}, "own state line replaces the style's");
+        const mkui::Node& b = doc.nodes[2];
+        check(b.textKey == "own.key" && b.textContent.empty(), "own key replaces a style's content");
+        check(b.text.size == 30 && b.visual.opacity == 0.25f, "a screen style hides the theme's of the same name");
+        check(doc.nodes[3].clip, "a component's own style applies in it");
+        check(doc.nodes[4].visual.opacity == 0.25f, "set child style uses the outer file's styles");
+    }
+
+    auto reports = [&](const char* source, const char* expected) {
+        mkui::Document bad;
+        const bool ok = mkui::parseDocument(source, "ui/bad.ui", bad, host, &theme);
+        for (const std::string& e : bad.errors)
+            if (!ok && e.find(expected) != std::string::npos) return true;
+        for (const std::string& e : bad.errors) std::printf("  got: %s\n", e.c_str());
+        return false;
+    };
+    check(reports("board t 1 1\n  frame a\n    style nope\n  end\nend\n", "ui/bad.ui(3): no style named 'nope'"), "unknown style");
+    check(reports("style x\n  style y\nend\nstyle y\n  style x\nend\nboard t 1 1\n  style x\nend\n", "builds on itself"), "style cycle");
+    check(reports("style x\n  pading 1\nend\nboard t 1 1\nend\n", "ui/bad.ui(2): unknown property 'pading'"), "bad line in a style");
+    check(reports("style x\n  id 5\nend\nboard t 1 1\nend\n", "belongs to a node"), "id in a style");
+    check(reports("style x\nend\nstyle x\nend\nboard t 1 1\nend\n", "defined twice"), "style defined twice");
+    check(reports("board t 1 1\nend\nstyle x\nend\n", "styles go above the board"), "style below the board");
+    check(reports("board t 1 1\n  on hover style button\nend\n", "not in a state"), "style in a state");
+    check(reports("style x\n  opacity 1\n", "style without end"), "style without end");
+
+    mkui::Source source;
+    std::string error;
+    check(mkui::parseSource(text, source, &error) && mkui::writeSource(source) == text, "styles survive the source round trip");
+    check(!mkui::parseSource("style x\nboard t 1 1\n", source, &error), "unclosed style is a source error");
+    check(mkui::parseSource(text, source, &error), "source again");
+    const mkui::SourceNode* a = mkui::findNode(source, {0});
+    std::string value;
+    check(a && mkui::getStyledProperty(*a, "size", doc, theme, value) && value == "300 80", "styled property comes from the style");
+    check(a && mkui::getStyledProperty(*a, "radius", doc, theme, value) && value == "3", "styled property prefers the own line");
+
+    // A frame turned into a component takes the file's styles it names (and their bases) along
+    const std::string screen = "@format ui 1\nstyle base\n  radius 4\nend\nstyle card\n  style base\n  fill #101010\nend\nstyle other\n  clip\nend\n"
+                               "board s 100 100\n  frame box\n    style card\n    size 10 10\n  end\nend\n";
+    mkui::Source component;
+    check(mkui::parseSource(screen, source, &error) && mkui::extractComponent(source, {0}, "box", "ui/components/box.ui", 10, 10, component),
+          "extract a styled frame");
+    host.files["ui/components/box.ui"] = mkui::writeSource(component);
+    mkui::Document used;
+    check(mkui::parseDocument(mkui::writeSource(source), "ui/s.ui", used, host, &theme) && used.nodes.size() == 2 &&
+              used.nodes[1].visual.radii[0] == 4 && used.nodes[1].visual.fill.c0.rgba == mkui::rgba(0x10, 0x10, 0x10, 255),
+          "the component keeps its look");
+    check(host.files["ui/components/box.ui"].find("style other") == std::string::npos, "unused styles stay behind");
+}
+
 int main() {
     testPenpotExpected();
     testLoadWarnings();
@@ -515,6 +596,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testStyles();
     std::printf("mkui %s: %d checks, %d failed\n", MKUI_VERSION, checks, failures);
     return failures == 0 ? 0 : 1;
 }

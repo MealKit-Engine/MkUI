@@ -168,6 +168,7 @@ private:
     Source m_source;          // last text that parsed
     std::string m_sourceError;
     Document m_doc;           // m_text as the runtime reads it (for node boxes ↔ source paths)
+    Theme m_theme;            // the project's, as read with m_doc (its styles show in the properties)
     std::vector<Path> m_docPaths;
     Path m_selected;
     bool m_hasSelection = false;

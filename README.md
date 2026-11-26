@@ -5,7 +5,7 @@ Game screen UI runtime, part of the [MealKit](https://github.com/MealKit-Engine/
 > **Beta (v0.x).** APIs and the `.ui` format may change between versions. Feedback and bug reports are welcome.
 
 Screens are text files (`.ui`, `@format ui 1`) that merge in git: a board with frames, text and images, Flex/Grid layout,
-multi-style text with SDF glyphs, SDF shapes (radii, strokes, gradients, shadows), widgets (buttons, toggles, sliders,
+named styles, multi-style text with SDF glyphs, SDF shapes (radii, strokes, gradients, shadows), widgets (buttons, toggles, sliders,
 selects, lists, scroll, text inputs), keyboard/gamepad focus, themes, components and world-space UI. Values are bound one
 way to view models through a `Binder` the host implements; input widgets write back and fire actions.
 
@@ -22,6 +22,37 @@ ui.update(input, viewport, dt);
 for (const mkui::Action& a : ui.actions()) { /* "menu.start" ... */ }
 draw(ui.render());
 ```
+
+## Styles
+
+A style is a named group of property lines. Shared ones go in `ui/theme.ui`, ones for a single screen or component above its
+`board`. A node takes them with `style <name> [name...]`:
+
+```
+style button
+  radius $radius
+  fill $button
+  on hover fill $buttonHover
+end
+style danger
+  style button            # builds on another style
+  fill #802020
+end
+
+board menu 1920 1080
+  frame quit
+    style danger
+    size 260 56           # the node's own lines win over its styles
+  end
+end
+```
+
+Order of precedence, lowest first: a style's bases, the style, later names on the line, the node's own lines. A later layer
+replaces the earlier lines of the same property (`shadow` lines as a set, `span <n>` per tag, `on <state> <property>` per
+state, `key`/`content` together, one widget). A style used twice applies once. Flags (`hidden`, `clip`, `absolute`,
+`underline`, `strike`) can't be unset. A screen's style hides the theme's style of the same name in that file; theme styles
+only build on theme styles. A state line from a style (`on hover fill`) still beats the node's plain `fill` while hovered.
+Styles apply only where they are named, and `id`/`set` lines can't be in one. `set <child> style <name>` works on a `use`.
 
 ## Drawing
 
@@ -65,6 +96,8 @@ files the game reads as they are.
   the anchor grid with stretch and scale (`constraints`), children's layout, justify, align, gap, padding, fill and text
   color, radius, opacity, text content, font size, font and image pickers (`assets/fonts`, `assets/ui`, `assets/textures`)
   and behaviour (button, toggle, slider, list, scroll, text input with their words). `$token` values show as text.
+  **Styles** picks the node's styles; the other rows show the value the node ends up with, and editing one writes the node's
+  own line. Style blocks themselves are edited in **Source** (theme styles in `theme.ui` with a text editor).
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
   theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), Shift snaps to 10 units, one drag is one undo step. With
   **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**. Orange boxes are cut text.
@@ -112,7 +145,7 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 
 ## Planned (MealKit ROADMAP "UI 2")
 
-A XAML-like layer: data binding (one-way/two-way, converters), styles and control templates, triggers and state
-animations, resource dictionaries. Own format; no `.xaml` compatibility is promised.
+A XAML-like layer (named styles are in): data binding (one-way/two-way, converters), control templates, triggers and
+state animations, resource dictionaries. Own format; no `.xaml` compatibility is promised.
 
 Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).

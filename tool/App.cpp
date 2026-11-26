@@ -462,9 +462,8 @@ void App::textChanged() {
     } else m_sourceError = error;
     m_host.quiet = true;
     m_doc = Document{};
-    Theme theme; // number tokens ($gap) need it, as in the runtime
-    loadTheme(theme, m_host);
-    parseDocument(m_text, m_file, m_doc, m_host, &theme); // keeps what it read even with errors
+    loadTheme(m_theme, m_host); // number tokens ($gap) and styles need it, as in the runtime
+    parseDocument(m_text, m_file, m_doc, m_host, &m_theme); // keeps what it read even with errors
     m_host.quiet = false;
     m_docPaths = m_sourceError.empty() ? mapDocumentNodes(m_source, m_doc) : std::vector<Path>{};
     if (m_hasSelection && !findNode(m_source, m_selected)) m_hasSelection = false;
@@ -849,9 +848,11 @@ bool App::drawInspector(SourceNode& node) {
     std::string value;
     auto set = [&](const char* key, const std::string& v) { setProperty(node, key, v), changed = true; };
     auto unset = [&](const char* key) { changed |= removeProperty(node, key); };
+    // What the node ends up with (its styles under its own lines). set and unset only touch its own lines
+    auto get = [&](const SourceNode& n, const char* key, std::string& v) { return getStyledProperty(n, key, m_doc, m_theme, v); };
     auto combo = [&](const char* label, const char* key, const char* const* options, size_t count) {
         std::string v;
-        const bool has = getProperty(node, key, v);
+        const bool has = get(node, key, v);
         form::label(label);
         if (ImGui::BeginCombo((std::string("##") + key).c_str(), has ? v.c_str() : tr("(default)"))) {
             if (ImGui::Selectable(tr("(default)"), !has) && has) unset(key);
@@ -862,7 +863,7 @@ bool App::drawInspector(SourceNode& node) {
     };
     auto number = [&](const char* label, const char* key, float fallback, float speed, float lo, float hi, const char* format) {
         std::string v;
-        const bool has = getProperty(node, key, v);
+        const bool has = get(node, key, v);
         std::vector<float> n = has ? numbers(v) : std::vector<float>{fallback};
         form::label(label);
         if (n.size() != 1) {
@@ -878,21 +879,21 @@ bool App::drawInspector(SourceNode& node) {
     bool placedByLayout = false;
     if (!m_selected.empty()) {
         const Path up(m_selected.begin(), m_selected.end() - 1);
-        if (const SourceNode* p = findNode(m_source, up)) placedByLayout = getProperty(*p, "layout", parentLayout);
+        if (const SourceNode* p = findNode(m_source, up)) placedByLayout = get(*p, "layout", parentLayout);
     }
 
     // ---- Layout: position, size modes, anchors
     form::section(tr("Layout"));
     if (placedByLayout) ImGui::TextDisabled(tr("Placed by the parent's layout (%s)"), words(parentLayout).empty() ? "" : words(parentLayout)[0].c_str());
     else if (node.kind != "board") {
-        std::vector<float> pos = getProperty(node, "pos", value) ? numbers(value) : std::vector<float>{0.0f, 0.0f};
+        std::vector<float> pos = get(node, "pos", value) ? numbers(value) : std::vector<float>{0.0f, 0.0f};
         if (pos.size() == 2) {
             form::label(tr("Position"));
             if (ImGui::DragFloat2("##pos", pos.data(), 1.0f, 0.0f, 0.0f, "%.0f")) set("pos", num(std::round(pos[0])) + " " + num(std::round(pos[1])));
         }
     }
-    if (node.kind != "board" && (node.kind != "use" || getProperty(node, "size", value))) {
-        std::vector<std::string> parts = getProperty(node, "size", value) ? words(value) : std::vector<std::string>{};
+    if (node.kind != "board" && (node.kind != "use" || get(node, "size", value))) {
+        std::vector<std::string> parts = get(node, "size", value) ? words(value) : std::vector<std::string>{};
         const bool text = node.kind == "text";
         if (parts.size() != 2)
             parts = {text ? "hug" : num(hasBox ? std::round(drawn.w) : 100.0f), text ? "hug" : num(hasBox ? std::round(drawn.h) : 100.0f)};
@@ -932,7 +933,7 @@ bool App::drawInspector(SourceNode& node) {
     }
     if (!placedByLayout && node.kind != "board") {
         // Anchor: 3x3 grid (which edge or center it stays attached to), with stretch/scale per axis beside it
-        std::vector<std::string> c = getProperty(node, "constraints", value) ? words(value) : std::vector<std::string>{};
+        std::vector<std::string> c = get(node, "constraints", value) ? words(value) : std::vector<std::string>{};
         if (c.size() != 2) c = {"left", "top"};
         auto write = [&] {
             if (c[0] == "left" && c[1] == "top") unset("constraints");
@@ -981,7 +982,7 @@ bool App::drawInspector(SourceNode& node) {
     // ---- Children's layout (frames and the board)
     if (node.kind == "frame" || node.kind == "board") {
         std::string layout;
-        const bool hasLayout = getProperty(node, "layout", layout);
+        const bool hasLayout = get(node, "layout", layout);
         const std::vector<std::string> parts = words(layout);
         const std::string kind = parts.empty() ? std::string() : parts[0];
         form::label(tr("Children"));
@@ -1013,7 +1014,7 @@ bool App::drawInspector(SourceNode& node) {
             number(tr("Gap"), "gap", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         }
         std::string pad;
-        std::vector<float> p = getProperty(node, "padding", pad) ? numbers(pad) : std::vector<float>{0.0f};
+        std::vector<float> p = get(node, "padding", pad) ? numbers(pad) : std::vector<float>{0.0f};
         if (p.size() == 2) p = {p[0], p[1], p[0], p[1]};
         if (p.size() == 1) p = {p[0], p[0], p[0], p[0]};
         form::label(tr("Padding"));
@@ -1030,9 +1031,41 @@ bool App::drawInspector(SourceNode& node) {
     }
 
     // ---- Style
-    if (node.kind != "board" || getProperty(node, "fill", value)) form::section(tr("Style"));
+    std::vector<std::string> styleNames; // what the node can name: the file's, then the theme's others
+    for (const std::vector<Style>* list : {&m_doc.styles, &m_theme.styles})
+        for (const Style& s : *list)
+            if (std::find(styleNames.begin(), styleNames.end(), s.name) == styleNames.end()) styleNames.push_back(s.name);
+    std::vector<std::string> used; // from every "style" line of the node
+    for (const SourceItem& item : node.items) {
+        const std::vector<std::string> w = words(item.line);
+        if (item.child < 0 && !w.empty() && w[0] == "style") used.insert(used.end(), w.begin() + 1, w.end());
+    }
+    for (const std::string& n : used) // unknown ones too, so they can be taken off
+        if (std::find(styleNames.begin(), styleNames.end(), n) == styleNames.end()) styleNames.push_back(n);
+    if (node.kind != "board" || !styleNames.empty() || get(node, "fill", value)) form::section(tr("Style"));
+    if (!styleNames.empty()) {
+        std::string joined;
+        for (const std::string& n : used) joined += (joined.empty() ? "" : " ") + n;
+        form::label(tr("Styles"));
+        if (ImGui::BeginCombo("##styles", used.empty() ? tr("(none)") : joined.c_str(), ImGuiComboFlags_HeightLarge)) {
+            for (const std::string& n : styleNames) {
+                const auto at = std::find(used.begin(), used.end(), n);
+                if (!ImGui::Selectable(n.c_str(), at != used.end(), ImGuiSelectableFlags_NoAutoClosePopups)) continue;
+                std::vector<std::string> next = used;
+                if (at != used.end()) next.erase(next.begin() + (at - used.begin()));
+                else next.push_back(n);
+                std::string line;
+                for (const std::string& name : next) line += (line.empty() ? "" : " ") + name;
+                if (next.empty()) unset("style");
+                else set("style", line);
+                break; // the list changed
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("%s", tr("Named property groups from the theme or above the board. Later ones win; the node's own settings win over all"));
+    }
     for (const char* key : {"fill", "color"}) {
-        if (!getProperty(node, key, value)) continue;
+        if (!get(node, key, value)) continue;
         const char* label = key == std::string("fill") ? tr("Fill") : tr("Text color");
         float rgba[4];
         form::label(label);
@@ -1045,7 +1078,7 @@ bool App::drawInspector(SourceNode& node) {
         }
     }
     if (node.kind != "board" && node.kind != "use") {
-        if (!getProperty(node, "fill", value) && node.kind == "frame") {
+        if (!get(node, "fill", value) && node.kind == "frame") {
             form::label(tr("Fill"));
             if (ImGui::Button(tr("Add fill"))) set("fill", "#FFFFFF33");
         }
@@ -1064,14 +1097,14 @@ bool App::drawInspector(SourceNode& node) {
     if (node.kind == "text") {
         form::section(tr("Text"));
         std::string content;
-        if (getProperty(node, "content", content)) {
+        if (get(node, "content", content)) {
             ImGui::SetNextItemWidth(-1);
             if (inputLine("##content", content)) set("content", content);
             ImGui::SetItemTooltip(tr("{field} inserts a view model value"));
-        } else if (getProperty(node, "key", content)) ImGui::TextDisabled(tr("Translated text: key %s"), content.c_str());
+        } else if (get(node, "key", content)) ImGui::TextDisabled(tr("Translated text: key %s"), content.c_str());
         number(tr("Font size"), "fontSize", 24.0f, 0.25f, 1.0f, 1000.0f, "%.0f");
         std::string font;
-        const bool hasFont = getProperty(node, "font", font);
+        const bool hasFont = get(node, "font", font);
         form::label(tr("Font"));
         if (ImGui::BeginCombo("##font", hasFont ? font.c_str() : tr("(default)"))) {
             if (ImGui::Selectable(tr("(default)"), !hasFont) && hasFont) unset("font");
@@ -1081,7 +1114,7 @@ bool App::drawInspector(SourceNode& node) {
             ImGui::EndCombo();
         }
         combo(tr("Text align"), "textAlign", kTextAlign, std::size(kTextAlign));
-        if (!getProperty(node, "color", value)) {
+        if (!get(node, "color", value)) {
             form::label(tr("Text color"));
             if (ImGui::Button(tr("Set text color"))) set("color", "#FFFFFF");
         }
@@ -1089,7 +1122,7 @@ bool App::drawInspector(SourceNode& node) {
     if (node.kind == "image") {
         form::section(tr("Image"));
         std::string src;
-        const bool has = getProperty(node, "src", src);
+        const bool has = get(node, "src", src);
         form::label(tr("Image file"));
         if (ImGui::BeginCombo("##src", has ? src.c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) {
             if (m_imageFiles.empty()) ImGui::TextDisabled(tr("No pictures in assets/ui or assets/textures yet"));
@@ -1117,7 +1150,7 @@ bool App::drawInspector(SourceNode& node) {
         int current = -1;
         std::string line;
         for (int i = 0; i < static_cast<int>(std::size(kinds)); ++i)
-            if (getProperty(node, kinds[i].key, line)) {
+            if (get(node, kinds[i].key, line)) {
                 current = i;
                 break;
             }
@@ -1353,15 +1386,16 @@ const Widget kWidgets[] = {
 
 // Where a new node may go inside: the board, or a frame with a layout that isn't itself a widget (a button, a toggle row, a text
 // box). Anything else gets the node beside it, so Button twice gives two buttons, not a button in a button
-bool isContainer(const SourceNode& n) {
+bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme) {
     if (n.kind == "board") return true;
     std::string v;
-    if (n.kind != "frame" || !getProperty(n, "layout", v)) return false;
+    auto get = [&](const SourceNode& at, const char* key, std::string& out) { return getStyledProperty(at, key, doc, theme, out); };
+    if (n.kind != "frame" || !get(n, "layout", v)) return false;
     for (const char* w : {"button", "toggle", "slider", "select", "list"})
-        if (getProperty(n, w, v)) return false;
+        if (get(n, w, v)) return false;
     for (const SourceNode& c : n.children)
         for (const char* w : {"toggle", "textInput", "widthRatio", "select"})
-            if (getProperty(c, w, v)) return false;
+            if (get(c, w, v)) return false;
     return true;
 }
 
@@ -1382,7 +1416,7 @@ void App::dropNode(SourceNode node, float lx, float ly) {
     for (const NodeBox& b : boxes) {
         if (!b.visible || b.node >= m_docPaths.size() || lx < b.x || ly < b.y || lx >= b.x + b.w || ly >= b.y + b.h) continue;
         const SourceNode* n = findNode(m_source, m_docPaths[b.node]);
-        if (!n || !isContainer(*n)) continue;
+        if (!n || !isContainer(*n, m_doc, m_theme)) continue;
         if (!best || b.depth >= best->depth) best = &b;
     }
     const Path parent = best ? m_docPaths[best->node] : Path{};
@@ -1411,12 +1445,12 @@ void App::insertNode(SourceNode node, const Path* parent, const float* pos) {
         const SourceNode* p = findNode(m_source, *parent);
         if (!p) return;
         std::string layout;
-        if (pos && !getProperty(*p, "layout", layout)) // free layout: where it was dropped
+        if (pos && !getStyledProperty(*p, "layout", m_doc, m_theme, layout)) // free layout: where it was dropped
             setProperty(node, "pos", std::to_string(static_cast<int>(std::lround(pos[0]))) + " " + std::to_string(static_cast<int>(std::lround(pos[1]))));
         into = *parent;
     } else if (m_hasSelection) {
         const SourceNode* sel = findNode(m_source, m_selected);
-        if (sel && isContainer(*sel)) into = m_selected;
+        if (sel && isContainer(*sel, m_doc, m_theme)) into = m_selected;
         else if (!m_selected.empty()) {
             into.assign(m_selected.begin(), m_selected.end() - 1);
             at = m_selected.back() + 1;
@@ -2029,7 +2063,7 @@ void App::startDrag(int kind, int handle, float mx, float my) {
     std::string value;
     std::vector<std::string> w;
     m_startPos[0] = m_startPos[1] = 0.0f;
-    const bool hasPos = getProperty(*n, "pos", value) && (w = words(value)).size() == 2 && toNumber(w[0], m_startPos[0]) &&
+    const bool hasPos = getStyledProperty(*n, "pos", m_doc, m_theme, value) && (w = words(value)).size() == 2 && toNumber(w[0], m_startPos[0]) &&
                         toNumber(w[1], m_startPos[1]);
     if (kind == 1 && !hasPos) {
         m_drag = 0;
@@ -2041,7 +2075,7 @@ void App::startDrag(int kind, int handle, float mx, float my) {
         return;
     }
     m_startSize[0] = b.w, m_startSize[1] = b.h; // hug/fill/$token start from the drawn size
-    if (getProperty(*n, "size", value)) {
+    if (getStyledProperty(*n, "size", m_doc, m_theme, value)) {
         w = words(value);
         for (size_t i = 0; i < 2 && i < w.size(); ++i) toNumber(w[i], m_startSize[i]);
     }
@@ -2067,7 +2101,7 @@ void App::applyDrag(float dx, float dy, bool snap) {
             h = bottom - y;
         }
         std::string value;
-        std::vector<std::string> size = getProperty(*n, "size", value) ? words(value) : std::vector<std::string>{};
+        std::vector<std::string> size = getStyledProperty(*n, "size", m_doc, m_theme, value) ? words(value) : std::vector<std::string>{};
         size.resize(2, "hug");
         if (m_handle & 3) size[0] = whole(std::max(w, 1.0f));
         if (m_handle & 12) size[1] = whole(std::max(h, 1.0f));
