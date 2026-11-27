@@ -1,7 +1,7 @@
 # mkui: game UI runtime (MkUI): .ui reading, layout, text, view model binding -> 2D quads. No engine headers; the host gives
 # files, strings, image decoding, atlas upload and view model access (mkui/Host.h) and draws the quads (mkui/Ui.h).
 # Built standalone it includes tests and the MkUI Designer (tool/); added by another project with add_subdirectory, only the library.
-#   cmake -S . -B build && cmake --build build && ctest --test-dir build
+#   cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 # Values the including side can set (defaults to this repo's third_party/):
 #   MKUI_STB_DIR          folder containing stb_truetype.h (the implementation is compiled here)
 #   MKUI_MKCONTRACT_DIR   mkcontract source folder, used only if no mkcontract target exists yet ("@format ui N" lines)

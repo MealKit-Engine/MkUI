@@ -121,7 +121,7 @@ MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 
 
 The preview is close to the engine's SDF look but not the same (linear shadow falloff, image brightness not applied, a
 fixed glyph edge). The MealKit editor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
-`build/bin`) are in `%LOCALAPPDATA%\MealKit\tools\ui\`, or with `--tool-path build/bin`. `-DMKUI_BUILD_TOOL=OFF` skips it.
+`build/<os>/bin`) are in `%LOCALAPPDATA%\MealKit\tools\ui\`, or with `--tool-path build/<os>/bin`. `-DMKUI_BUILD_TOOL=OFF` skips it.
 
 
 ### Penpot plugin
@@ -137,7 +137,7 @@ unless asked. Without the Designer the panel downloads a zip instead. Changing t
 ## Build
 
 ```
-cmake -S . -B build && cmake --build build && ctest --test-dir build
+cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 ```
 
 Added to another project with `add_subdirectory`, only the library is built (no tests, no Designer). `MKUI_STB_DIR` and `MKUI_MKCONTRACT_DIR`
