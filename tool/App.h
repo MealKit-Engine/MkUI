@@ -8,6 +8,8 @@
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
 
+#include <mkkit/Shell.h>
+
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
 
@@ -54,7 +56,8 @@ public:
         std::string list; // the list field whose rows hold it (empty: the screen's model)
         ValueKind kind;
     };
-    bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution);
+    bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir);
+    mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void shutdown();
     void frame(double dt); // between ImGui NewFrame and Render
     void requestQuit() { m_quitAsked = true; }
@@ -91,6 +94,15 @@ private:
     void snapshot();
     void undo(bool redo);
     bool guardUnsaved(int next); // true if there's nothing to lose; otherwise asks and remembers what to do next
+
+    // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
+    void buildCommands(const std::string& userDir);
+    void paletteItems(const char* query, const mkkit::Palette::Add& add);
+    void openProjectDialog();
+    bool canEditNode() const; // a node other than the board is selected and the source can be edited
+    void deleteNode();
+    mkkit::Shell m_shell;
+    bool m_treeFocused = false, m_previewHovered = false; // where Delete and F act
 
     void drawMenu();
     void drawStart();

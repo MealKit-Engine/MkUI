@@ -168,6 +168,16 @@ constexpr mkkit::Translation kKorean[] = {
     {"Library", "라이브러리"},
     {"Values", "값"},
     {"Preview", "미리보기"},
+    {"View", "보기"},
+    {"Fit preview", "미리보기 맞추기"},
+    {"Preview (fixed)", "미리보기 (고정)"},
+    {"Zoom", "확대·축소"},
+    {"Wheel", "휠"},
+    {"Pan", "화면 이동"},
+    {"Middle drag, Space + left drag", "가운데 버튼 끌기, Space + 왼쪽 끌기"},
+    {"Snap to 10", "10 단위로 맞추기"},
+    {"Shift", "Shift"},
+    {"Screen", "화면"},
 };
 
 } // namespace

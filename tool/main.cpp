@@ -1,5 +1,6 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
-//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--follow] [--resolution N] [--lang ko|en] [--frames N --capture <png>]
+//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--follow] [--resolution N] [--lang ko|en]
+//         [--command <name>] [--palette <text>] [--frames N --capture <png>]
 #include "App.h"
 
 
@@ -41,7 +42,8 @@ int main(int argc, char** argv) {
         app.window = host.window;
         app.iconFont = host.iconFont;
         app.languageOverride = common.lang;
-        app.init(host.renderer, project, file, resolution);
+        app.init(host.renderer, project, file, resolution, common.userDir("MkUI"));
+        app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.select.empty() && !app.selectByName(common.select)) SDL_Log("No node named %s", common.select.c_str());
         if (zoom > 0.0f) app.setZoom(zoom);
         if (!show.empty()) app.showWindow(show);

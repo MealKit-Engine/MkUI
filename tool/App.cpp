@@ -3,6 +3,7 @@
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
+#include <mkkit/FuzzyMatch.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
@@ -193,7 +194,8 @@ bool DesignerHost::loadStrings(const std::string& language) {
 
 // ---------------------------------------------------------------- App
 
-bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution) {
+bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir) {
+    buildCommands(userDir);
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_renderer = renderer;
@@ -478,12 +480,7 @@ void App::frame(double dt) {
     checkExternalChange();
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
-    ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantTextInput && io.KeyCtrl) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z)) undo(io.KeyShift);
-        if (ImGui::IsKeyPressed(ImGuiKey_Y)) undo(true);
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S)) save();
+    m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 
     const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
     if (!m_layoutDone) {
@@ -533,20 +530,102 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderFinish(dockspace);
 }
 
+void App::buildCommands(const std::string& userDir) {
+    const auto project = [this] { return !m_project.empty(); };
+    const auto open = [this] { return !m_file.empty(); };
+    const auto window = [project](const char* name, const char* id) {
+        return mkkit::Command{.name = name, .enabled = project, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    };
+    using namespace mkkit::keys;
+    m_shell.setup(&tr, userDir, iconFont, {
+        {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
+        {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
+        {.name = trn("Save"), .chord = kSave, .enabled = open, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
+        {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
+        {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return !m_undo.empty(); }, .run = [this] { undo(false); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return !m_redo.empty(); }, .run = [this] { undo(true); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
+         .section = trn("Edit"), .keysApply = [this] { return m_treeFocused || m_previewHovered; }},
+        {.name = trn("Make component"),
+         .enabled = [this] {
+             const SourceNode* sel = canEditNode() ? findNode(m_source, m_selected) : nullptr;
+             return sel && sel->kind == "frame";
+         },
+         .run = [this] { m_nameDialog = 2; }, .section = trn("Edit")},
+        {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
+         .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
+        {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
+        window(trn("Files"), "###Files"),
+        window(trn("Library"), "###Library"),
+        window(trn("Tree"), "###Tree"),
+        window(trn("Properties"), "###Properties"),
+        window(trn("Values"), "###Values"),
+        window(trn("Source"), "###Source"),
+        window(trn("Problems"), "###Problems"),
+        window(trn("Preview"), "###Preview"),
+    });
+    m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
+    m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")}};
+}
+
+void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
+    for (const std::string& f : m_files)
+        add(f.substr(3), tr("Screen"),
+            [this, f] {
+                if (f == m_file) return;
+                m_pendingFile = f;
+                if (guardUnsaved(2)) openFile(f);
+            },
+            mkkit::fuzzyScore(f, query));
+}
+
+void App::openProjectDialog() { SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), nullptr, false); }
+
+bool App::canEditNode() const {
+    return !m_file.empty() && m_sourceError.empty() && !m_source.exported && m_hasSelection && !m_selected.empty();
+}
+
+void App::deleteNode() {
+    if (!canEditNode()) return;
+    snapshot();
+    removeNode(m_source, m_selected);
+    m_hasSelection = false;
+    sourceEdited();
+}
+
 void App::drawMenu() {
     if (!ImGui::BeginMainMenuBar()) return;
+    mkkit::Commands& c = m_shell.commands;
     if (ImGui::BeginMenu(tr("File"))) {
-        if (ImGui::MenuItem(tr("Open project folder..."))) SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), nullptr, false);
-        if (ImGui::MenuItem(tr("New screen..."), nullptr, false, !m_project.empty())) m_nameDialog = 1;
-        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, !m_file.empty())) save();
-        if (ImGui::MenuItem(tr("Reload from disk"), nullptr, false, !m_file.empty())) reloadFromDisk();
+        c.menuItem("Open project folder...");
+        c.menuItem("New screen...");
+        c.menuItem("Save");
+        c.menuItem("Reload from disk");
+        c.menuItem("Refresh");
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Quit"))) requestQuit();
+        c.menuItem("Quit");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Edit"))) {
-        if (ImGui::MenuItem(tr("Undo"), "Ctrl+Z", false, !m_undo.empty())) undo(false);
-        if (ImGui::MenuItem(tr("Redo"), "Ctrl+Y", false, !m_redo.empty())) undo(true);
+        c.menuItem("Undo");
+        c.menuItem("Redo");
+        ImGui::Separator();
+        c.menuItem("Delete node");
+        c.menuItem("Make component");
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("View"))) {
+        c.menuItem("Command Palette");
+        c.menuItem("Keyboard Shortcuts");
+        ImGui::Separator();
+        c.menuItem("Fit preview");
+        c.menuItem("Interact", m_interact);
+        ImGui::Separator();
+        for (const char* name : {"Files", "Library", "Tree", "Properties", "Values", "Source", "Problems", "Preview"}) c.menuItem(name);
         ImGui::EndMenu();
     }
     if (!m_project.empty()) {
@@ -596,7 +675,7 @@ void App::drawStart() {
     ImGui::TextDisabled(tr("Edits a project's assets/ui/*.ui. The game reads the same files."));
     ImGui::Spacing();
     ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (ImGui::Button(tr("Open project folder..."))) SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), nullptr, false);
+    if (ImGui::Button(tr("Open project folder..."))) openProjectDialog();
     ImGui::PopFont();
     if (!m_status.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", m_status.c_str());
     ImGui::End();
@@ -657,6 +736,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
 
 void App::drawTree() {
     ImGui::Begin(panelTitle(kIconTree, "Tree").c_str());
+    m_treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_file.empty()) ImGui::TextDisabled(tr("Open a file"));
     else if (m_source.root.children.empty()) ImGui::TextDisabled(tr("No board"));
     else {
@@ -664,12 +744,7 @@ void App::drawTree() {
         ImGui::BeginDisabled(!editable);
         const SourceNode* sel = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
         ImGui::BeginDisabled(!sel || m_selected.empty());
-        if (iconButton(kIconRemove, tr("Delete node"), true)) {
-            snapshot();
-            removeNode(m_source, m_selected);
-            m_hasSelection = false;
-            sourceEdited();
-        }
+        if (iconButton(kIconRemove, tr("Delete node"), true)) deleteNode();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!sel || sel->kind != "frame" || m_selected.empty());
@@ -1534,7 +1609,7 @@ void App::drawNameDialog() {
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button(tr("Cancel")) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -2069,6 +2144,7 @@ void App::drawPreview(double dt) {
     ImGui::InvisibleButton("##preview", ImVec2(std::max(avail.x, 1.0f), std::max(avail.y, 1.0f)),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
+    m_previewHovered = hovered;
     SourceNode dropped; // a library item let go over the preview
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MKUI_WIDGET")) {
@@ -2122,7 +2198,6 @@ void App::drawPreview(double dt) {
         m_panX += (mouse.x - c.x) * (1.0f - k);
         m_panY += (mouse.y - c.y) * (1.0f - k);
     }
-    if (hovered && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F)) m_zoom = 1.0f, m_panX = m_panY = 0.0f;
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) startDrag(3, 0, mouse.x, mouse.y);
 
     // Selected box and its handles
