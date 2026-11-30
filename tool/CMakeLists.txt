@@ -18,11 +18,15 @@ add_library(mkui_imgui STATIC
 target_include_directories(mkui_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
 target_link_libraries(mkui_imgui PUBLIC SDL3::SDL3-static)
 
+# Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
+set(MKKIT_IMGUI_TARGET mkui_imgui)
+set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
+add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
+
 add_executable(MkUI WIN32 main.cpp App.h App.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
-target_link_libraries(MkUI PRIVATE mkui mkui_imgui mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
+target_link_libraries(MkUI PRIVATE mkui mkui_imgui mkkit mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
     target_link_libraries(MkUI PRIVATE ws2_32) # Penpot plugin server sockets
-    target_link_libraries(MkUI PRIVATE dwmapi) # editor-colored title bar
 endif()
 # Penpot plugin files (penpot-plugin/dist, committed) next to the exe as penpot/: the Designer serves them
 add_custom_command(TARGET MkUI POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/../penpot-plugin/dist ${CMAKE_BINARY_DIR}/bin/penpot)
@@ -41,7 +45,7 @@ if(MKUI_BUILD_TESTS)
     # Every tr() text of the app has its Korean line (engine docs/TOOL_DESIGN.md section 4)
     add_executable(mkui_strings_test ../tests/StringsTest.cpp Strings.cpp)
     target_include_directories(mkui_strings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(mkui_strings_test PRIVATE mkcontract)
+    target_link_libraries(mkui_strings_test PRIVATE mkkit_strings)
     target_compile_definitions(mkui_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(MSVC)
         target_compile_options(mkui_strings_test PRIVATE /W4 /permissive- /utf-8)
