@@ -3,6 +3,7 @@
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 
@@ -594,7 +595,9 @@ void App::drawStart() {
     ImGui::TextUnformatted((std::string(tr("MkUI Designer")) + " " MKUI_VERSION).c_str());
     ImGui::TextDisabled(tr("Edits a project's assets/ui/*.ui. The game reads the same files."));
     ImGui::Spacing();
+    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
     if (ImGui::Button(tr("Open project folder..."))) SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), nullptr, false);
+    ImGui::PopFont();
     if (!m_status.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", m_status.c_str());
     ImGui::End();
 }
