@@ -1,4 +1,5 @@
 #include "App.h"
+#include "ColorPicker.h"
 #include "Form.h"
 #include "Strings.h"
 
@@ -822,6 +823,11 @@ std::string hex(const float rgba[4], bool alpha) {
     return buf;
 }
 
+// Every color field: the picker has OKLab and OKLCH rows (ColorPicker.h)
+bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags, bool* finished = nullptr) {
+    return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
+}
+
 void listAssets(const std::filesystem::path& dir, const std::string& prefix, const std::vector<std::string>& exts, bool keepExt,
                 std::vector<std::string>& out, int depth = 0) {
     std::error_code ec;
@@ -1070,7 +1076,7 @@ bool App::drawInspector(SourceNode& node) {
         float rgba[4];
         form::label(label);
         if (parseHex(value, rgba)) {
-            if (ImGui::ColorEdit4((std::string("##") + key).c_str(), rgba, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreviewHalf))
+            if (colorEdit((std::string("##") + key).c_str(), rgba, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreviewHalf))
                 set(key, hex(rgba, value.size() == 9 || rgba[3] < 1.0f));
         } else {
             ImGui::AlignTextToFramePadding();
@@ -1816,13 +1822,14 @@ void App::drawValues() {
         case ValueKind::Color: {
             const u32 c = parseColor(v.empty() ? "#FFFFFFFF" : v);
             float rgba4[4] = {(c & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f, (c >> 24) / 255.0f};
-            if (ImGui::ColorEdit4(label, rgba4, ImGuiColorEditFlags_AlphaBar)) {
+            bool finished = false;
+            if (colorEdit(label, rgba4, ImGuiColorEditFlags_AlphaBar, &finished)) {
                 char buf[16];
                 std::snprintf(buf, sizeof buf, "#%02X%02X%02X%02X", static_cast<int>(rgba4[0] * 255 + 0.5f), static_cast<int>(rgba4[1] * 255 + 0.5f),
                               static_cast<int>(rgba4[2] * 255 + 0.5f), static_cast<int>(rgba4[3] * 255 + 0.5f));
                 v = buf, changed = true;
             }
-            commit |= ImGui::IsItemDeactivatedAfterEdit();
+            commit |= finished;
             break;
         }
         default:

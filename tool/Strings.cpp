@@ -21,6 +21,7 @@ struct Pair {
 // When new text is shown on screen, add its Korean here: mkui_strings_test fails on tr("...") text without a line.
 // Korean follows engine docs/TOOL_DESIGN.md section 4: short, plain words, sentences in 해요체, buttons and menu items a verb noun
 constexpr Pair kKorean[] = {
+    {"Outside the RGB range: shown with less chroma", "RGB 범위 밖: 채도를 낮춰 표시해요"},
     {"No assets/ui folder in %s", "%s에 assets/ui 폴더가 없어요"},
     {"Cannot read %s", "%s 파일을 읽을 수 없어요"},
     {"Cannot write %s", "%s 파일을 쓸 수 없어요"},
