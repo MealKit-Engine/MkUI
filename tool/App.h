@@ -9,11 +9,12 @@
 #include "mkui/Values.h"
 
 #include <mkkit/Shell.h>
+#include <mkkit/Status.h>
+#include <mkkit/UndoStack.h>
 
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
 
-#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -191,7 +192,7 @@ private:
     int m_nameDialog = 0; // 1 new screen, 2 make component (popup asking for a name)
     char m_nameInput[64] = {};
 
-    std::deque<std::string> m_undo, m_redo;
+    mkkit::History<std::string> m_history; // snapshots of the source text
     std::string m_lastSnapshot;
     bool m_textActive = false;
 
@@ -204,8 +205,9 @@ private:
     float m_dragStart[2] = {}, m_startPos[2] = {}, m_startSize[2] = {};
     std::string m_dragBefore; // text before the drag (one undo step)  // preview gets the mouse (buttons, sliders) instead of selecting nodes
     std::vector<std::string> m_actions; // actions fired in the preview (newest last)
-    std::string m_status;
-    double m_statusTime = 0.0, m_time = 0.0;
+    mkkit::Notices m_notices; // what just happened, bottom right (a failure stays until closed)
+    void notify(std::string text, bool failed = false) { m_notices.add(std::move(text), failed); }
+    double m_time = 0.0;
 
     bool m_layoutDone = false;
     bool m_quitAsked = false, m_quitConfirmed = false;

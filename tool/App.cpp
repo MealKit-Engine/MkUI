@@ -258,8 +258,7 @@ bool App::openProject(const std::string& dir) {
     std::error_code ec;
     const std::filesystem::path assets = pathOf(dir) / "assets";
     if (!std::filesystem::is_directory(assets / "ui", ec)) {
-        m_status = trf("No assets/ui folder in %s", dir.c_str());
-        m_statusTime = m_time;
+        notify(trf("No assets/ui folder in %s", dir.c_str()), true);
         return false;
     }
     if (m_ui) m_ui->closeAll();
@@ -270,7 +269,7 @@ bool App::openProject(const std::string& dir) {
     m_file.clear(), m_text.clear(), m_savedText.clear();
     m_screen = kNoScreen;
     m_hasSelection = false;
-    m_undo.clear(), m_redo.clear();
+    m_history.clear();
     m_languages.clear();
     for (const std::string& f : m_host.listFiles("strings", ".txt")) m_languages.push_back(f.substr(0, f.size() - 4));
     m_language = m_languages.empty() ? std::string() : m_languages.front();
@@ -346,8 +345,7 @@ void App::scanFiles() {
 bool App::openFile(const std::string& uiPath) {
     std::string text;
     if (!m_host.readFile(uiPath, text)) {
-        m_status = trf("Cannot read %s", uiPath.c_str());
-        m_statusTime = m_time;
+        notify(trf("Cannot read %s", uiPath.c_str()), true);
         return false;
     }
     if (m_screen != kNoScreen) m_ui->close(m_screen);
@@ -357,7 +355,7 @@ bool App::openFile(const std::string& uiPath) {
     std::error_code ec;
     m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(uiPath), ec);
     m_externalChange = false;
-    m_undo.clear(), m_redo.clear();
+    m_history.clear();
     m_hasSelection = false;
     m_actions.clear();
     m_screen = m_ui->open(uiPath);
@@ -372,8 +370,7 @@ bool App::save() {
         std::ofstream out(m_host.assets / pathOf(m_file), std::ios::binary);
         out << m_text;
         if (!out) {
-            m_status = trf("Cannot write %s", m_file.c_str());
-            m_statusTime = m_time;
+            notify(trf("Cannot write %s", m_file.c_str()), true);
             return false;
         }
     }
@@ -382,16 +379,14 @@ bool App::save() {
     m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(m_file), ec);
     m_externalChange = false;
     m_ui->setDraft(m_screen, nullptr); // the file is the text again
-    m_status = trf("Saved %s", m_file.c_str());
-    m_statusTime = m_time;
+    notify(trf("Saved %s", m_file.c_str()));
     return true;
 }
 
 void App::reloadFromDisk() {
     const std::string file = m_file;
     openFile(file);
-    m_status = trf("Reloaded %s (changed on disk)", file.c_str());
-    m_statusTime = m_time;
+    notify(trf("Reloaded %s (changed on disk)", file.c_str()));
 }
 
 void App::checkExternalChange() {
@@ -423,10 +418,7 @@ void App::textChanged() {
 }
 
 void App::snapshot() {
-    if (!m_undo.empty() && m_undo.back() == m_text) return;
-    m_undo.push_back(m_text);
-    if (m_undo.size() > 200) m_undo.pop_front();
-    m_redo.clear();
+    m_history.push(m_text);
 }
 
 void App::sourceEdited() {
@@ -435,13 +427,7 @@ void App::sourceEdited() {
 }
 
 void App::undo(bool redo) {
-    std::deque<std::string>& from = redo ? m_redo : m_undo;
-    std::deque<std::string>& to = redo ? m_undo : m_redo;
-    if (from.empty()) return;
-    to.push_back(m_text);
-    m_text = from.back();
-    from.pop_back();
-    textChanged();
+    if (m_history.step(!redo, m_text)) textChanged();
 }
 
 bool App::guardUnsaved(int next) {
@@ -457,8 +443,7 @@ void App::frame(double dt) {
     m_time += dt;
     m_penpot.poll();
     for (const std::string& e : m_penpot.takeEvents()) { // an export finished: new screens show, the open one reloads if it changed
-        m_status = e;
-        m_statusTime = m_time;
+        notify(e);
         if (e.rfind("Penpot import: ", 0) == 0) m_host.warnings.push_back(e);
         else scanFiles();
     }
@@ -501,6 +486,9 @@ void App::frame(double dt) {
     }
     drawUnsavedDialog();
     drawNameDialog();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
+    m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont);
     if (!m_showWindow.empty()) {
         ImGui::SetWindowFocus(("###" + m_showWindow).c_str());
         m_showWindow.clear();
@@ -544,9 +532,9 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
-        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return !m_undo.empty(); }, .run = [this] { undo(false); },
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
-        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return !m_redo.empty(); }, .run = [this] { undo(true); },
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
          .section = trn("Edit"), .keysApply = [this] { return m_treeFocused || m_previewHovered; }},
@@ -648,7 +636,6 @@ void App::drawMenu() {
         checkbox(tr("Interact"), &m_interact);
         ImGui::SetItemTooltip(tr("On: the preview gets the mouse (buttons, sliders, inputs). Off: clicks select nodes"));
     }
-    if (!m_status.empty() && m_time - m_statusTime < 6.0) ImGui::TextDisabled("  %s", m_status.c_str());
     drawLanguageButton();
     ImGui::EndMainMenuBar();
 }
@@ -658,8 +645,7 @@ void App::drawLanguageButton() {
     if (pick == mkkit::LanguagePick::None) return;
     languageOverride.clear();
     if (pick == mkkit::LanguagePick::NotSaved) {
-        m_status = trf("Cannot save the language to %s", mkcontract::userPath(mkcontract::kEditorSettings).c_str());
-        m_statusTime = m_time;
+        notify(trf("Cannot save the language to %s", mkcontract::userPath(mkcontract::kEditorSettings).c_str()), true);
     }
 }
 
@@ -677,7 +663,6 @@ void App::drawStart() {
     ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
     if (ImGui::Button(tr("Open project folder..."))) openProjectDialog();
     ImGui::PopFont();
-    if (!m_status.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", m_status.c_str());
     ImGui::End();
 }
 
@@ -694,8 +679,7 @@ void App::drawFiles() {
         ImGui::SameLine();
         if (iconButton(kIconCopy, tr("Copy the Penpot plugin address"), true)) {
             ImGui::SetClipboardText(m_penpot.pluginUrl().c_str());
-            m_status = tr("Copied the Penpot plugin address: in Penpot, Plugins > Install, paste it");
-            m_statusTime = m_time;
+            notify(tr("Copied the Penpot plugin address: in Penpot, Plugins > Install, paste it"));
         }
         ImGui::SetItemTooltip(tr("Copies %s\nIn Penpot: Plugins > Install. Exports from the MealKit plugin are written into this project"), m_penpot.pluginUrl().c_str());
     }
@@ -737,7 +721,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
 void App::drawTree() {
     ImGui::Begin(panelTitle(kIconTree, "Tree").c_str());
     m_treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (m_file.empty()) ImGui::TextDisabled(tr("Open a file"));
+    if (m_file.empty()) mkkit::emptyState(tr("Open a file"));
     else if (m_source.root.children.empty()) ImGui::TextDisabled(tr("No board"));
     else {
         const bool editable = m_sourceError.empty() && !m_source.exported;
@@ -1224,8 +1208,7 @@ void App::drawProperties() {
         if (ImGui::IsItemActivated()) m_lastSnapshot = before;
         if (changed) sourceEdited();
         if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) {
-            m_undo.push_back(m_lastSnapshot);
-            m_redo.clear();
+            m_history.push(m_lastSnapshot);
         }
         return changed;
     };
@@ -1236,8 +1219,7 @@ void App::drawProperties() {
         const std::string before = m_text;
         if (drawInspector(*n)) {
             if (!m_inspectorActive) { // one undo step per drag or pick
-                m_undo.push_back(before);
-                m_redo.clear();
+                m_history.push(before);
                 m_inspectorActive = true;
             }
             sourceEdited();
@@ -1294,7 +1276,7 @@ void App::drawProperties() {
 void App::drawText() {
     ImGui::Begin(panelTitle(kIconCode, "Source").c_str());
     if (m_file.empty()) {
-        ImGui::TextDisabled(tr("Open a file"));
+        mkkit::emptyState(tr("Open a file"));
         ImGui::End();
         return;
     }
@@ -1307,8 +1289,7 @@ void App::drawText() {
     if (inputMultiline("##text", m_text, ImVec2(-1, -1), ImGuiInputTextFlags_AllowTabInput)) textChanged();
     if (ImGui::IsItemActivated()) m_lastSnapshot = before;
     if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) {
-        m_undo.push_back(m_lastSnapshot);
-        m_redo.clear();
+        m_history.push(m_lastSnapshot);
     }
     ImGui::End();
 }
@@ -1481,15 +1462,13 @@ bool App::makeComponent(const std::string& name) {
     const std::filesystem::path file = m_host.assets / pathOf(asset);
     std::error_code ec;
     if (std::filesystem::exists(file, ec)) {
-        m_status = trf("%s exists already", asset.c_str());
-        m_statusTime = m_time;
+        notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
     const std::string before = m_text;
     Source component;
     if (!extractComponent(m_source, m_selected, name, asset, static_cast<i32>(b.w + 0.5f), static_cast<i32>(b.h + 0.5f), component)) {
-        m_status = tr("Only a frame can become a component");
-        m_statusTime = m_time;
+        notify(tr("Only a frame can become a component"), true);
         textChanged(); // m_source back from the text
         return false;
     }
@@ -1497,41 +1476,35 @@ bool App::makeComponent(const std::string& name) {
     std::ofstream out(file, std::ios::binary);
     out << writeSource(component);
     if (!out) {
-        m_status = trf("Cannot write %s", asset.c_str());
-        m_statusTime = m_time;
+        notify(trf("Cannot write %s", asset.c_str()), true);
         m_text = before;
         textChanged();
         return false;
     }
     out.close();
-    m_undo.push_back(before);
-    m_redo.clear();
+    m_history.push(before);
     sourceEdited();
     scanFiles();
-    m_status = trf("Component %s (save the screen to keep the use)", asset.c_str());
-    m_statusTime = m_time;
+    notify(trf("Component %s (save the screen to keep the use)", asset.c_str()));
     return true;
 }
 
 bool App::newScreen(const std::string& name) {
     if (m_text != m_savedText) {
-        m_status = tr("Save the open screen first");
-        m_statusTime = m_time;
+        notify(tr("Save the open screen first"), true);
         return false;
     }
     const std::string asset = "ui/" + name + ".ui";
     const std::filesystem::path file = m_host.assets / pathOf(asset);
     std::error_code ec;
     if (std::filesystem::exists(file, ec)) {
-        m_status = trf("%s exists already", asset.c_str());
-        m_statusTime = m_time;
+        notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
     std::ofstream out(file, std::ios::binary);
     out << "# MkUI screen: " << name << "\n@format ui 1\nboard " << name << " 1920 1080\n";
     if (!out) {
-        m_status = trf("Cannot write %s", asset.c_str());
-        m_statusTime = m_time;
+        notify(trf("Cannot write %s", asset.c_str()), true);
         return false;
     }
     out.close();
@@ -1786,7 +1759,7 @@ void App::saveValues() {
 void App::drawValues() {
     ImGui::Begin(panelTitle(kIconData, "Values").c_str());
     if (m_file.empty()) {
-        ImGui::TextDisabled(tr("Open a file"));
+        mkkit::emptyState(tr("Open a file"));
         ImGui::End();
         return;
     }
@@ -2128,7 +2101,7 @@ void App::drawPreview(double dt) {
     ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str());
     ImGui::PopStyleVar();
     if (m_screen == kNoScreen) {
-        ImGui::TextDisabled(tr("  Pick a .ui file on the left"));
+        mkkit::emptyState(tr("Pick a .ui file on the left"));
         ImGui::End();
         return;
     }
@@ -2238,8 +2211,7 @@ void App::drawPreview(double dt) {
         }
         if (!down) {
             if (m_drag != 3 && m_dragBefore != m_text) { // the whole drag is one undo step
-                m_undo.push_back(m_dragBefore);
-                m_redo.clear();
+                m_history.push(m_dragBefore);
             }
             m_drag = 0;
         }
