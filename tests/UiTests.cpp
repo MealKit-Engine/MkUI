@@ -132,6 +132,84 @@ void testSystem() {
     check(ui.render().size() == count, "steady frame draws the same quads");
 }
 
+bool near(float a, float b);
+
+// A finger dragging a scroll area scrolls it and doesn't click the button it started on; a tap still clicks
+void testTouchScroll() {
+    MemoryHost host;
+    host.files["ui/list.ui"] = "@format ui 1\n"
+                               "board list 960 540\n"
+                               "  frame area\n"
+                               "    pos 0 0\n"
+                               "    size 400 200\n"
+                               "    layout column\n"
+                               "    scroll\n"
+                               "    frame b0\n"
+                               "      size fill 100\n"
+                               "      button list.b0\n"
+                               "    end\n"
+                               "    frame b1\n"
+                               "      size fill 100\n"
+                               "      button list.b1\n"
+                               "    end\n"
+                               "    frame b2\n"
+                               "      size fill 100\n"
+                               "      button list.b2\n"
+                               "    end\n"
+                               "    frame b3\n"
+                               "      size fill 100\n"
+                               "      button list.b3\n"
+                               "    end\n"
+                               "  end\n"
+                               "end\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    const mkui::ScreenId screen = ui.open("ui/list.ui");
+    const mkui::Viewport viewport{0, 0, 960, 540};
+    const auto frame = [&](float y, bool down, bool pressed, bool touch = true) {
+        mkui::FrameInput in;
+        in.mouse = true;
+        in.touch = touch;
+        in.mouseX = 50.0f, in.mouseY = y;
+        in.mouseDown = down, in.mousePressed = pressed;
+        ui.update(in, viewport, 1.0 / 60.0);
+        ui.render(); // layout follows the scroll
+    };
+    const auto fired = [&](const char* name) {
+        for (const mkui::Action& a : ui.actions())
+            if (a.name == name) return true;
+        return false;
+    };
+    const auto top = [&](const char* node) {
+        for (const mkui::NodeBox& b : ui.boxes(screen))
+            if (b.name == node) return b.y;
+        return 1e9f;
+    };
+    frame(-1, false, false);
+    check(near(top("b0"), 0.0f), "scroll area starts at the top");
+    bool any = false;
+    frame(150, true, true);
+    frame(120, true, false); // 30 up: scrolls
+    any |= fired("list.b0");
+    frame(60, true, false);
+    any |= fired("list.b0");
+    frame(60, false, false); // released
+    any |= fired("list.b0");
+    check(!any, "a drag over a button doesn't click it");
+    check(near(top("b0"), -90.0f), "the finger moved 90 up, the list follows");
+    frame(150, true, true); // a tap on the third button (the list is 90 up: y 150 is inside b2)
+    frame(150, false, false);
+    check(fired("list.b2"), "a tap still clicks");
+    frame(40, true, true);
+    frame(300, true, false); // dragging far past the top clamps
+    frame(300, false, false);
+    check(near(top("b0"), 0.0f), "scrolling clamps at the start");
+    frame(190, true, true, false); // a mouse (no touch flag) doesn't drag-scroll
+    frame(50, true, false, false);
+    frame(50, false, false, false);
+    check(near(top("b0"), 0.0f), "without touch a drag doesn't scroll");
+}
+
 mkui::Quad shapeQuad(float x, float y, float w, float h, float radius) {
     mkui::Quad q;
     q.rect[0] = x, q.rect[1] = y, q.rect[2] = w, q.rect[3] = h;
@@ -589,6 +667,7 @@ int main() {
     testDocument();
     testSourceRoundTrip();
     testSystem();
+    testTouchScroll();
     testTessellate();
     testValueModel();
     testAtlasRebuild();

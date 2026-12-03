@@ -33,6 +33,7 @@ struct FrameInput {
     f32 mouseX = 0, mouseY = 0; // pixels
     bool mouseDown = false, mousePressed = false, mouseMoved = false;
     f32 wheel = 0.0f; // notches (+ = up)
+    bool touch = false; // the mouse is a finger: dragging inside a scroll area scrolls it (a press that turns into a drag doesn't click)
     bool typing = false; // keyboard text below is valid (text inputs)
     const std::string* text = nullptr; // UTF-8 typed this frame
     u32 backspaces = 0;
@@ -121,6 +122,9 @@ public:
     const std::vector<Action>& actions() const;
     bool wantsMouse() const;
     bool wantsKeyboard() const;
+    // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
+    // it elsewhere (Android's text dialog). false when no text input is being edited
+    bool editingText(std::string& value, u32& maxLength) const;
 
     // viewProj: row-major m[row][column], points are row vectors (p × M)
     void setCamera(const f32 viewProj[16]);

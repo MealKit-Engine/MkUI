@@ -18,6 +18,7 @@ namespace {
 
 constexpr f64 kReloadSeconds = 0.25;
 constexpr f32 kScrollStep = 60.0f;   // one wheel notch (logical units)
+constexpr f32 kDragStart = 10.0f;    // a finger moving this far (logical units) along a scroll area starts scrolling it
 constexpr f32 kDegToRad = 0.01745329252f;
 
 struct Rect {
@@ -367,6 +368,12 @@ struct System::Impl {
     f32 uiScale = 1.0f;
     std::vector<Action> actions;
     bool wantsMouse = false, wantsKeyboard = false;
+    struct Drag { // a finger scrolling a scroll area (FrameInput::touch)
+        ScreenId screen = kNoScreen;
+        i32 node = -1;
+        f32 start = 0.0f, startScroll = 0.0f;
+        bool active = false;
+    } drag;
     bool focusVisible = false, focusAlways = false;
     f64 time = 0.0, nextReload = 0.0;
     f32 viewX = 0, viewY = 0, viewW = 1, viewH = 1;
@@ -1657,6 +1664,56 @@ struct System::Impl {
         return best;
     }
 
+    // A finger on a scroll area: past kDragStart it scrolls the area and the press it started (a button under the finger) is
+    // dropped, so a drag never clicks. Sliders keep their drag
+    void touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken) {
+        if (clicked && mouseHere && hitNode >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget == WidgetKind::Slider) return;
+        if (clicked && mouseHere) {
+            drag = {};
+            for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) { // the innermost scroll area under the finger
+                const RNode& n = s.nodes[static_cast<size_t>(i)];
+                const Node& d = s.doc.nodes[n.src];
+                if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly)) continue;
+                drag = {s.id, i, d.scrollHorizontal ? lx : ly, n.scroll, false};
+                break;
+            }
+        }
+        if (drag.screen != s.id) return;
+        if (!down || drag.node < 0 || static_cast<size_t>(drag.node) >= s.nodes.size()) {
+            drag = {};
+            return;
+        }
+        RNode& n = s.nodes[static_cast<size_t>(drag.node)];
+        const Node& d = s.doc.nodes[n.src];
+        if (d.widget != WidgetKind::Scroll) {
+            drag = {};
+            return;
+        }
+        const f32 moved = (d.scrollHorizontal ? lx : ly) - drag.start;
+        if (!drag.active && std::fabs(moved) >= kDragStart) {
+            drag.active = true;
+            s.pressed = -1;
+        }
+        if (!drag.active) return;
+        const f32 view = d.scrollHorizontal ? n.rect.w : n.rect.h;
+        n.scroll = std::clamp(drag.startScroll - moved, 0.0f, std::max(0.0f, n.contentExtent - view));
+        mouseTaken = true;
+    }
+
+    bool editingValue(std::string& out, u32& maxLength) {
+        for (Screen& s : screens) {
+            if (s.editing < 0 || static_cast<size_t>(s.editing) >= s.nodes.size()) continue;
+            RNode& n = s.nodes[static_cast<size_t>(s.editing)];
+            const Node& d = s.doc.nodes[n.src];
+            Value v;
+            if (d.widget != WidgetKind::TextInput || !resolve(s, n, d.field, v) || v.kind != ValueKind::String) continue;
+            out = *static_cast<std::string*>(v.data);
+            maxLength = d.maxLength;
+            return true;
+        }
+        return false;
+    }
+
     void update(const FrameInput& in, f64 dt) {
         actions.clear();
         wantsMouse = wantsKeyboard = false;
@@ -1691,6 +1748,7 @@ struct System::Impl {
                 s.pressed = h;
                 if (focusable(s, h)) s.focus = h;
             }
+            if (in.touch && mouse) touchScroll(s, lx, ly, mouseHere, clicked, down, h, mouseTaken);
             if (s.pressed >= 0) {
                 const Node& pd = s.doc.nodes[s.nodes[static_cast<size_t>(s.pressed)].src];
                 if (pd.widget == WidgetKind::Slider && down) {
@@ -1918,6 +1976,7 @@ void System::update(const FrameInput& in, const Viewport& viewport, f64 dt) {
 const std::vector<Action>& System::actions() const { return m->actions; }
 bool System::wantsMouse() const { return m->wantsMouse; }
 bool System::wantsKeyboard() const { return m->wantsKeyboard; }
+bool System::editingText(std::string& value, u32& maxLength) const { return m->editingValue(value, maxLength); }
 
 void System::setCamera(const f32 viewProj[16]) { std::memcpy(m->viewProj, viewProj, sizeof(m->viewProj)); }
 
