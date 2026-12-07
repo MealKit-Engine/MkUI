@@ -1052,6 +1052,12 @@ namespace {
 using ParamArgs = std::vector<std::pair<std::string, std::string>>; // "with" lines of a use
 bool loadNested(const std::string& assetPath, Document& out, Host& host, const Theme* theme, u32 depth, const ParamArgs* args = nullptr);
 
+// Parallel to the parser's stack: a "use" whose component has a slot (node index) and where the component's own nodes end.
+// Outside Parser so its default member initializers are complete where Parser's own defaults use it (clang rejects them inside).
+struct UseSlot {
+    i32 slot = -1, componentEnd = -1;
+};
+
 struct Parser {
     Document& doc;
     Host& host;
@@ -1066,9 +1072,6 @@ struct Parser {
         std::vector<std::pair<u32, std::string>> lines;
     };
     std::vector<Pending> pending{};
-    struct UseSlot { // parallel to stack: a "use" whose component has a slot (node index) and where the component's own nodes end
-        i32 slot = -1, componentEnd = -1;
-    };
     std::vector<UseSlot> useSlots{};
     StyleBlock block{};
     AnimBlock anim{};
