@@ -469,6 +469,12 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
             f32 v = 0;
             ok = parseNumber(t[2], nullptr, v);
             if (ok) out.numbers.emplace_back(t[1], v);
+        } else if (t.size() >= 4 && t[0] == "map") {
+            bool repeated = false;
+            for (const MapEntry& e : out.maps) repeated |= e.name == t[1] && e.value == t[2];
+            if (repeated) report(lineNo, "map '" + t[1] + "' lists " + t[2] + " twice");
+            else out.maps.push_back({t[1], t[2], rest(line, 3)});
+            continue;
         } else if (t.size() >= 3 && (t[0] == "paint" || t[0] == "shadow" || t[0] == "font" || t[0] == "image")) {
             Resource r{t[0], t[1], std::vector<std::string>(t.begin() + 2, t.end())};
             bool repeated = false;
@@ -483,7 +489,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         } else {
             ok = false;
         }
-        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\" or \"style <name>\"");
+        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\", \"map <name> <value> <result>\" or \"style <name>\"");
     }
     if (block.open) report(block.line, "style without end");
     if (anim.open) report(anim.line, "animate without end");
@@ -795,11 +801,24 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     // Bindings
     if (k == "visible") return args == 1 ? (n.visibleField = t[1], true) : fail("visible <field>");
     if (k == "disabled") return args == 1 ? (n.disabledField = t[1], true) : fail("disabled <field>");
-    if (k == "widthRatio") return args == 1 ? (n.widthRatioField = t[1], true) : fail("widthRatio <field>");
+    auto rangedField = [&](std::string& field, FieldRange& range, const char* usage) {
+        if (args == 1) {
+            field = t[1];
+            range = {};
+            return true;
+        }
+        if (args == 4 && t[2] == "range" && num(3, range.min) && num(4, range.max) && range.min != range.max) {
+            field = t[1];
+            range.set = true;
+            return true;
+        }
+        return fail(usage);
+    };
+    if (k == "widthRatio") return rangedField(n.widthRatioField, n.widthRatioRange, "widthRatio <field> [range <min> <max>]");
     if (k == "colorField") return args == 1 ? (n.colorField = t[1], true) : fail("colorField <field>");
     if (k == "scaleField") return args == 1 ? (n.scaleField = t[1], true) : fail("scaleField <field>");
     if (k == "offsetField") return args == 2 ? (n.offsetXField = t[1], n.offsetYField = t[2], true) : fail("offsetField <x field> <y field>");
-    if (k == "opacityField") return args == 1 ? (n.opacityField = t[1], true) : fail("opacityField <field>");
+    if (k == "opacityField") return rangedField(n.opacityField, n.opacityRange, "opacityField <field> [range <min> <max>]");
     if (k == "fontSizeField") return args == 1 ? (n.fontSizeField = t[1], true) : fail("fontSizeField <field>");
     if (k == "outlineField") return args == 1 ? (n.outlineField = t[1], true) : fail("outlineField <field>");
     if (k == "outlineColorField") return args == 1 ? (n.outlineColorField = t[1], true) : fail("outlineColorField <field>");

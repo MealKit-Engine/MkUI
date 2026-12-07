@@ -579,6 +579,66 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testBindingConversions() {
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\nmap rank 1 Gold\nmap rank 2 Silver\nmap rank * Other\nmap mode ranked Ranked match\n";
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.maps.size() == 4 && theme.maps[3].result == "Ranked match", "map: lines load");
+    host.files["ui/theme.ui"] += "map rank 1 Again\nmap x\n";
+    errors.clear();
+    mkui::loadTheme(theme, host, &errors);
+    check(errors.size() == 2, "map: a repeated value and a short line are reported");
+    host.files["ui/theme.ui"] = "@format ui 1\nmap rank 1 Gold\nmap rank 2 Silver\nmap rank * Other\nmap mode ranked Ranked match\n";
+
+    host.files["ui/b.ui"] = "@format ui 1\nboard t 400 400\n"
+                            "  text a\n    pos 0 0\n    content Rank {rank:map rank}\n  end\n"
+                            "  text b\n    pos 0 50\n    content {mode:map mode}\n  end\n"
+                            "  text c\n    pos 0 100\n    content {nothing|none yet}/{score|0}\n  end\n"
+                            "  text d\n    pos 0 150\n    content {rank:map nope}\n  end\n"
+                            "  frame bar\n    pos 0 200\n    size 100 10\n    fill #FFFFFF\n    widthRatio hp range 50 150\n    opacityField fade range 0 4\n  end\n"
+                            "end\n";
+    mkui::ValueModel vm;
+    vm.set("rank", 2);
+    vm.set("mode", "ranked");
+    vm.set("score", 7);
+    vm.set("hp", 100.0f);
+    vm.set("fade", 2.0f);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 400, 400};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/b.ui");
+    ui.bind(screen, vm.model());
+    ui.update(input, viewport, 0.0);
+    const std::vector<mkui::Quad>& quads = ui.render();
+    check(ui.textOf(screen, "a") == "Rank Silver", "map: an entry of the value");
+    check(ui.textOf(screen, "b") == "Ranked match", "map: a word value");
+    check(ui.textOf(screen, "c") == "none yet/7", "fallback: used for a missing field only");
+    vm.set("rank", 9);
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    check(ui.textOf(screen, "a") == "Rank Other", "map: the * entry holds any other value");
+    check(ui.textOf(screen, "d") == "9", "map: an unknown map shows the value");
+    bool halfWidth = false, halfOpacity = false;
+    for (const mkui::Quad& q : quads)
+        if (near(q.rect[3], 10.0f)) {
+            halfWidth = near(q.rect[2], 50.0f);
+            halfOpacity = ((q.color0 >> 24) & 0xFF) >= 126 && ((q.color0 >> 24) & 0xFF) <= 129;
+        }
+    check(halfWidth && halfOpacity, "range: a field is mapped from its range to 0..1");
+    const mkui::ScreenInfo info = ui.info(screen);
+    bool unknownMapReported = false;
+    for (const std::string& e : info.errors) unknownMapReported |= e.find("no map 'nope'") != std::string::npos;
+    check(unknownMapReported, "map: an unknown map is reported");
+
+    mkui::Document d;
+    auto bad = [&](const char* line) {
+        mkui::Document doc;
+        return !mkui::parseDocument(std::string("board t 1 1\n  frame a\n    ") + line + "\n  end\nend\n", "ui/bad.ui", doc, host, &theme);
+    };
+    check(bad("widthRatio hp range 1") && bad("widthRatio hp range 5 5") && bad("opacityField hp scale 0 1") && bad("opacityField hp range a b"), "range: bad lines are reported");
+}
+
 void testAnimate() {
     mkui::Animation a;
     a.duration = 1.0f;
@@ -957,6 +1017,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testBindingConversions();
     testAnimate();
     testWhen();
     testShowHide();

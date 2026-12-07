@@ -146,6 +146,14 @@ struct Animation {
 // 0..1 along the animation after t seconds: the loop shape, then the easing
 f32 animationPhase(const Animation& a, f32 t);
 
+// "widthRatio <field> range <min> <max>" and "opacityField <field> range <min> <max>": the field's value is mapped from that range
+// to 0..1 (cut at both ends) before use
+struct FieldRange {
+    f32 min = 0.0f, max = 1.0f;
+    bool set = false;
+    f64 apply(f64 v) const { return set ? std::min(std::max((v - min) / (max - min), 0.0), 1.0) : v; }
+};
+
 struct StateOverride {
     State state = State::Hover;
     std::vector<std::string> lines; // property lines to override in this state (fill, stroke, radius, shadow, opacity, brightness, color, tint)
@@ -215,6 +223,7 @@ struct Node {
     Visual visual;
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
+    FieldRange widthRatioRange, opacityRange;
     std::string play; // "play <animation>": runs while the node is shown ("play none" and no line are the same)
     bool hasPlay = false, playInStates = false; // a play line of the node itself / in an "on" or "when" line
     std::vector<WhenRule> whens; // slot i is State::When0 + i in states
@@ -312,8 +321,13 @@ struct Resource {
 
 // Theme (assets/ui/theme.ui): "color name #RRGGBBAA", "number name value", resources, "style name" ... "end". Color tokens are
 // resolved when drawing, number tokens ($name), resources and styles when reading
+struct MapEntry {
+    std::string name, value, result; // "map <name> <value> <result>": a text "{field:map <name>}" shows the strings key (or text) of the value
+};
+
 struct Theme {
     std::vector<std::pair<std::string, u32>> colors;
+    std::vector<MapEntry> maps;
     std::vector<std::pair<std::string, f32>> numbers;
     std::vector<Resource> resources;
     std::vector<Animation> animations;

@@ -146,6 +146,8 @@ public:
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);
     u32 quadCount() const;
+    // The text the first node of that name shows after the last layout, bindings resolved (empty when there is none)
+    std::string textOf(ScreenId screen, const std::string& nodeName) const;
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);

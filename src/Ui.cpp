@@ -438,7 +438,7 @@ struct System::Impl {
     // Buffers kept between frames
     std::vector<Scratch> scratch; // per tree depth
     std::vector<Screen*> order;
-    std::string textBuf, pathBuf;
+    std::string textBuf, pathBuf, mapKey;
 
     Impl(Host& h, const Binder& b) : host(h), binder(b) { atlas.setHost(&host); }
 
@@ -587,6 +587,27 @@ struct System::Impl {
         }
     }
 
+    // "{field:map name}": the theme's map entry for the value (its strings key or text); the value as it is when no entry holds it
+    // and there is no "*" entry
+    void appendMapped(Screen& s, std::string& out, const Value& v, std::string_view mapName) {
+        mapKey.clear();
+        appendValue(mapKey, v, {}, binder);
+        const MapEntry* star = nullptr;
+        bool known = false;
+        for (const MapEntry& e : theme.maps) {
+            if (e.name != mapName) continue;
+            known = true;
+            if (e.value == mapKey) {
+                out += host.text(e.result);
+                return;
+            }
+            if (e.value == "*") star = &e;
+        }
+        if (!known) bindingError(s, "no map '" + std::string(mapName) + "' in the theme");
+        if (star) out += host.text(star->result);
+        else out += mapKey;
+    }
+
     // Text of a text node with bindings resolved, written into out (kept capacity: no allocations once warm)
     void resolveText(Screen& s, i32 index, std::string& out) {
         out.clear();
@@ -614,7 +635,13 @@ struct System::Impl {
             if (src[i] == '{') {
                 const size_t close = src.find('}', i + 1);
                 if (close != std::string_view::npos) {
-                    std::string_view name = src.substr(i + 1, close - i - 1), spec;
+                    std::string_view name = src.substr(i + 1, close - i - 1), spec, fallback;
+                    const size_t bar = name.find('|'); // {field|text}: text shows when the view model has no such field
+                    const bool hasFallback = bar != std::string_view::npos;
+                    if (hasFallback) {
+                        fallback = name.substr(bar + 1);
+                        name = name.substr(0, bar);
+                    }
                     const size_t colon = name.find(':');
                     if (colon != std::string_view::npos) {
                         spec = name.substr(colon + 1);
@@ -627,7 +654,13 @@ struct System::Impl {
                     }
                     Value v;
                     if (resolve(s, n, name, v)) {
-                        appendValue(out, v, spec, binder);
+                        if (spec.size() > 4 && spec.compare(0, 4, "map ") == 0) appendMapped(s, out, v, spec.substr(4));
+                        else appendValue(out, v, spec, binder);
+                        i = close;
+                        continue;
+                    }
+                    if (hasFallback) {
+                        out += fallback;
                         i = close;
                         continue;
                     }
@@ -860,7 +893,7 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         if (!d.widthRatioField.empty()) { // width ratio binding (health bars)
             Value v;
-            if (resolve(s, n, d.widthRatioField, v)) r.w *= static_cast<f32>(std::clamp(numberOf(v), 0.0, 1.0));
+            if (resolve(s, n, d.widthRatioField, v)) r.w *= static_cast<f32>(std::clamp(d.widthRatioRange.apply(numberOf(v)), 0.0, 1.0));
             else missingField(s, d.widthRatioField);
         }
         if (!d.scaleField.empty()) { // scale binding: about the box centre
@@ -1490,7 +1523,7 @@ struct System::Impl {
         }
         if (!d.opacityField.empty()) { // opacity binding (fades the subtree)
             Value ov;
-            if (resolve(s, n, d.opacityField, ov)) v.opacity *= static_cast<f32>(std::clamp(numberOf(ov), 0.0, 1.0));
+            if (resolve(s, n, d.opacityField, ov)) v.opacity *= static_cast<f32>(std::clamp(d.opacityRange.apply(numberOf(ov)), 0.0, 1.0));
         }
         if (!d.brightnessField.empty()) { // brightness binding (images)
             Value bv;
@@ -2292,6 +2325,14 @@ void System::moveFocus(ScreenId screen, int direction) {
 
 void System::setFocusVisible(bool always) { m->focusAlways = always; }
 u32 System::quadCount() const { return m->lastQuadCount; }
+
+std::string System::textOf(ScreenId screen, const std::string& nodeName) const {
+    const Screen* s = m->find(screen);
+    if (!s) return {};
+    for (const RNode& n : s->nodes)
+        if (s->doc.nodes[n.src].name == nodeName) return n.text;
+    return {};
+}
 
 bool System::press(ScreenId screen, const std::string& nodeName) {
     Screen* s = m->find(screen);
