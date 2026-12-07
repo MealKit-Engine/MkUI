@@ -146,7 +146,10 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 
 ## Planned (MealKit ROADMAP "UI 2")
 
-A XAML-like layer (named styles and the theme's resource dictionary are in: `paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`): data binding (one-way/two-way, converters), control templates, triggers and
-state animations, resource dictionaries. Own format; no `.xaml` compatibility is promised.
+A XAML-like layer. In: named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in
+`theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and
+per-property times (`transition fill 0.25 easeOut delay 0.05`). Left: show/hide transitions, `when` conditions, `animate`/`play`
+(`notes/UI2_TRIGGERS_ANIMATION_PROPOSAL_2026-12-07.md` in the MealKit workspace), data binding (one-way/two-way, converters),
+control templates. Own format; no `.xaml` compatibility is promised.
 
 Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).

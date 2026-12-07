@@ -5,6 +5,7 @@
 #include "mkcontract/Text.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -191,6 +192,9 @@ std::string mergeKey(const std::string& line) {
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
     if (k == "span" && t.size() > 1) return "span " + t[1];
+    if (k == "transition" && t.size() > 1)
+        for (const char* name : kTransitionPropNames)
+            if (t[1] == name) return "transition " + t[1];
     if (k == "key" || k == "content") return "text";
     for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput"})
         if (k == w) return "widget";
@@ -435,6 +439,19 @@ std::string closestProperty(const std::string& word) {
         }
     }
     return best;
+}
+
+f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease) {
+    p = std::clamp(p, 0.0f, 1.0f);
+    const f32 total = time + delay;
+    f32 f = p;
+    if (total > 0.0f) f = time > 0.0f ? std::clamp((p * total - delay) / time, 0.0f, 1.0f) : (p >= 1.0f ? 1.0f : 0.0f);
+    switch (ease) {
+    case Ease::EaseIn: return f * f * f;
+    case Ease::EaseOut: return 1.0f - (1.0f - f) * (1.0f - f) * (1.0f - f);
+    case Ease::EaseInOut: return f < 0.5f ? 4.0f * f * f * f : 1.0f - std::pow(-2.0f * f + 2.0f, 3.0f) / 2.0f;
+    default: return f;
+    }
 }
 
 bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::string* error) {
@@ -754,7 +771,48 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.focusNext[dir] = t[1];
         return true;
     }
-    if (k == "transition") return num(1, n.transition) || fail("seconds");
+    if (k == "transition") {
+        const char* usage = "transition [fill|stroke|radius|shadow|opacity|brightness|color|tint] <seconds> [linear|easeIn|easeOut|easeInOut] [delay <seconds>]";
+        if (args < 1) return fail(usage);
+        TransitionRule r;
+        size_t i = 1;
+        bool all = true;
+        for (u32 p = 0; p < kTransitionProps; ++p)
+            if (t[1] == kTransitionPropNames[p]) {
+                r.prop = p;
+                all = false;
+                ++i;
+            }
+        f32 time = 0, delay = 0;
+        Ease ease = Ease::Linear;
+        if (!num(i, time) || time < 0) return fail(usage);
+        for (++i; i < t.size(); ++i) {
+            if (t[i] == "delay") {
+                if (!num(i + 1, delay) || delay < 0) return fail(usage);
+                ++i;
+            } else if (t[i] == "linear") ease = Ease::Linear;
+            else if (t[i] == "easeIn") ease = Ease::EaseIn;
+            else if (t[i] == "easeOut") ease = Ease::EaseOut;
+            else if (t[i] == "easeInOut") ease = Ease::EaseInOut;
+            else return fail(usage);
+        }
+        if (all) {
+            n.transition = time;
+            n.transitionDelay = delay;
+            n.transitionEase = ease;
+        } else {
+            r.time = time;
+            r.delay = delay;
+            r.ease = ease;
+            for (TransitionRule& old : n.transitions)
+                if (old.prop == r.prop) {
+                    old = r;
+                    return true;
+                }
+            n.transitions.push_back(r);
+        }
+        return true;
+    }
     if (k == "style") return fail("a style is named on a node's own line (or in another style), not in a state");
     if (k == "on") {
         StateOverride o;

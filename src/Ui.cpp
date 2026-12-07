@@ -94,7 +94,8 @@ struct RNode {
     Rect rect;  // logical units (relative to the board)
     bool visible = true;
     bool disabled = false, checked = false;
-    f32 mix[static_cast<int>(State::Count)] = {};
+    f32 mix[static_cast<int>(State::Count)] = {}; // raw progress of each state (moved by dt / (delay + time)); the curve is applied when drawing
+    std::vector<f32> propMix; // [property * State::Count + state]: only for nodes with per-property transitions
     std::string text; // text with bindings resolved
     bool placeholder = false; // the text input is empty and shows placeholder text
     Shaped shaped;
@@ -278,6 +279,18 @@ struct Look {
     const std::vector<Shadow>* shadows = nullptr;
 };
 
+// The transition of one property of a node: its own rule, or the node's general one
+TransitionRule ruleOf(const Node& d, u32 prop) {
+    for (const TransitionRule& r : d.transitions)
+        if (r.prop == prop) return r;
+    TransitionRule r;
+    r.prop = prop;
+    r.time = d.transition;
+    r.delay = d.transitionDelay;
+    r.ease = d.transitionEase;
+    return r;
+}
+
 Look lookOf(const Visual& v) {
     Look l;
     l.fill = v.fill.kind;
@@ -295,9 +308,10 @@ Look lookOf(const Visual& v) {
     return l;
 }
 
-void lerpLook(Look& a, const Visual& b, f32 t) {
+// mask: bit p blends the property kTransitionPropNames[p] (fill, stroke, radius, shadow, opacity, brightness, color, tint)
+void lerpLook(Look& a, const Visual& b, f32 t, u32 mask = 0xFFu) {
     if (t <= 0.0f) return;
-    if (b.fill.kind != PaintKind::None || a.fill != PaintKind::None) {
+    if ((mask & 1u) && (b.fill.kind != PaintKind::None || a.fill != PaintKind::None)) {
         if (a.fill == b.fill.kind) {
             a.fill0 = lerpColor(a.fill0, b.fill.c0.rgba, t);
             a.fill1 = lerpColor(a.fill1, b.fill.c1.rgba, t);
@@ -308,14 +322,17 @@ void lerpLook(Look& a, const Visual& b, f32 t) {
             std::memcpy(a.gradient, b.fill.p, sizeof(a.gradient));
         }
     }
-    a.strokeWidth += (b.strokeWidth - a.strokeWidth) * t;
-    a.strokeColor = lerpColor(a.strokeColor, b.strokeColor.rgba, t);
-    for (int i = 0; i < 4; ++i) a.radii[i] += (b.radii[i] - a.radii[i]) * t;
-    a.opacity += (b.opacity - a.opacity) * t;
-    a.brightness += (b.brightness - a.brightness) * t;
-    a.textColor = lerpColor(a.textColor, b.textColor.rgba, t);
-    a.tint = lerpColor(a.tint, b.tint.rgba, t);
-    if (t >= 0.5f) a.shadows = &b.shadows;
+    if (mask & 2u) {
+        a.strokeWidth += (b.strokeWidth - a.strokeWidth) * t;
+        a.strokeColor = lerpColor(a.strokeColor, b.strokeColor.rgba, t);
+    }
+    if (mask & 4u)
+        for (int i = 0; i < 4; ++i) a.radii[i] += (b.radii[i] - a.radii[i]) * t;
+    if (mask & 16u) a.opacity += (b.opacity - a.opacity) * t;
+    if (mask & 32u) a.brightness += (b.brightness - a.brightness) * t;
+    if (mask & 64u) a.textColor = lerpColor(a.textColor, b.textColor.rgba, t);
+    if (mask & 128u) a.tint = lerpColor(a.tint, b.tint.rgba, t);
+    if ((mask & 8u) && t >= 0.5f) a.shadows = &b.shadows;
 }
 
 // Theme tokens to real colors (before state blending)
@@ -601,6 +618,7 @@ struct System::Impl {
                 if (o.src == s.nodes[i].src && o.listIndex == s.nodes[i].listIndex) {
                     s.nodes[i].scroll = o.scroll;
                     std::memcpy(s.nodes[i].mix, o.mix, sizeof(o.mix));
+                    s.nodes[i].propMix = o.propMix;
                     break;
                 }
         }
@@ -1353,8 +1371,17 @@ struct System::Impl {
         Look v = lookOf(d.visual);
         const i32 si = s.stateIndex[n.src];
         if (si >= 0)
-            for (int st = 1; st < static_cast<int>(State::Count); ++st)
-                lerpLook(v, s.stateVisuals[static_cast<size_t>(si)][static_cast<size_t>(st)], n.mix[st]);
+            for (int st = 1; st < static_cast<int>(State::Count); ++st) {
+                const Visual& sv = s.stateVisuals[static_cast<size_t>(si)][static_cast<size_t>(st)];
+                if (n.propMix.empty()) {
+                    lerpLook(v, sv, easeProgress(n.mix[st], d.transition, d.transitionDelay, d.transitionEase));
+                } else {
+                    for (u32 p = 0; p < kTransitionProps; ++p) {
+                        const TransitionRule r = ruleOf(d, p);
+                        lerpLook(v, sv, easeProgress(n.propMix[p * static_cast<u32>(State::Count) + static_cast<u32>(st)], r.time, r.delay, r.ease), 1u << p);
+                    }
+                }
+            }
         if (!d.colorField.empty()) { // color binding (Color or u32 rgba)
             Value cv;
             if (resolve(s, n, d.colorField, cv) && cv.size == 4) {
@@ -1827,9 +1854,22 @@ struct System::Impl {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
                     s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked};
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
-                const f32 rate = d.transition > 0 ? static_cast<f32>(dt) / d.transition : 1.0f;
+                auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
+                const f32 rate = rateOf(d.transition, d.transitionDelay);
                 for (int st = 1; st < static_cast<int>(State::Count); ++st)
                     n.mix[st] = std::clamp(n.mix[st] + (target[st] ? rate : -rate), 0.0f, 1.0f);
+                if (!d.transitions.empty()) {
+                    constexpr u32 kStates = static_cast<u32>(State::Count);
+                    n.propMix.resize(kTransitionProps * kStates, 0.0f);
+                    for (u32 p = 0; p < kTransitionProps; ++p) {
+                        const TransitionRule r = ruleOf(d, p);
+                        const f32 pr = rateOf(r.time, r.delay);
+                        for (u32 st = 1; st < kStates; ++st) {
+                            f32& m = n.propMix[p * kStates + st];
+                            m = std::clamp(m + (target[st] ? pr : -pr), 0.0f, 1.0f);
+                        }
+                    }
+                }
             }
     }
 

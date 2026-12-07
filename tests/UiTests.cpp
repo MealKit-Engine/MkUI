@@ -579,6 +579,48 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testTransitions() {
+    check(mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::Linear) == 0.5f, "ease: linear passes through");
+    check(mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::EaseIn) < 0.2f && mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::EaseOut) > 0.8f, "ease: in is slow first, out is fast first");
+    check(mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::EaseInOut) == 0.5f, "ease: in-out meets in the middle");
+    check(mkui::easeProgress(0.25f, 1.0f, 1.0f, mkui::Ease::Linear) == 0.0f && mkui::easeProgress(0.75f, 1.0f, 1.0f, mkui::Ease::Linear) == 0.5f &&
+              mkui::easeProgress(1.0f, 1.0f, 1.0f, mkui::Ease::Linear) == 1.0f,
+          "ease: the delay holds the start, then the time runs");
+    check(mkui::easeProgress(0.9f, 0.0f, 0.0f, mkui::Ease::EaseIn) > 0.7f && mkui::easeProgress(0.5f, 0.0f, 1.0f, mkui::Ease::Linear) == 0.0f, "ease: no time and a delay jumps at the end");
+
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\nstyle slow\n  transition 0.5 easeOut\n  transition fill 1 delay 0.25\nend\n";
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty(), "transition lines load in a theme style");
+    mkui::Document doc;
+    const std::string text = "@format ui 1\nboard t 100 100\n"
+                             "  frame a\n    transition 0.3 easeInOut delay 0.1\n    transition opacity 0.2\n    transition fill 0.4 easeIn\n    transition fill 0.6 easeOut delay 0.05\n  end\n"
+                             "  frame b\n    style slow\n    transition tint 2\n  end\n"
+                             "  frame c\n    transition 0.15\n  end\n"
+                             "end\n";
+    check(mkui::parseDocument(text, "ui/tr.ui", doc, host, &theme) && doc.nodes.size() == 4, "transitions parse");
+    if (doc.nodes.size() == 4) {
+        const mkui::Node& a = doc.nodes[1];
+        check(a.transition == 0.3f && a.transitionDelay == 0.1f && a.transitionEase == mkui::Ease::EaseInOut, "general transition with ease and delay");
+        check(a.transitions.size() == 2, "per-property rules; the same property again replaces its rule");
+        bool fillOk = false, opacityOk = false;
+        for (const mkui::TransitionRule& r : a.transitions) {
+            fillOk |= r.prop == 0 && r.time == 0.6f && r.delay == 0.05f && r.ease == mkui::Ease::EaseOut;
+            opacityOk |= r.prop == 4 && r.time == 0.2f && r.ease == mkui::Ease::Linear;
+        }
+        check(fillOk && opacityOk, "per-property values");
+        const mkui::Node& b = doc.nodes[2];
+        check(b.transition == 0.5f && b.transitionEase == mkui::Ease::EaseOut && b.transitions.size() == 2, "a style gives transitions; a property line is merged by property");
+        check(doc.nodes[3].transition == 0.15f && doc.nodes[3].transitions.empty() && doc.nodes[3].transitionEase == mkui::Ease::Linear, "the old one-line form is unchanged");
+    }
+    auto bad = [&](const char* line) {
+        mkui::Document d;
+        return !mkui::parseDocument(std::string("board t 1 1\n  frame a\n    ") + line + "\n  end\nend\n", "ui/bad.ui", d, host, &theme);
+    };
+    check(bad("transition") && bad("transition fill") && bad("transition 0.1 wobble") && bad("transition -1") && bad("transition 0.1 delay"), "bad transition lines are reported");
+}
+
 void testResources() {
     MemoryHost host;
     host.files["ui/theme.ui"] = "@format ui 1\n"
@@ -711,6 +753,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testTransitions();
     testResources();
     testStyles();
     std::printf("mkui %s: %d checks, %d failed\n", MKUI_VERSION, checks, failures);

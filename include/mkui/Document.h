@@ -97,6 +97,20 @@ struct Visual {
     bool hasTextColor = false, hasTint = false;
 };
 
+// How a state change blends: "transition <seconds> [ease] [delay <seconds>]" for every property, "transition <property> <seconds> ..."
+// for one (fill, stroke, radius, shadow, opacity, brightness, color, tint)
+enum class Ease : u8 { Linear, EaseIn, EaseOut, EaseInOut };
+inline constexpr u32 kTransitionProps = 8;
+inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint"};
+struct TransitionRule {
+    u32 prop = 0; // index into kTransitionPropNames
+    f32 time = 0.1f, delay = 0.0f;
+    Ease ease = Ease::Linear;
+};
+// The blend amount (0..1) of a state whose raw progress p (0..1, moved by dt / (delay + time)) is p: the delay holds it at 0 first,
+// then the time runs through the curve
+f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
+
 struct StateOverride {
     State state = State::Hover;
     std::vector<std::string> lines; // property lines to override in this state (fill, stroke, radius, shadow, opacity, brightness, color, tint)
@@ -164,6 +178,9 @@ struct Node {
     Visual visual;
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
+    f32 transitionDelay = 0.0f;
+    Ease transitionEase = Ease::Linear;
+    std::vector<TransitionRule> transitions; // per property (the last rule of a property wins); empty: every property uses the three above
 
     // Image
     std::string image;      // PNG relative to assets ("src ui/icon.png")
