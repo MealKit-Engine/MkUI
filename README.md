@@ -148,7 +148,7 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 
 A XAML-like layer. In: named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in
 `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and
-per-property times (`transition fill 0.25 easeOut delay 0.05`). `on show` / `on hide` looks for nodes and screens. Left: `when` conditions, `animate`/`play`
+per-property times (`transition fill 0.25 easeOut delay 0.05`). `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions. Left: `animate`/`play`
 (`notes/UI2_TRIGGERS_ANIMATION_PROPOSAL_2026-12-07.md` in the MealKit workspace), data binding (one-way/two-way, converters),
 control templates. Own format; no `.xaml` compatibility is promised.
 

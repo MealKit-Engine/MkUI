@@ -579,6 +579,66 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testWhen() {
+    MemoryHost host;
+    host.files["ui/w.ui"] = "@format ui 1\nboard t 300 300\n"
+                            "  frame a\n    pos 0 0\n    size 50 50\n    fill #FF0000\n    transition 0\n"
+                            "    when {hp} < 0.25 fill #0000FF\n    when {hp} < 0.25 opacity 0.5\n    when {mode} == \"ranked\" fill #00FF00\n    when {on} radius 9\n  end\n"
+                            "end\n";
+    mkui::ValueModel vm;
+    vm.set("hp", 1.0f);
+    vm.set("mode", "casual");
+    vm.set("on", false);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 300, 300};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/w.ui");
+    ui.bind(screen, vm.model());
+    auto first = [&]() {
+        ui.update(input, viewport, 0.1);
+        for (const mkui::Quad& q : ui.render())
+            if (q.rect[2] == 50.0f) return q;
+        return mkui::Quad{};
+    };
+    mkui::Quad q = first();
+    check(q.color0 == mkui::rgba(255, 0, 0, 255), "when: no condition holds, the plain fill");
+    vm.set("hp", 0.1f);
+    q = first();
+    check(q.color0 == mkui::rgba(0, 0, 255, 128), "when: a number comparison holds; both lines of the condition apply");
+    vm.set("mode", "ranked");
+    q = first();
+    check(q.color0 == mkui::rgba(0, 255, 0, 255) || q.color0 == mkui::rgba(0, 255, 0, 128), "when: a later condition beats an earlier one, by slot order");
+    vm.set("hp", 1.0f);
+    q = first();
+    check(q.color0 == mkui::rgba(0, 255, 0, 255), "when: a string comparison holds, the first condition is off again");
+    vm.set("on", true);
+    q = first();
+    check(q.radii[0] == 9.0f, "when: a field alone asks whether it is true");
+    check(ui.info(screen).errors.empty(), "when: no binding errors");
+
+    MemoryHost styled;
+    styled.files["ui/theme.ui"] = "@format ui 1\nstyle warn\n  when {hp} < 0.5 fill #111111\n  when {hp} < 0.5 opacity 0.2\nend\n";
+    mkui::Theme theme;
+    mkui::loadTheme(theme, styled, nullptr);
+    mkui::Document merged;
+    mkui::parseDocument("board t 1 1\n  frame a\n    style warn\n    when {hp} < 0.5 fill #222222\n  end\nend\n", "ui/m.ui", merged, styled, &theme);
+    check(merged.errors.empty() && merged.nodes.size() == 2 && merged.nodes[1].whens.size() == 1 && merged.nodes[1].states.size() == 1 &&
+              merged.nodes[1].states[0].lines == std::vector<std::string>{"opacity 0.2", "fill #222222"},
+          "when: a style's condition lines merge with the node's by condition and property");
+    mkui::Theme* none = nullptr;
+    auto bad = [&](const char* line) {
+        mkui::Document doc;
+        return !mkui::parseDocument(std::string("board t 1 1\n  frame a\n    ") + line + "\n  end\nend\n", "ui/bad.ui", doc, host, none);
+    };
+    check(bad("when") && bad("when hp fill #fff") && bad("when {hp} <") && bad("when {hp} < 1") && bad("when {m} < word fill #fff") && bad("when {hp} on hover fill #fff") &&
+              bad("when {hp} nope 1"),
+          "when: bad lines are reported");
+    mkui::Document many;
+    mkui::parseDocument("board t 1 1\n  frame a\n    when {a} fill #fff\n    when {b} fill #fff\n    when {c} fill #fff\n    when {d} fill #fff\n    when {e} fill #fff\n  end\nend\n",
+                        "ui/many.ui", many, host, none);
+    check(!many.errors.empty(), "when: at most four conditions on a node");
+}
+
 void testShowHide() {
     MemoryHost host;
     host.files["ui/sh.ui"] = "@format ui 1\nboard t 200 200\n"
@@ -814,6 +874,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testWhen();
     testShowHide();
     testTransitions();
     testResources();

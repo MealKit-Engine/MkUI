@@ -173,7 +173,7 @@ bool parsePaint(const std::vector<std::string>& t, const Theme* theme, Paint& ou
 
 bool parseState(const std::string& s, State& out) {
     static const char* names[] = {"normal", "hover", "pressed", "focus", "disabled", "checked", "show", "hide"};
-    for (int i = 0; i < static_cast<int>(State::Count); ++i)
+    for (int i = 0; i < 8; ++i) // the "when" slots have no name
         if (s == names[i]) {
             out = static_cast<State>(i);
             return true;
@@ -185,6 +185,16 @@ bool isStyleLine(const std::string& line) {
     return line.compare(0, 5, "style") == 0 && (line.size() == 5 || line[5] == ' ' || line[5] == '\t');
 }
 
+bool parseCmp(const std::string& s, Cmp* out = nullptr) {
+    static const struct { const char* name; Cmp cmp; } ops[] = {{"==", Cmp::Eq}, {"!=", Cmp::Ne}, {"<", Cmp::Lt}, {"<=", Cmp::Le}, {">", Cmp::Gt}, {">=", Cmp::Ge}};
+    for (const auto& o : ops)
+        if (s == o.name) {
+            if (out) *out = o.cmp;
+            return true;
+        }
+    return false;
+}
+
 // Lines of the same property replace each other from one style layer to the next
 std::string mergeKey(const std::string& line) {
     const std::vector<std::string> t = split(line);
@@ -192,6 +202,11 @@ std::string mergeKey(const std::string& line) {
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
     if (k == "span" && t.size() > 1) return "span " + t[1];
+    if (k == "when" && t.size() > 2) { // the same condition and property replace each other
+        const size_t at = t.size() > 4 && parseCmp(t[2]) ? 4 : 2;
+        std::string key = "when " + t[1] + " " + (at == 4 ? t[2] + " " + t[3] : std::string());
+        return key + " " + mergeKey(rest(line, at));
+    }
     if (k == "transition" && t.size() > 1)
         for (const char* name : kTransitionPropNames)
             if (t[1] == name) return "transition " + t[1];
@@ -410,7 +425,7 @@ constexpr const char* kPropertyNames[] = {
     "margin", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
     "overflow", "padding", "placeholder", "pos", "radius", "rotation", "rows", "scaleField", "scroll", "select", "shadow", "size", "skew",
     "skewField", "slice", "slider", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "textAlign", "textInput", "tint", "toggle",
-    "transform", "transition", "underline", "verticalAlign", "visible", "widthRatio", "wrap"};
+    "transform", "transition", "underline", "verticalAlign", "visible", "when", "widthRatio", "wrap"};
 
 size_t editDistance(const std::string& a, const std::string& b) {
     std::vector<size_t> row(b.size() + 1);
@@ -769,6 +784,52 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args != 1) return fail("<node name>");
         const int dir = k == "focusUp" ? 0 : k == "focusDown" ? 1 : k == "focusLeft" ? 2 : 3;
         n.focusNext[dir] = t[1];
+        return true;
+    }
+    if (k == "when") {
+        const char* usage = "when {field} [== != < <= > >=] <value> <property line>";
+        if (args < 2 || t[1].size() < 3 || t[1].front() != '{' || t[1].back() != '}') return fail(usage);
+        WhenRule w;
+        w.field = t[1].substr(1, t[1].size() - 2);
+        size_t at = 2;
+        if (args >= 4 && parseCmp(t[2], &w.cmp)) {
+            const std::string& c = t[3];
+            char* end = nullptr;
+            const f64 number = std::strtod(c.c_str(), &end);
+            if (!c.empty() && end && *end == '\0') {
+                w.kind = WhenValue::Number;
+                w.number = number;
+            } else if (c == "true" || c == "false") {
+                w.kind = WhenValue::Bool;
+                w.number = c == "true" ? 1.0 : 0.0;
+            } else {
+                w.kind = WhenValue::String;
+                w.text = c.size() >= 2 && c.front() == '"' && c.back() == '"' ? c.substr(1, c.size() - 2) : c;
+                if (w.cmp != Cmp::Eq && w.cmp != Cmp::Ne) return fail("a word compares with == and != only");
+            }
+            at = 4;
+        }
+        if (at >= t.size()) return fail(usage);
+        const std::string inner = rest(line, at);
+        const std::string word = split(inner)[0];
+        if (word == "on" || word == "when" || word == "style" || word == "id" || word == "set") return fail("a when line holds a property line, not a state, style or id");
+        Node probe;
+        std::string innerError;
+        if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
+        for (size_t i = 0; i < n.whens.size(); ++i) {
+            const WhenRule& o = n.whens[i];
+            if (o.field == w.field && o.cmp == w.cmp && o.kind == w.kind && o.number == w.number && o.text == w.text) {
+                for (StateOverride& so : n.states)
+                    if (static_cast<size_t>(so.state) == static_cast<size_t>(State::When0) + i) so.lines.push_back(inner);
+                return true;
+            }
+        }
+        if (n.whens.size() >= kMaxWhen) return fail("a node holds at most 4 different when conditions");
+        StateOverride o;
+        o.state = static_cast<State>(static_cast<size_t>(State::When0) + n.whens.size());
+        o.lines.push_back(inner);
+        n.whens.push_back(w);
+        n.states.push_back(o);
         return true;
     }
     if (k == "transition") {

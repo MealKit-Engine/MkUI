@@ -489,6 +489,29 @@ struct System::Impl {
         bindingError(s, message);
     }
 
+    // A "when" condition against the view model (a missing field does not hold)
+    bool whenHolds(Screen& s, const RNode& n, const WhenRule& w) {
+        Value v;
+        if (!resolve(s, n, w.field, v)) {
+            missingField(s, w.field);
+            return false;
+        }
+        if (w.cmp == Cmp::Truthy) return truthy(v);
+        if (w.kind == WhenValue::String) {
+            const bool same = v.kind == ValueKind::String && *static_cast<const std::string*>(v.data) == w.text;
+            return w.cmp == Cmp::Eq ? same : !same;
+        }
+        const f64 a = w.kind == WhenValue::Bool ? (truthy(v) ? 1.0 : 0.0) : numberOf(v), b = w.number;
+        switch (w.cmp) {
+        case Cmp::Eq: return a == b;
+        case Cmp::Ne: return a != b;
+        case Cmp::Lt: return a < b;
+        case Cmp::Le: return a <= b;
+        case Cmp::Gt: return a > b;
+        default: return a >= b;
+        }
+    }
+
     // What "hidden" and "visible <field>" ask for (not the hide blend still running)
     bool wants(Screen& s, const RNode& n, const Node& d) { return !d.hidden && (d.visibleField.empty() || flag(s, n, d.visibleField)); }
 
@@ -1878,6 +1901,7 @@ struct System::Impl {
                 bool target[static_cast<int>(State::Count)] = {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
                     s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing};
+                for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);

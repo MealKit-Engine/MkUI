@@ -66,7 +66,21 @@ enum class WrapMode : u8 { Word, Syllable, None };
 enum class TextTransform : u8 { None, Upper, Lower };
 // Show: a node's look when it appears (the screen opens, "visible" turns on), blending to the normal look. Hide: its look when it goes
 // (the screen closes, "visible" turns off), which the node or screen keeps drawing until the blend is done
-enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Count };
+// When0..3: the conditions of the node's "when" lines, in the order they first appear (kMaxWhen of them)
+enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, When0, When1, When2, When3, Count };
+inline constexpr u32 kMaxWhen = 4;
+
+// "when {field} [== != < <= > >=] <value> <property line>": the line applies while the view model field holds. A field alone asks
+// whether it is true (non-zero, non-empty); the value is a number, true/false, or a word (strings compare with == and != only)
+enum class Cmp : u8 { Truthy, Eq, Ne, Lt, Le, Gt, Ge };
+enum class WhenValue : u8 { Number, Bool, String };
+struct WhenRule {
+    std::string field;
+    Cmp cmp = Cmp::Truthy;
+    WhenValue kind = WhenValue::Number;
+    f64 number = 0; // Number, and Bool as 0/1
+    std::string text;
+};
 
 // Color: sRGB RGBA8 (rgba()) or a theme token name
 struct ColorValue {
@@ -180,6 +194,7 @@ struct Node {
     Visual visual;
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
+    std::vector<WhenRule> whens; // slot i is State::When0 + i in states
     bool hasHide = false; // an "on hide" line: the node stays until it has blended to it
     f32 transitionDelay = 0.0f;
     Ease transitionEase = Ease::Linear;
