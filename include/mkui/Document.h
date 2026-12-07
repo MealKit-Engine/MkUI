@@ -127,9 +127,30 @@ struct TransitionRule {
 // then the time runs through the curve
 f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 
+// "animate <name>" ... "end" (in theme.ui or above a file's board): properties that run between two values over time. A node plays
+// one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it)
+enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint };
+enum class AnimLoop : u8 { Once, Repeat, PingPong };
+struct AnimTrack {
+    AnimProp prop = AnimProp::Opacity;
+    f32 from = 0, to = 0;     // numbers (opacity, brightness, radius)
+    ColorValue c0, c1;        // colors (fill, color, tint)
+};
+struct Animation {
+    std::string name;
+    std::vector<AnimTrack> tracks; // the last line of a property wins
+    f32 duration = 1.0f;           // seconds from one end to the other
+    Ease ease = Ease::Linear;
+    AnimLoop loop = AnimLoop::Repeat;
+};
+// 0..1 along the animation after t seconds: the loop shape, then the easing
+f32 animationPhase(const Animation& a, f32 t);
+
 struct StateOverride {
     State state = State::Hover;
     std::vector<std::string> lines; // property lines to override in this state (fill, stroke, radius, shadow, opacity, brightness, color, tint)
+    std::string play;               // "play <name>" among the lines ("none" is the empty name)
+    bool hasPlay = false;
 };
 
 struct TextStyle {
@@ -194,6 +215,8 @@ struct Node {
     Visual visual;
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
+    std::string play; // "play <animation>": runs while the node is shown ("play none" and no line are the same)
+    bool hasPlay = false, playInStates = false; // a play line of the node itself / in an "on" or "when" line
     std::vector<WhenRule> whens; // slot i is State::When0 + i in states
     bool hasHide = false; // an "on hide" line: the node stays until it has blended to it
     f32 transitionDelay = 0.0f;
@@ -274,6 +297,7 @@ struct Document {
     bool navigation = false; // keyboard/gamepad move between widgets (menus). Off for HUDs (so they don't take movement keys)
     std::vector<Node> nodes; // depth first, [0] = board
     std::vector<Style> styles; // this file's own (not a component's, not the theme's)
+    std::vector<Animation> animations; // this file's own, then those of the components it uses that it does not name itself
     std::vector<std::string> errors;
 };
 
@@ -292,6 +316,7 @@ struct Theme {
     std::vector<std::pair<std::string, u32>> colors;
     std::vector<std::pair<std::string, f32>> numbers;
     std::vector<Resource> resources;
+    std::vector<Animation> animations;
     std::vector<Style> styles;
     u32 color(const ColorValue& c, u32 fallback = 0xFFFFFFFFu) const;
     bool number(const std::string& name, f32& out) const;

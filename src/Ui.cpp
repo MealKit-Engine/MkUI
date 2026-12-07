@@ -95,6 +95,8 @@ struct RNode {
     bool visible = true;
     bool disabled = false, checked = false;
     f32 mix[static_cast<int>(State::Count)] = {}; // raw progress of each state (moved by dt / (delay + time)); the curve is applied when drawing
+    std::string playing; // the animation this node plays now (empty: none) and for how long
+    f32 animTime = 0.0f;
     bool stateInit = false; // the show/hide progress has been set for this node
     bool wasWanted = true;  // "visible" asked for the node last frame
     std::vector<f32> propMix; // [property * State::Count + state]: only for nodes with per-property transitions
@@ -281,6 +283,37 @@ struct Look {
     u32 textColor = 0xFFFFFFFFu, tint = 0xFFFFFFFFu;
     const std::vector<Shadow>* shadows = nullptr;
 };
+
+const Animation* findAnimation(const std::vector<Animation>& own, const std::vector<Animation>& theme, const std::string& name) {
+    for (const Animation& a : own)
+        if (a.name == name) return &a;
+    for (const Animation& a : theme)
+        if (a.name == name) return &a;
+    return nullptr;
+}
+
+// An animation's values at its time, over the node's look
+void applyAnimation(Look& v, const Animation& a, f32 t, const Theme& theme) {
+    const f32 e = animationPhase(a, t);
+    for (const AnimTrack& track : a.tracks) {
+        const f32 number = track.from + (track.to - track.from) * e;
+        const u32 color = lerpColor(theme.color(track.c0), theme.color(track.c1), e);
+        switch (track.prop) {
+        case AnimProp::Opacity: v.opacity = number; break;
+        case AnimProp::Brightness: v.brightness = number; break;
+        case AnimProp::Radius:
+            for (f32& r : v.radii) r = number;
+            break;
+        case AnimProp::Fill:
+            v.fill = PaintKind::Solid;
+            v.fill0 = color;
+            v.fill1 = 0;
+            break;
+        case AnimProp::Color: v.textColor = color; break;
+        case AnimProp::Tint: v.tint = color; break;
+        }
+    }
+}
 
 // The transition of one property of a node: its own rule, or the node's general one
 TransitionRule ruleOf(const Node& d, u32 prop) {
@@ -489,6 +522,20 @@ struct System::Impl {
         bindingError(s, message);
     }
 
+    // Moves a node's animation clock: a new name restarts it, no name stops it
+    static void advanceAnimation(RNode& n, const std::string& name, f32 dt) {
+        if (name.empty()) {
+            n.playing.clear();
+            n.animTime = 0.0f;
+            return;
+        }
+        if (n.playing != name) {
+            n.playing = name;
+            n.animTime = 0.0f;
+        }
+        n.animTime += dt;
+    }
+
     // A "when" condition against the view model (a missing field does not hold)
     bool whenHolds(Screen& s, const RNode& n, const WhenRule& w) {
         Value v;
@@ -655,6 +702,8 @@ struct System::Impl {
                     s.nodes[i].scroll = o.scroll;
                     std::memcpy(s.nodes[i].mix, o.mix, sizeof(o.mix));
                     s.nodes[i].propMix = o.propMix;
+                    s.nodes[i].playing = o.playing;
+                    s.nodes[i].animTime = o.animTime;
                     s.nodes[i].stateInit = o.stateInit;
                     s.nodes[i].wasWanted = o.wasWanted;
                     break;
@@ -1421,6 +1470,8 @@ struct System::Impl {
                     }
                 }
             }
+        if (!n.playing.empty())
+            if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, n.playing)) applyAnimation(v, *anim, n.animTime, theme);
         if (!d.colorField.empty()) { // color binding (Color or u32 rgba)
             Value cv;
             if (resolve(s, n, d.colorField, cv) && cv.size == 4) {
@@ -1888,7 +1939,10 @@ struct System::Impl {
             for (size_t i = 0; i < s.nodes.size(); ++i) {
                 RNode& n = s.nodes[i];
                 const Node& d = s.doc.nodes[n.src];
-                if (s.stateIndex[n.src] < 0) continue;
+                if (s.stateIndex[n.src] < 0) {
+                    if (d.hasPlay) advanceAnimation(n, d.play, static_cast<f32>(dt)); // a node without states: only its own play line
+                    continue;
+                }
                 const bool want = wants(s, n, d);
                 if (!n.stateInit) { // appears with the screen (or a list row): from its show look; starts gone when not wanted
                     n.stateInit = true;
@@ -1902,6 +1956,12 @@ struct System::Impl {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
                     s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing};
                 for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
+                if (d.hasPlay || d.playInStates) { // the animation of the last state holding a play line, else the node's own
+                    const std::string* name = d.hasPlay ? &d.play : nullptr;
+                    for (const StateOverride& o : d.states)
+                        if (o.hasPlay && target[static_cast<size_t>(o.state)]) name = &o.play;
+                    advanceAnimation(n, name ? *name : std::string(), static_cast<f32>(dt));
+                }
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);

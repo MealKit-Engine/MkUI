@@ -579,6 +579,89 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testAnimate() {
+    mkui::Animation a;
+    a.duration = 1.0f;
+    a.loop = mkui::AnimLoop::PingPong;
+    check(near(mkui::animationPhase(a, 0.5f), 0.5f) && near(mkui::animationPhase(a, 1.0f), 1.0f) && near(mkui::animationPhase(a, 1.5f), 0.5f) &&
+              near(mkui::animationPhase(a, 2.25f), 0.25f),
+          "animate: pingpong goes there and back");
+    a.loop = mkui::AnimLoop::Once;
+    check(near(mkui::animationPhase(a, 0.25f), 0.25f) && near(mkui::animationPhase(a, 5.0f), 1.0f), "animate: once stops at the end");
+    a.loop = mkui::AnimLoop::Repeat;
+    check(near(mkui::animationPhase(a, 1.25f), 0.25f), "animate: loop starts again");
+    a.ease = mkui::Ease::EaseIn;
+    check(mkui::animationPhase(a, 0.5f) < 0.2f, "animate: the easing shapes the phase");
+
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\nanimate pulse\n  opacity 0.2 1\n  duration 2\n  easing easeInOut\n  loop pingpong\nend\n";
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.animations.size() == 1 && theme.animations[0].duration == 2.0f &&
+              theme.animations[0].loop == mkui::AnimLoop::PingPong,
+          "animate: a theme animation loads");
+
+    host.files["ui/an.ui"] = "@format ui 1\n"
+                             "animate blink\n  fill #FF0000 #0000FF\n  duration 1\n  loop once\nend\n"
+                             "board t 100 100\n"
+                             "  frame a\n    pos 0 0\n    size 50 50\n    fill #000000\n    play blink\n    when {stop} play none\n  end\n"
+                             "  frame b\n    pos 50 0\n    size 40 40\n    fill #000000\n    play pulse\n  end\nend\n";
+    mkui::ValueModel vm;
+    vm.set("stop", false);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 100, 100};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/an.ui");
+    ui.bind(screen, vm.model());
+    auto quad = [&](float width) {
+        for (const mkui::Quad& q : ui.render())
+            if (q.rect[2] == width) return q;
+        return mkui::Quad{};
+    };
+    auto run = [&](double seconds) { ui.update(input, viewport, seconds); };
+    run(0.0);
+    ui.render(); // builds the nodes
+    run(0.0);
+    check(quad(50.0f).color0 == mkui::rgba(255, 0, 0, 255) || quad(50.0f).color0 == mkui::rgba(0, 0, 0, 255), "animate: starts at the first value (or the plain look before the clock moves)");
+    run(0.5);
+    const uint32_t mid = quad(50.0f).color0;
+    check((mid & 0xFF) > 100 && (mid & 0xFF) < 156 && ((mid >> 16) & 0xFF) > 100 && ((mid >> 16) & 0xFF) < 156, "animate: a color runs between its values");
+    run(2.0);
+    check(quad(50.0f).color0 == mkui::rgba(0, 0, 255, 255), "animate: once ends on the last value");
+    vm.set("stop", true);
+    run(0.1);
+    check(quad(50.0f).color0 == mkui::rgba(0, 0, 0, 255), "animate: play none in a when line stops it");
+    vm.set("stop", false);
+    run(0.5);
+    const uint32_t again = quad(50.0f).color0;
+    check((again & 0xFF) > 100 && (again & 0xFF) < 156, "animate: playing again starts from the beginning");
+    const mkui::Quad b = quad(40.0f);
+    check((b.color0 >> 24) > 50 && (b.color0 >> 24) < 255, "animate: a theme animation plays on a node whose screen has none of that name");
+
+    auto reports = [&](const char* source, const char* expected) {
+        mkui::Document bad;
+        const bool ok = mkui::parseDocument(source, "ui/bad.ui", bad, host, &theme);
+        for (const std::string& e : bad.errors)
+            if (!ok && e.find(expected) != std::string::npos) return true;
+        for (const std::string& e : bad.errors) std::printf("  got: %s\n", e.c_str());
+        return false;
+    };
+    check(reports("animate x\n  duration 1\nend\nboard t 1 1\nend\n", "animates nothing"), "animate: no tracks");
+    check(reports("animate x\n  opacity 1\nend\nboard t 1 1\nend\n", "bad 'opacity'"), "animate: a track needs two values");
+    check(reports("animate x\n  opacity 0 1\n  duration 0\nend\nboard t 1 1\nend\n", "duration"), "animate: duration above 0");
+    check(reports("animate x\n  opacity 0 1\n  wobble 1\nend\nboard t 1 1\nend\n", "unknown animation line"), "animate: unknown line");
+    check(reports("animate x\n  opacity 0 1\nend\nanimate x\n  opacity 0 1\nend\nboard t 1 1\nend\n", "defined twice"), "animate: defined twice");
+    check(reports("board t 1 1\nend\nanimate x\n  opacity 0 1\nend\n", "above the board"), "animate: below the board");
+    check(reports("animate x\n  opacity 0 1\n", "animate without end"), "animate: without end");
+    check(reports("board t 1 1\n  frame a\n    play\n  end\nend\n", "bad 'play'"), "animate: play needs a name");
+
+    const std::string source = "@format ui 1\nanimate blink\n  opacity 0 1\n  loop once\nend\nboard t 1 1\n  frame a\n    play blink\n  end\nend\n";
+    mkui::Source parsed;
+    std::string error;
+    check(mkui::parseSource(source, parsed, &error) && mkui::writeSource(parsed) == source, "animate: blocks survive the source round trip");
+    check(!mkui::parseSource("animate x\nboard t 1 1\n", parsed, &error), "animate: an unclosed block is a source error");
+}
+
 void testWhen() {
     MemoryHost host;
     host.files["ui/w.ui"] = "@format ui 1\nboard t 300 300\n"
@@ -874,6 +957,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testAnimate();
     testWhen();
     testShowHide();
     testTransitions();

@@ -183,7 +183,7 @@ bool parseSource(const std::string& text, Source& out, std::string* error) {
         if (error) *error = "line " + std::to_string(lineNo) + ": " + message;
         return false;
     };
-    u32 styleLine = 0; // inside a "style" block above or below the board: its lines stay root items, indented
+    u32 styleLine = 0; // inside a "style" or "animate" block above or below the board: its lines stay root items, indented
     while (pos < text.size()) {
         size_t end = text.find('\n', pos);
         if (end == std::string::npos) end = text.size();
@@ -197,7 +197,7 @@ bool parseSource(const std::string& text, Source& out, std::string* error) {
             const bool closes = !words.empty() && words[0] == "end";
             top.items.push_back({closes || line.empty() ? line : "  " + line, -1});
             if (closes) styleLine = 0;
-        } else if (!words.empty() && words[0] == "style" && stack.size() == 1) {
+        } else if (!words.empty() && (words[0] == "style" || words[0] == "animate") && stack.size() == 1) {
             styleLine = lineNo;
             top.items.push_back({line, -1});
         } else if (!words.empty() && isHead(words[0])) {
@@ -218,7 +218,7 @@ bool parseSource(const std::string& text, Source& out, std::string* error) {
             top.items.push_back({line, -1});
         }
     }
-    if (styleLine) return fail("style without end (opened on line " + std::to_string(styleLine) + ")");
+    if (styleLine) return fail("style or animate without end (opened on line " + std::to_string(styleLine) + ")");
     if (stack.size() != 1) return fail("missing end (" + std::to_string(stack.size() - 1) + " node(s) open)");
     if (out.root.children.empty()) return fail("no board");
     return true;

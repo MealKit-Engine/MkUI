@@ -265,6 +265,78 @@ struct StyleExpander {
     }
 };
 
+// Collects the "animate <name>" ... "end" blocks of one file
+struct AnimBlock {
+    bool open = false, keep = false;
+    u32 line = 0;
+    std::string name;
+    std::vector<std::pair<u32, std::string>> body;
+
+    void begin(const std::vector<std::string>& t, u32 lineNo) {
+        body.clear();
+        open = true;
+        keep = t.size() == 2;
+        line = lineNo;
+        name = keep ? t[1] : std::string();
+    }
+    template <class Error>
+    void finish(std::vector<Animation>& out, const Theme* theme, const Error& error) {
+        if (!keep) return error(line, "expected \"animate <name>\""), void();
+        for (const Animation& other : out)
+            if (other.name == name) return error(line, "animation '" + name + "' is defined twice"), void();
+        Animation a;
+        a.name = name;
+        for (const auto& [lineNo, text] : body) {
+            const std::vector<std::string> t = split(text);
+            const std::string& k = t[0];
+            const size_t args = t.size() - 1;
+            AnimTrack track;
+            f32 value = 0;
+            if (k == "duration") {
+                if (args != 1 || !parseNumber(t[1], theme, value) || value <= 0.0f) error(lineNo, "duration <seconds> above 0");
+                else a.duration = value;
+            } else if (k == "easing") {
+                if (args == 1 && t[1] == "linear") a.ease = Ease::Linear;
+                else if (args == 1 && t[1] == "easeIn") a.ease = Ease::EaseIn;
+                else if (args == 1 && t[1] == "easeOut") a.ease = Ease::EaseOut;
+                else if (args == 1 && t[1] == "easeInOut") a.ease = Ease::EaseInOut;
+                else error(lineNo, "easing linear|easeIn|easeOut|easeInOut");
+            } else if (k == "loop") {
+                if (args == 1 && t[1] == "once") a.loop = AnimLoop::Once;
+                else if (args == 1 && t[1] == "loop") a.loop = AnimLoop::Repeat;
+                else if (args == 1 && t[1] == "pingpong") a.loop = AnimLoop::PingPong;
+                else error(lineNo, "loop once|loop|pingpong");
+            } else if (k == "opacity" || k == "brightness" || k == "radius") {
+                track.prop = k == "opacity" ? AnimProp::Opacity : k == "brightness" ? AnimProp::Brightness : AnimProp::Radius;
+                if (args != 2 || !parseNumber(t[1], theme, track.from) || !parseNumber(t[2], theme, track.to)) {
+                    error(lineNo, "bad '" + k + "': " + k + " <from> <to>");
+                    continue;
+                }
+                addTrack(a, track);
+            } else if (k == "fill" || k == "color" || k == "tint") {
+                track.prop = k == "fill" ? AnimProp::Fill : k == "color" ? AnimProp::Color : AnimProp::Tint;
+                if (args != 2 || !parseColor(t[1], track.c0) || !parseColor(t[2], track.c1)) {
+                    error(lineNo, "bad '" + k + "': " + k + " <from color> <to color>");
+                    continue;
+                }
+                addTrack(a, track);
+            } else {
+                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, duration, easing, loop)");
+            }
+        }
+        if (a.tracks.empty()) return error(line, "animation '" + name + "' animates nothing"), void();
+        out.push_back(std::move(a));
+    }
+    static void addTrack(Animation& a, const AnimTrack& track) {
+        for (AnimTrack& old : a.tracks)
+            if (old.prop == track.prop) {
+                old = track;
+                return;
+            }
+        a.tracks.push_back(track);
+    }
+};
+
 // Collects the "style <name>" ... "end" blocks of one file
 struct StyleBlock {
     Style style;
@@ -353,6 +425,8 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         if (errors) errors->push_back(std::string(kThemeFile) + "(" + std::to_string(at) + "): " + message);
     };
     std::vector<StyleBlock> blocks;
+    std::vector<AnimBlock> anims;
+    AnimBlock anim;
     std::vector<u32> resourceLines;
     StyleBlock block;
     while (pos < text.size()) {
@@ -369,6 +443,17 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
                 block.open = false;
                 blocks.push_back(block);
             } else block.body.emplace_back(lineNo, line);
+            continue;
+        }
+        if (anim.open) {
+            if (t[0] == "end") {
+                anim.open = false;
+                anims.push_back(anim);
+            } else anim.body.emplace_back(lineNo, line);
+            continue;
+        }
+        if (t[0] == "animate") {
+            anim.begin(t, lineNo);
             continue;
         }
         if (t[0] == "style") {
@@ -401,6 +486,8 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\" or \"style <name>\"");
     }
     if (block.open) report(block.line, "style without end");
+    if (anim.open) report(anim.line, "animate without end");
+    for (AnimBlock& b : anims) b.finish(out.animations, &out, report);
     // Resources are checked like style lines, once every number is known
     for (size_t i = out.resources.size(); i-- > 0;) {
         const Resource& r = out.resources[i];
@@ -423,7 +510,7 @@ constexpr const char* kPropertyNames[] = {
     "constraints", "content", "disabled", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
     "margin", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "padding", "placeholder", "pos", "radius", "rotation", "rows", "scaleField", "scroll", "select", "shadow", "size", "skew",
+    "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "scaleField", "scroll", "select", "shadow", "size", "skew",
     "skewField", "slice", "slider", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "textAlign", "textInput", "tint", "toggle",
     "transform", "transition", "underline", "verticalAlign", "visible", "when", "widthRatio", "wrap"};
 
@@ -454,6 +541,21 @@ std::string closestProperty(const std::string& word) {
         }
     }
     return best;
+}
+
+f32 animationPhase(const Animation& a, f32 t) {
+    const f32 d = std::max(a.duration, 0.0001f);
+    f32 p = 0.0f;
+    switch (a.loop) {
+    case AnimLoop::Once: p = std::min(std::max(t, 0.0f) / d, 1.0f); break;
+    case AnimLoop::Repeat: p = std::fmod(std::max(t, 0.0f), d) / d; break;
+    case AnimLoop::PingPong: {
+        const f32 q = std::fmod(std::max(t, 0.0f), 2.0f * d) / d;
+        p = q <= 1.0f ? q : 2.0f - q;
+        break;
+    }
+    }
+    return easeProgress(p, 1.0f, 0.0f, a.ease);
 }
 
 f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease) {
@@ -786,6 +888,12 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.focusNext[dir] = t[1];
         return true;
     }
+    if (k == "play") {
+        if (args != 1) return fail("play <animation name> | play none");
+        n.play = t[1] == "none" ? std::string() : t[1];
+        n.hasPlay = true;
+        return true;
+    }
     if (k == "when") {
         const char* usage = "when {field} [== != < <= > >=] <value> <property line>";
         if (args < 2 || t[1].size() < 3 || t[1].front() != '{' || t[1].back() != '}') return fail(usage);
@@ -816,11 +924,15 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         Node probe;
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
+        if (probe.hasPlay) n.playInStates = true;
         for (size_t i = 0; i < n.whens.size(); ++i) {
             const WhenRule& o = n.whens[i];
             if (o.field == w.field && o.cmp == w.cmp && o.kind == w.kind && o.number == w.number && o.text == w.text) {
                 for (StateOverride& so : n.states)
-                    if (static_cast<size_t>(so.state) == static_cast<size_t>(State::When0) + i) so.lines.push_back(inner);
+                    if (static_cast<size_t>(so.state) == static_cast<size_t>(State::When0) + i) {
+                        so.lines.push_back(inner);
+                        if (probe.hasPlay) so.play = probe.play, so.hasPlay = true;
+                    }
                 return true;
             }
         }
@@ -828,6 +940,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         StateOverride o;
         o.state = static_cast<State>(static_cast<size_t>(State::When0) + n.whens.size());
         o.lines.push_back(inner);
+        if (probe.hasPlay) o.play = probe.play, o.hasPlay = true;
         n.whens.push_back(w);
         n.states.push_back(o);
         return true;
@@ -883,12 +996,15 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
         if (o.state == State::Hide) n.hasHide = true;
+        if (probe.hasPlay) n.playInStates = true;
         for (StateOverride& existing : n.states)
             if (existing.state == o.state) {
                 existing.lines.push_back(inner);
+                if (probe.hasPlay) existing.play = probe.play, existing.hasPlay = true;
                 return true;
             }
         o.lines.push_back(inner);
+        if (probe.hasPlay) o.play = probe.play, o.hasPlay = true;
         n.states.push_back(std::move(o));
         return true;
     }
@@ -917,6 +1033,7 @@ struct Parser {
     };
     std::vector<Pending> pending{};
     StyleBlock block{};
+    AnimBlock anim{};
 
     // Pops the innermost node and gives it its properties
     void close() {
@@ -989,6 +1106,17 @@ struct Parser {
             if (block.open) {
                 if (k == "end") endStyle();
                 else block.body.emplace_back(lineNo, line);
+            } else if (anim.open) {
+                if (k == "end") {
+                    anim.open = false;
+                    anim.finish(doc.animations, theme, [&](u32 at, const std::string& message) { error(at, message); });
+                } else anim.body.emplace_back(lineNo, line);
+            } else if (k == "animate" && stack.empty()) {
+                anim.begin(t, lineNo);
+                if (!doc.nodes.empty()) {
+                    error(lineNo, "animations go above the board");
+                    anim.keep = false;
+                }
             } else if (k == "style" && stack.empty()) {
                 block.begin(t, lineNo);
                 if (!doc.nodes.empty()) {
@@ -1052,6 +1180,7 @@ struct Parser {
             }
         }
         if (block.open) error(block.line, "style without end");
+        if (anim.open) error(anim.line, "animate without end");
         if (!stack.empty()) {
             error(lineNo, "missing end (" + std::to_string(stack.size()) + " node(s) open)");
             while (!stack.empty()) close(); // keeps what was read
@@ -1082,6 +1211,11 @@ struct Parser {
             n.depth += depth;
             if (i == 0) n.name = name;
             doc.nodes.push_back(std::move(n));
+        }
+        for (const Animation& a : sub.animations) { // the component's own animations, unless this file names the same
+            bool named = false;
+            for (const Animation& mine : doc.animations) named |= mine.name == a.name;
+            if (!named) doc.animations.push_back(a);
         }
         return base;
     }
