@@ -172,8 +172,8 @@ bool parsePaint(const std::vector<std::string>& t, const Theme* theme, Paint& ou
 }
 
 bool parseState(const std::string& s, State& out) {
-    static const char* names[] = {"normal", "hover", "pressed", "focus", "disabled", "checked"};
-    for (int i = 0; i < 6; ++i)
+    static const char* names[] = {"normal", "hover", "pressed", "focus", "disabled", "checked", "show", "hide"};
+    for (int i = 0; i < static_cast<int>(State::Count); ++i)
         if (s == names[i]) {
             out = static_cast<State>(i);
             return true;
@@ -816,11 +816,12 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "style") return fail("a style is named on a node's own line (or in another style), not in a state");
     if (k == "on") {
         StateOverride o;
-        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked> <property> ...");
+        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|show|hide> <property> ...");
         const std::string inner = rest(line, 2);
         Node probe; // checks in advance whether this line is valid
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
+        if (o.state == State::Hide) n.hasHide = true;
         for (StateOverride& existing : n.states)
             if (existing.state == o.state) {
                 existing.lines.push_back(inner);

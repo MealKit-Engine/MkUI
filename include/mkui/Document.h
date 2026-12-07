@@ -64,7 +64,9 @@ enum class TextAlign : u8 { Left, Center, Right };
 enum class VerticalAlign : u8 { Top, Center, Bottom };
 enum class WrapMode : u8 { Word, Syllable, None };
 enum class TextTransform : u8 { None, Upper, Lower };
-enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Count };
+// Show: a node's look when it appears (the screen opens, "visible" turns on), blending to the normal look. Hide: its look when it goes
+// (the screen closes, "visible" turns off), which the node or screen keeps drawing until the blend is done
+enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Count };
 
 // Color: sRGB RGBA8 (rgba()) or a theme token name
 struct ColorValue {
@@ -178,6 +180,7 @@ struct Node {
     Visual visual;
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
+    bool hasHide = false; // an "on hide" line: the node stays until it has blended to it
     f32 transitionDelay = 0.0f;
     Ease transitionEase = Ease::Linear;
     std::vector<TransitionRule> transitions; // per property (the last rule of a property wins); empty: every property uses the three above

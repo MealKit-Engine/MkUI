@@ -95,6 +95,8 @@ struct RNode {
     bool visible = true;
     bool disabled = false, checked = false;
     f32 mix[static_cast<int>(State::Count)] = {}; // raw progress of each state (moved by dt / (delay + time)); the curve is applied when drawing
+    bool stateInit = false; // the show/hide progress has been set for this node
+    bool wasWanted = true;  // "visible" asked for the node last frame
     std::vector<f32> propMix; // [property * State::Count + state]: only for nodes with per-property transitions
     std::string text; // text with bindings resolved
     bool placeholder = false; // the text input is empty and shows placeholder text
@@ -109,6 +111,7 @@ struct Screen {
     ScreenId id = kNoScreen;
     i32 layer = 0;
     bool worldTemplate = false;
+    bool closing = false; // closed while "on hide" looks run: drawn but takes no input, removed when they are done
     bool fresh = true; // hasn't gone through update since opening: ui.* actions are from the opening frame, so they aren't taken (so opening with Esc doesn't close with the same Esc)
     std::string path;
     u64 fileTime = 0;
@@ -486,6 +489,9 @@ struct System::Impl {
         bindingError(s, message);
     }
 
+    // What "hidden" and "visible <field>" ask for (not the hide blend still running)
+    bool wants(Screen& s, const RNode& n, const Node& d) { return !d.hidden && (d.visibleField.empty() || flag(s, n, d.visibleField)); }
+
     bool flag(Screen& s, const RNode& n, const std::string& field) {
         if (field.empty()) return false;
         const bool negate = field[0] == '!';
@@ -587,6 +593,13 @@ struct System::Impl {
         r.listIndex = listIndex;
         s.nodes.push_back(r);
         const Node& d = s.doc.nodes[docIndex];
+        if (s.stateIndex[docIndex] >= 0) { // appears from its "on show" look, or starts gone when "visible" is off
+            RNode& made = s.nodes[index];
+            made.stateInit = true;
+            made.mix[static_cast<int>(State::Show)] = 1.0f;
+            made.mix[static_cast<int>(State::Hide)] = wants(s, made, d) ? 0.0f : 1.0f;
+            made.wasWanted = made.mix[static_cast<int>(State::Hide)] < 1.0f;
+        }
         if (d.widget == WidgetKind::List) {
             Value list;
             const u32 count = listCount(s, s.nodes[index], d, list);
@@ -619,6 +632,8 @@ struct System::Impl {
                     s.nodes[i].scroll = o.scroll;
                     std::memcpy(s.nodes[i].mix, o.mix, sizeof(o.mix));
                     s.nodes[i].propMix = o.propMix;
+                    s.nodes[i].stateInit = o.stateInit;
+                    s.nodes[i].wasWanted = o.wasWanted;
                     break;
                 }
         }
@@ -847,7 +862,8 @@ struct System::Impl {
         for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
             RNode& cn = s.nodes[static_cast<size_t>(c)];
             const Node& cd = s.doc.nodes[cn.src];
-            cn.visible = !cd.hidden && (cd.visibleField.empty() || flag(s, cn, cd.visibleField));
+            // A node with an "on hide" look stays (and takes its place) until it has blended to it
+            cn.visible = wants(s, cn, cd) || (cd.hasHide && cn.stateInit && cn.mix[static_cast<int>(State::Hide)] < 1.0f);
             if (!cn.visible) continue;
             if (d.layout == LayoutKind::None || cd.absolute) placeConstrained(s, c, r, designW, designH, sx, sy);
             else flow.push_back(c);
@@ -1751,7 +1767,7 @@ struct System::Impl {
         }
         order.clear();
         for (Screen& s : screens)
-            if (!s.worldTemplate) order.push_back(&s);
+            if (!s.worldTemplate && !s.closing) order.push_back(&s);
         std::stable_sort(order.begin(), order.end(), [](const Screen* a, const Screen* b) { return a->layer > b->layer; });
 
         const bool mouse = in.mouse;
@@ -1850,9 +1866,18 @@ struct System::Impl {
                 RNode& n = s.nodes[i];
                 const Node& d = s.doc.nodes[n.src];
                 if (s.stateIndex[n.src] < 0) continue;
+                const bool want = wants(s, n, d);
+                if (!n.stateInit) { // appears with the screen (or a list row): from its show look; starts gone when not wanted
+                    n.stateInit = true;
+                    n.mix[static_cast<int>(State::Show)] = 1.0f;
+                    n.mix[static_cast<int>(State::Hide)] = want ? 0.0f : 1.0f;
+                } else if (want && !n.wasWanted && (!d.hasHide || n.mix[static_cast<int>(State::Hide)] >= 1.0f)) {
+                    n.mix[static_cast<int>(State::Show)] = 1.0f; // turned back on after it had gone
+                }
+                n.wasWanted = want;
                 bool target[static_cast<int>(State::Count)] = {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
-                    s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked};
+                    s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing};
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);
@@ -1871,6 +1896,15 @@ struct System::Impl {
                     }
                 }
             }
+        // A closed screen goes once every node with an "on hide" look has blended to it
+        screens.erase(std::remove_if(screens.begin(), screens.end(),
+                                     [](const Screen& s) {
+                                         if (!s.closing) return false;
+                                         for (const RNode& n : s.nodes)
+                                             if (s.doc.nodes[n.src].hasHide && n.mix[static_cast<int>(State::Hide)] < 1.0f) return false;
+                                         return true;
+                                     }),
+                      screens.end());
     }
 
     void stepFocus(Screen& s, int dir) {
@@ -1982,11 +2016,24 @@ ScreenId System::open(const std::string& uiPath, i32 layer) {
 }
 
 void System::close(ScreenId screen) {
+    if (Screen* s = m->find(screen)) {
+        bool hides = false;
+        for (const Node& d : s->doc.nodes) hides |= d.hasHide;
+        if (hides && !s->nodes.empty()) { // draws on while the "on hide" looks run; input is locked
+            s->closing = true;
+            s->hover = s->pressed = s->focus = -1;
+            s->editing = -1;
+            return;
+        }
+    }
     m->screens.erase(std::remove_if(m->screens.begin(), m->screens.end(), [&](const Screen& s) { return s.id == screen; }),
                      m->screens.end());
 }
 
-bool System::isOpen(ScreenId screen) const { return m->find(screen) != nullptr; }
+bool System::isOpen(ScreenId screen) const {
+    const Screen* s = m->find(screen);
+    return s && !s->closing;
+}
 void System::closeAll() { m->screens.clear(); }
 
 void System::bind(ScreenId screen, Model viewModel) {

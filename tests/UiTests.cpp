@@ -579,6 +579,67 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testShowHide() {
+    MemoryHost host;
+    host.files["ui/sh.ui"] = "@format ui 1\nboard t 200 200\n"
+                             "  frame a\n    pos 0 0\n    size 100 100\n    fill #FF0000\n    visible on\n    transition 1\n    on show opacity 0\n    on hide opacity 0\n  end\n"
+                             "end\n";
+    host.files["ui/plain.ui"] = "@format ui 1\nboard t 200 200\n  frame a\n    size 100 100\n    fill #FF0000\n  end\nend\n";
+    mkui::ValueModel vm;
+    vm.set("on", true);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 200, 200};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/sh.ui");
+    ui.bind(screen, vm.model());
+    auto alpha = [&]() -> int { // alpha of the first drawn quad, -1 when nothing is drawn
+        const std::vector<mkui::Quad>& q = ui.render();
+        for (const mkui::Quad& x : q)
+            if ((x.color0 & 0xFF) != 0 || x.rect[2] > 0) return static_cast<int>((x.color0 >> 24) & 0xFF);
+        return -1;
+    };
+    auto run = [&](double seconds) { ui.update(input, viewport, seconds); };
+    run(0.1);
+    const int opening = alpha();
+    check(opening >= 0 && opening < 60, "show: the node starts from its show look");
+    run(0.5);
+    const int middle = alpha();
+    check(middle > opening && middle < 200, "show: it blends toward the normal look");
+    run(1.0);
+    check(alpha() == 255, "show: it ends in the normal look");
+
+    vm.set("on", false);
+    run(0.1);
+    const int leaving = alpha();
+    check(leaving > 0 && leaving < 255, "hide: the node is still drawn while it blends to its hide look");
+    run(0.5);
+    check(alpha() > 0 && alpha() < leaving, "hide: it fades");
+    run(1.0);
+    check(alpha() == -1, "hide: it is gone when the blend is done");
+    vm.set("on", true);
+    run(0.1);
+    const int back = alpha();
+    check(back >= 0 && back < 60, "show: it shows again when turned back on");
+    run(1.5);
+
+    ui.close(screen);
+    check(!ui.isOpen(screen), "close: a screen with an on hide look is closed at once for the game");
+    check(ui.screens().size() == 1, "close: but it stays while the look runs");
+    run(0.5);
+    check(ui.screens().size() == 1 && alpha() > 0 && alpha() < 255, "close: drawn, fading");
+    run(1.0);
+    check(ui.screens().empty(), "close: removed when the look is done");
+
+    const mkui::ScreenId plain = ui.open("ui/plain.ui");
+    ui.close(plain);
+    check(ui.screens().empty(), "close: a screen without on hide closes at once");
+
+    MemoryHost bad;
+    bad.files["ui/bad.ui"] = "board t 1 1\n  frame a\n    on hide\n  end\nend\n";
+    mkui::Document d;
+    check(!mkui::parseDocument(bad.files["ui/bad.ui"], "ui/bad.ui", d, bad, nullptr), "on hide needs a property line");
+}
+
 void testTransitions() {
     check(mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::Linear) == 0.5f, "ease: linear passes through");
     check(mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::EaseIn) < 0.2f && mkui::easeProgress(0.5f, 1.0f, 0.0f, mkui::Ease::EaseOut) > 0.8f, "ease: in is slow first, out is fast first");
@@ -753,6 +814,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testShowHide();
     testTransitions();
     testResources();
     testStyles();
