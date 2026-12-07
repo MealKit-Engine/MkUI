@@ -579,6 +579,53 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testParams() {
+    MemoryHost host;
+    host.files["ui/components/slider.ui"] = "@format ui 1\nparam field value01\nparam min 0\nparam max 1\nparam color #3B6FE0\nparam label\n"
+                                            "board slider 320 28\n  size 320 28\n  fill #FFFFFF26\n  slider @field @min @max 0.01\n"
+                                            "  frame sliderFill\n    size fill fill\n    widthRatio @field\n    fill @color\n  end\n"
+                                            "  text caption\n    content @label\n  end\nend\n";
+    host.files["ui/p.ui"] = "@format ui 1\nboard t 400 100\n"
+                            "  use vol ui/components/slider.ui\n    # a comment between\n    with field volume\n\n    with color #E0A23B\n    with label Sound level\n  end\n"
+                            "  use other ui/components/slider.ui\n    with label Other\n    with max 10\n  end\nend\n";
+    mkui::Document doc;
+    check(mkui::loadDocument("ui/p.ui", doc, host, nullptr) && doc.errors.empty(), "param: a screen with two uses loads");
+    if (doc.nodes.size() == 7) {
+        const mkui::Node& vol = doc.nodes[1];
+        check(vol.widget == mkui::WidgetKind::Slider && vol.field == "volume" && vol.sliderMin == 0 && vol.sliderMax == 1, "param: with gives the value, a default fills the rest");
+        check(doc.nodes[2].widthRatioField == "volume" && doc.nodes[2].visual.fill.c0.rgba == mkui::rgba(0xE0, 0xA2, 0x3B, 255), "param: used in a child, a color too");
+        check(doc.nodes[3].textContent == "Sound level", "param: a value of several words");
+        const mkui::Node& other = doc.nodes[4];
+        check(other.field == "value01" && other.sliderMax == 10 && doc.nodes[5].visual.fill.c0.rgba == mkui::rgba(0x3B, 0x6F, 0xE0, 255), "param: the second use is independent");
+    } else {
+        check(false, "param: seven nodes expected");
+    }
+
+    mkui::Document alone;
+    check(mkui::loadDocument("ui/components/slider.ui", alone, host, nullptr) && alone.errors.empty() && alone.params.size() == 5 &&
+              alone.nodes[0].field == "value01" && alone.nodes.size() == 3 && alone.nodes[2].textContent == "label",
+          "param: a component opened by itself shows defaults and shows a required one by its name");
+    check(alone.params[4].required && !alone.params[0].required && alone.params[0].value == "value01", "param: the document lists them");
+
+    auto reports = [&](const char* source, const char* expected) {
+        host.files["ui/bad.ui"] = source;
+        mkui::Document bad;
+        const bool ok = mkui::loadDocument("ui/bad.ui", bad, host, nullptr);
+        for (const std::string& e : bad.errors)
+            if (!ok && e.find(expected) != std::string::npos) return true;
+        for (const std::string& e : bad.errors) std::printf("  got: %s\n", e.c_str());
+        return false;
+    };
+    check(reports("board t 1 1\n  use a ui/components/slider.ui\n  end\nend\n", "param 'label' needs a value"), "param: a required one without with");
+    check(reports("board t 1 1\n  use a ui/components/slider.ui\n    with label x\n    with nope 1\n  end\nend\n", "has no param 'nope'"), "param: a with that names no param");
+    check(reports("board t 1 1\n  with label x\nend\n", "with goes right after"), "param: with outside a use");
+    check(reports("board t 1 1\n  use a ui/components/slider.ui\n    with label\n  end\nend\n", "with <param> <value>"), "param: a with without a value");
+    host.files["ui/components/typo.ui"] = "@format ui 1\nparam a 1\nboard x 1 1\n  size @b @a\nend\n";
+    check(reports("board t 1 1\n  use a ui/components/typo.ui\n  end\nend\n", "unknown parameter @b"), "param: an @name that is not declared");
+    check(reports("board t 1 1\nend\nparam late 1\n", "above the board"), "param: below the board");
+    check(reports("param a 1\nparam a 2\nboard t 1 1\nend\n", "declared twice"), "param: declared twice");
+}
+
 void testBindingConversions() {
     MemoryHost host;
     host.files["ui/theme.ui"] = "@format ui 1\nmap rank 1 Gold\nmap rank 2 Silver\nmap rank * Other\nmap mode ranked Ranked match\n";
@@ -1018,6 +1065,7 @@ int main() {
     testSqueezeField();
     testSkew();
     testBindingConversions();
+    testParams();
     testAnimate();
     testWhen();
     testShowHide();

@@ -297,6 +297,13 @@ struct Style {
     std::vector<std::string> lines;
 };
 
+// "param <name> [default]" above a component's board; the body writes @name where the value goes and the user of the component gives it
+// with "with <name> <value>" lines right after its "use" line
+struct Param {
+    std::string name, value; // value: the default
+    bool required = false;   // no default
+};
+
 struct Document {
     std::string path;     // relative to assets
     bool exported = false; // exported by the Penpot plugin (not edited by hand)
@@ -306,6 +313,7 @@ struct Document {
     bool navigation = false; // keyboard/gamepad move between widgets (menus). Off for HUDs (so they don't take movement keys)
     std::vector<Node> nodes; // depth first, [0] = board
     std::vector<Style> styles; // this file's own (not a component's, not the theme's)
+    std::vector<Param> params; // this file's own "param" lines
     std::vector<Animation> animations; // this file's own, then those of the components it uses that it does not name itself
     std::vector<std::string> errors;
 };
