@@ -1362,7 +1362,8 @@ const Widget kWidgets[] = {
      "    end\n  end\n  text toggleLabel\n    content Option\n    fontSize 24\n    color #FFFFFF\n  end\nend\n"},
     {trn("Slider"), trn("Drag to set a float field between a minimum and a maximum"),
      "frame slider\n  size 320 28\n  radius 14\n  fill #FFFFFF26\n  clip\n  slider value01 0 1 0.01\n  on hover stroke 2 #FFFFFF40\n"
-     "  frame sliderFill\n    size fill fill\n    widthRatio value01\n    radius 14\n    fill #3B6FE0\n  end\nend\n"},
+     "  frame sliderFill\n    size fill fill\n    widthRatio value01\n    radius 14\n    fill #3B6FE0\n  end\n"
+     "  frame sliderThumb\n    size 28 28\n    radius 14\n    fill #FFFFFF\n    thumb\n  end\nend\n"},
     {trn("Progress bar"), trn("A bar filled by a float field from 0 to 1 (health, loading)"),
      "frame progress\n  size 320 20\n  radius 10\n  fill #FFFFFF1A\n  clip\n  frame progressFill\n    size fill fill\n    widthRatio progress\n"
      "    radius 10\n    fill #4CC38A\n  end\nend\n"},
@@ -1373,7 +1374,8 @@ const Widget kWidgets[] = {
      "frame list\n  size 420 hug\n  layout column\n  gap 6\n  list items\n  frame row\n    size fill 48\n    layout row\n    align center\n"
      "    padding 0 14\n    radius 8\n    fill #FFFFFF0A\n    text rowName\n      content {name}\n      fontSize 22\n      color #FFFFFF\n    end\n  end\nend\n"},
     {trn("Scroll area"), trn("Clips its content and scrolls it with the wheel or the gamepad"),
-     "frame scrollArea\n  size 420 300\n  scroll\n  frame content\n    size fill hug\n    layout column\n    gap 8\n  end\nend\n"},
+     "frame scrollBox\n  size 420 300\n  frame scrollArea\n    size 420 300\n    scroll\n    frame content\n      size fill hug\n      layout column\n      gap 8\n    end\n  end\n"
+     "  frame scrollBar\n    pos 412 0\n    size 8 300\n    radius 4\n    fill #FFFFFF14\n    frame scrollThumb\n      size 8 40\n      radius 4\n      fill #FFFFFF66\n      thumb scrollArea\n    end\n  end\nend\n"},
 };
 
 // Where a new node may go inside: the board, or a frame with a layout that isn't itself a widget (a button, a toggle row, a text

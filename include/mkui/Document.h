@@ -288,6 +288,9 @@ struct Node {
     std::string placeholderKey;       // text input: string table key shown dimmed when empty
     u32 maxLength = 64;               // text input: max character count
     bool scrollHorizontal = false;
+    bool slot = false;        // "slot": in a component, where the children written inside a "use" block go
+    bool thumb = false;       // "thumb [widget name]": this node is the thumb of a slider or of a scroll area's bar
+    std::string thumbOf;      // that widget's node name (empty: the nearest ancestor that is a slider or scroll area)
     std::string focusNext[4]; // node names to go to for up, down, left, right (nearest if empty)
 };
 

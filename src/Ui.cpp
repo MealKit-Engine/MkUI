@@ -107,6 +107,7 @@ struct RNode {
     std::string shapedText;
     f32 shapedSize = 0.0f; // font size from fontSizeField when shaped (0 = the node's)
     f32 scroll = 0.0f, contentExtent = 0.0f;
+    i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
 };
 
 struct Screen {
@@ -1303,6 +1304,81 @@ struct System::Impl {
         }
     }
 
+    // "thumb" nodes: a slider's thumb moves along its parent's inner box to the value; a scroll area's bar thumb takes the
+    // view/content share of the parent's inner length at the scroll position and is hidden when everything fits
+    void placeThumbs(Screen& s) {
+        for (size_t i = 1; i < s.nodes.size(); ++i) {
+            RNode& n = s.nodes[i];
+            const Node& d = s.doc.nodes[n.src];
+            if (!d.thumb || !n.visible || n.parent < 0) continue;
+            if (n.thumbTarget == -2) {
+                auto follows = [&](size_t j) {
+                    const WidgetKind w = s.doc.nodes[s.nodes[j].src].widget;
+                    return w == WidgetKind::Slider || w == WidgetKind::Scroll;
+                };
+                i32 found = -1;
+                if (d.thumbOf.empty()) {
+                    for (i32 p = n.parent; p >= 0; p = s.nodes[static_cast<size_t>(p)].parent)
+                        if (follows(static_cast<size_t>(p))) {
+                            found = p;
+                            break;
+                        }
+                } else {
+                    for (size_t j = 0; j < s.nodes.size() && found < 0; ++j)
+                        if (s.doc.nodes[s.nodes[j].src].name == d.thumbOf && follows(j)) found = static_cast<i32>(j);
+                }
+                if (found < 0) bindingError(s, "thumb " + d.thumbOf + ": no slider or scroll area " + (d.thumbOf.empty() ? "around it" : "of that name"));
+                n.thumbTarget = found;
+            }
+            if (n.thumbTarget < 0) continue;
+            const RNode& tn = s.nodes[static_cast<size_t>(n.thumbTarget)];
+            const Node& td = s.doc.nodes[tn.src];
+            const RNode& pn = s.nodes[static_cast<size_t>(n.parent)];
+            const Node& pd = s.doc.nodes[pn.src];
+            const f32 innerX = pn.rect.x + pd.padding[3], innerY = pn.rect.y + pd.padding[0];
+            const f32 innerW = std::max(0.0f, pn.rect.w - pd.padding[1] - pd.padding[3]), innerH = std::max(0.0f, pn.rect.h - pd.padding[0] - pd.padding[2]);
+            Rect r = n.rect;
+            if (td.widget == WidgetKind::Slider) {
+                Value v;
+                f64 value = td.sliderMin;
+                if (resolve(s, tn, td.field, v)) value = numberOf(v);
+                else missingField(s, td.field);
+                const f64 span = static_cast<f64>(td.sliderMax) - td.sliderMin;
+                const f64 t = span > 0.0 ? std::clamp((value - td.sliderMin) / span, 0.0, 1.0) : 0.0;
+                r.x = innerX + static_cast<f32>(t) * std::max(0.0f, innerW - r.w);
+            } else {
+                const bool horizontal = td.scrollHorizontal;
+                const f32 view = horizontal ? tn.rect.w : tn.rect.h;
+                const f32 hidden = tn.contentExtent - view;
+                if (hidden <= 0.5f || view <= 0.0f) { // everything fits: no bar
+                    n.visible = false;
+                    continue;
+                }
+                const f32 track = horizontal ? innerW : innerH;
+                const f32 length = std::clamp(track * view / tn.contentExtent, std::min(track, 12.0f), track);
+                const f32 along = (track - length) * std::clamp(tn.scroll / hidden, 0.0f, 1.0f);
+                if (horizontal) {
+                    r.x = innerX + along;
+                    r.w = length;
+                } else {
+                    r.y = innerY + along;
+                    r.h = length;
+                }
+            }
+            const f32 dx = r.x - n.rect.x, dy = r.y - n.rect.y;
+            if (dx == 0.0f && dy == 0.0f && r.w == n.rect.w && r.h == n.rect.h) continue;
+            if (r.w != n.rect.w || r.h != n.rect.h) { // the bar changed its length: lay its own children out again
+                n.rect = r;
+                layoutChildren(s, static_cast<i32>(i));
+                continue;
+            }
+            for (size_t c = i; c < n.end; ++c) { // the thumb and what is inside it move together
+                s.nodes[c].rect.x += dx;
+                s.nodes[c].rect.y += dy;
+            }
+        }
+    }
+
     void layout(Screen& s, f32 rootW, f32 rootH) {
         if (s.nodes.empty()) return;
         // Resolve text bindings first (only changed text is re-broken)
@@ -1324,6 +1400,7 @@ struct System::Impl {
         RNode& root = s.nodes[0];
         root.visible = !s.doc.nodes[0].hidden;
         place(s, 0, {0.0f, 0.0f, rootW, rootH});
+        placeThumbs(s);
         // If the parent is hidden, descendants are hidden too
         for (size_t i = 1; i < s.nodes.size(); ++i)
             if (!s.nodes[static_cast<size_t>(s.nodes[i].parent)].visible) s.nodes[i].visible = false;

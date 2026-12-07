@@ -686,6 +686,122 @@ void testBindingConversions() {
     check(bad("widthRatio hp range 1") && bad("widthRatio hp range 5 5") && bad("opacityField hp scale 0 1") && bad("opacityField hp range a b"), "range: bad lines are reported");
 }
 
+void testThumbs() {
+    MemoryHost host;
+    host.files["ui/t.ui"] = "@format ui 1\nboard t 400 300\n"
+                            "  frame vol\n    pos 10 10\n    size 200 20\n    slider volume 0 10 1\n"
+                            "    frame knob\n      pos 0 0\n      size 20 20\n      thumb\n    end\n"
+                            "  end\n"
+                            "  frame area\n    pos 10 50\n    size 100 100\n    layout column\n    scroll\n"
+                            "    frame r0\n      size fill 100\n    end\n"
+                            "    frame r1\n      size fill 100\n    end\n"
+                            "  end\n"
+                            "  frame bar\n    pos 120 50\n    size 10 100\n"
+                            "    frame grip\n      pos 0 0\n      size 10 10\n      thumb area\n    end\n"
+                            "  end\n"
+                            "  frame short\n    pos 200 50\n    size 100 100\n    scroll\n    frame only\n      pos 0 0\n      size 50 50\n    end\n  end\n"
+                            "  frame bar2\n    pos 310 50\n    size 10 100\n    frame grip2\n      size 10 10\n      thumb short\n    end\n  end\n"
+                            "  frame lost\n    pos 0 200\n    size 10 10\n    frame x\n      size 5 5\n      thumb nothing\n    end\n  end\n"
+                            "end\n";
+    mkui::ValueModel vm;
+    vm.set("volume", 5.0f);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 400, 300};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/t.ui");
+    ui.bind(screen, vm.model());
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    auto box = [&](const char* name) {
+        for (const mkui::NodeBox& b : ui.boxes(screen))
+            if (b.name == name) return b;
+        return mkui::NodeBox{};
+    };
+    check(near(box("knob").x, 10.0f + 0.5f * 180.0f), "thumb: a slider's thumb sits at the value, inside the track");
+    vm.set("volume", 10.0f);
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    check(near(box("knob").x, 10.0f + 180.0f) && near(box("knob").y, 10.0f), "thumb: the end of the range is the track end");
+    vm.set("volume", 0.0f);
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    check(near(box("knob").x, 10.0f), "thumb: the start of the range");
+
+    check(near(box("grip").h, 50.0f) && near(box("grip").y, 50.0f) && box("grip").visible, "thumb: a scroll bar's thumb is the view share of the track");
+    mkui::FrameInput wheel;
+    wheel.mouse = true;
+    wheel.mouseX = 50.0f, wheel.mouseY = 100.0f;
+    wheel.wheel = -20.0f; // a lot: scrolls to the end
+    ui.update(wheel, viewport, 0.0);
+    ui.render();
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    check(near(box("grip").y, 100.0f), "thumb: scrolled to the end, the thumb is at the track end");
+    check(!box("grip2").visible, "thumb: no bar while everything fits");
+    bool lostReported = false;
+    for (const std::string& e : ui.info(screen).errors) lostReported |= e.find("thumb nothing") != std::string::npos;
+    check(lostReported, "thumb: a missing widget is reported");
+}
+
+void testSlots() {
+    MemoryHost host;
+    host.files["ui/components/card.ui"] = "@format ui 1\nparam title\nboard card 400 200\n  layout column\n"
+                                          "  text head\n    content @title\n  end\n"
+                                          "  frame body\n    slot\n    layout column\n    frame first\n      size 10 10\n    end\n  end\n"
+                                          "  text foot\n    content end\n  end\nend\n";
+    host.files["ui/s.ui"] = "@format ui 1\nboard t 600 400\n"
+                            "  use one ui/components/card.ui\n    with title A\n    text note\n      content Hello\n    end\n"
+                            "    frame deep\n      frame deeper\n      end\n    end\n  end\n"
+                            "  use two ui/components/card.ui\n    with title B\n  end\n"
+                            "  frame after\n  end\nend\n";
+    mkui::Document doc;
+    const bool ok = mkui::loadDocument("ui/s.ui", doc, host, nullptr);
+    for (const std::string& e : doc.errors) std::printf("  got: %s\n", e.c_str());
+    check(ok && doc.errors.empty(), "slot: a use with children loads");
+    auto at = [&](const char* name) -> int {
+        for (size_t i = 0; i < doc.nodes.size(); ++i)
+            if (doc.nodes[i].name == name) return static_cast<int>(i);
+        return -1;
+    };
+    const int body = at("body"), note = at("note"), deep = at("deep"), deeper = at("deeper"), foot = at("foot"), one = at("one"), two = at("two");
+    check(body > 0 && note > 0 && doc.nodes[static_cast<size_t>(note)].parent == body && doc.nodes[static_cast<size_t>(deep)].parent == body &&
+              doc.nodes[static_cast<size_t>(deeper)].parent == deep,
+          "slot: the children of a use go under the slot node");
+    check(doc.nodes[static_cast<size_t>(note)].depth == doc.nodes[static_cast<size_t>(body)].depth + 1 &&
+              doc.nodes[static_cast<size_t>(deeper)].depth == doc.nodes[static_cast<size_t>(body)].depth + 2,
+          "slot: depths follow");
+    check(note > at("first") && note < foot && doc.nodes[static_cast<size_t>(foot)].parent == one && doc.nodes[static_cast<size_t>(body)].end > static_cast<unsigned>(deeper),
+          "slot: after what the slot holds, before the nodes that followed it");
+    check(doc.nodes[static_cast<size_t>(two)].parent == 0 && at("after") > two && doc.nodes[static_cast<size_t>(at("after"))].parent == 0, "slot: the next use and what follows are intact");
+    bool sane = true;
+    for (size_t i = 1; i < doc.nodes.size(); ++i) {
+        const int p = doc.nodes[i].parent;
+        sane &= p >= 0 && static_cast<size_t>(p) < i && doc.nodes[static_cast<size_t>(p)].depth + 1 == doc.nodes[i].depth && doc.nodes[i].end > i;
+    }
+    check(sane, "slot: parents come first and depths are one more than the parent's");
+
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 600, 400};
+    mkui::FrameInput input;
+    const mkui::ScreenId screen = ui.open("ui/s.ui");
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    float bodyTop = -1, noteTop = -2;
+    for (const mkui::NodeBox& b : ui.boxes(screen)) {
+        if (b.name == "note") noteTop = b.y;
+        if (b.name == "first") bodyTop = b.y;
+    }
+    check(noteTop > bodyTop, "slot: the moved node is laid out inside the slot's column");
+
+    host.files["ui/components/two.ui"] = "@format ui 1\nboard x 1 1\n  frame a\n    slot\n  end\n  frame b\n    slot\n  end\nend\n";
+    host.files["ui/bad.ui"] = "board t 1 1\n  use u ui/components/two.ui\n  end\nend\n";
+    mkui::Document bad;
+    bool twice = false;
+    mkui::loadDocument("ui/bad.ui", bad, host, nullptr);
+    for (const std::string& e : bad.errors) twice |= e.find("more than one slot") != std::string::npos;
+    check(twice, "slot: two slots in a component are reported");
+}
+
 void testAnimate() {
     mkui::Animation a;
     a.duration = 1.0f;
@@ -1066,6 +1182,8 @@ int main() {
     testSkew();
     testBindingConversions();
     testParams();
+    testThumbs();
+    testSlots();
     testAnimate();
     testWhen();
     testShowHide();

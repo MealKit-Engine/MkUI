@@ -518,7 +518,7 @@ constexpr const char* kPropertyNames[] = {
     "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
     "margin", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
     "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "scaleField", "scroll", "select", "shadow", "size", "skew",
-    "skewField", "slice", "slider", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "textAlign", "textInput", "tint", "toggle",
+    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "textAlign", "textInput", "thumb", "tint", "toggle",
     "transform", "transition", "underline", "verticalAlign", "visible", "when", "widthRatio", "wrap"};
 
 size_t editDistance(const std::string& a, const std::string& b) {
@@ -902,6 +902,17 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.field = t[1];
         return true;
     }
+    if (k == "slot") {
+        if (args != 0) return fail("slot takes no arguments");
+        n.slot = true;
+        return true;
+    }
+    if (k == "thumb") {
+        if (args > 1) return fail("thumb [slider or scroll node name]");
+        n.thumb = true;
+        n.thumbOf = args == 1 ? t[1] : std::string();
+        return true;
+    }
     if (k == "focusUp" || k == "focusDown" || k == "focusLeft" || k == "focusRight") {
         if (args != 1) return fail("<node name>");
         const int dir = k == "focusUp" ? 0 : k == "focusDown" ? 1 : k == "focusLeft" ? 2 : 3;
@@ -1055,6 +1066,10 @@ struct Parser {
         std::vector<std::pair<u32, std::string>> lines;
     };
     std::vector<Pending> pending{};
+    struct UseSlot { // parallel to stack: a "use" whose component has a slot (node index) and where the component's own nodes end
+        i32 slot = -1, componentEnd = -1;
+    };
+    std::vector<UseSlot> useSlots{};
     StyleBlock block{};
     AnimBlock anim{};
 
@@ -1062,8 +1077,33 @@ struct Parser {
     void close() {
         Node& n = doc.nodes[static_cast<size_t>(stack.back())];
         applyLines(n, pending.back().lines);
+        const i32 base = stack.back();
+        const UseSlot use = useSlots.back();
         stack.pop_back();
         pending.pop_back();
+        useSlots.pop_back();
+        if (use.slot >= 0) moveIntoSlot(base, use.slot, use.componentEnd);
+    }
+
+    // The nodes written inside a "use" block were appended after the component's own; put them under its slot node instead
+    // (after what the slot already holds), then repair depths and parent numbers
+    void moveIntoSlot(i32 base, i32 slot, i32 componentEnd) {
+        doc.nodes[static_cast<size_t>(slot)].slot = false; // used up: a component that uses this one has its own slot
+        const size_t first = static_cast<size_t>(componentEnd);
+        if (doc.nodes.size() <= first) return;
+        const size_t count = doc.nodes.size() - first;
+        size_t at = static_cast<size_t>(slot) + 1; // the end of the slot's subtree
+        while (at < first && doc.nodes[at].depth > doc.nodes[static_cast<size_t>(slot)].depth) ++at;
+        const u32 slotDepth = doc.nodes[static_cast<size_t>(slot)].depth, baseDepth = doc.nodes[static_cast<size_t>(base)].depth;
+        std::vector<Node> moved(std::make_move_iterator(doc.nodes.begin() + static_cast<std::ptrdiff_t>(first)), std::make_move_iterator(doc.nodes.end()));
+        doc.nodes.resize(first);
+        for (Node& n : moved) {
+            n.depth = n.depth + slotDepth - baseDepth;
+            n.parent = n.parent == base ? slot : n.parent - static_cast<i32>(first) + static_cast<i32>(at);
+        }
+        for (size_t i = at; i < first; ++i)
+            if (doc.nodes[i].parent >= static_cast<i32>(at)) doc.nodes[i].parent += static_cast<i32>(count);
+        doc.nodes.insert(doc.nodes.begin() + static_cast<std::ptrdiff_t>(at), std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
     }
 
     void applyLines(Node& n, const std::vector<std::pair<u32, std::string>>& lines) {
@@ -1089,9 +1129,10 @@ struct Parser {
         }
     }
 
-    void push(i32 node) {
+    void push(i32 node, UseSlot use = {}) {
         stack.push_back(node);
         pending.emplace_back();
+        useSlots.push_back(use);
     }
 
     void error(u32 line, const std::string& message) {
@@ -1249,7 +1290,9 @@ struct Parser {
                     }
                     given.emplace_back(nt[1], rest(next, 2));
                 }
-                push(include(t[1], t[2], lineNo, &given));
+                lastSlot = {};
+                const i32 base = include(t[1], t[2], lineNo, &given);
+                push(base, lastSlot);
             } else if (k == "end") {
                 if (stack.empty()) error(lineNo, "end without a node");
                 else close();
@@ -1298,6 +1341,8 @@ struct Parser {
         block.finish(doc.styles, theme, [&](u32 at, const std::string& message) { error(at, message); });
     }
 
+    UseSlot lastSlot{}; // what the last include found
+
     // Component: puts that file's board here as a frame
     i32 include(const std::string& name, const std::string& path, u32 line, const ParamArgs* given) {
         Document sub;
@@ -1314,6 +1359,10 @@ struct Parser {
                 if (!known) error(line, "component " + path + " has no param '" + pname + "'");
             }
         const i32 base = static_cast<i32>(doc.nodes.size());
+        i32 slots = 0;
+        for (size_t i = 0; i < sub.nodes.size(); ++i)
+            if (sub.nodes[i].slot && ++slots == 1) lastSlot = {base + static_cast<i32>(i), base + static_cast<i32>(sub.nodes.size())};
+        if (slots > 1) error(line, "component " + path + " has more than one slot");
         const u32 depth = static_cast<u32>(stack.size());
         const i32 parent = stack.back();
         for (size_t i = 0; i < sub.nodes.size(); ++i) {

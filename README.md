@@ -151,7 +151,7 @@ A XAML-like layer. In: named styles; the theme's resource dictionary (`paint`/`s
 per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens;
 `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the
 view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`);
-component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text). Left:
-control templates. Own format; no `.xaml` compatibility is promised.
+component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb).
+Own format; no `.xaml` compatibility is promised.
 
 Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).
