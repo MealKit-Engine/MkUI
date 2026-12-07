@@ -1685,6 +1685,8 @@ void App::collectFields() {
             addField(fields, *f, list, ValueKind::Float);
         addField(fields, n.colorField, list, ValueKind::Color);
         addField(fields, n.imageField, list, ValueKind::String);
+        for (const WhenRule& w : n.whens) // "when {field} ...": a number, a word or a flag, as the condition asks
+            addField(fields, w.field, list, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
         switch (n.widget) {
         case WidgetKind::Toggle: addField(fields, n.field, list, ValueKind::Bool); break;
         case WidgetKind::Slider: addField(fields, n.field, list, ValueKind::Float); break;
