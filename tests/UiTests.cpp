@@ -579,6 +579,42 @@ void testImageGradient() {
     check(ui.info(screen).errors.empty(), "gradientField: no binding errors");
 }
 
+void testResources() {
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\n"
+                                "color accent #FFC83D\n"
+                                "paint sky linear 0 0 0 1 $accent #000000\n"
+                                "paint flat #112233\n"
+                                "shadow glow 0 0 8 2 $accent\n"
+                                "shadow glow 0 4 4 0 #000000\n"
+                                "font body Main.ttf\n"
+                                "image logo ui/logo.png\n";
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.resources.size() == 6, "theme resources load");
+    mkui::Document doc;
+    const std::string text = "@format ui 1\nboard t 100 100\n"
+                             "  frame a\n    fill $sky\n    shadow $glow\n  end\n"
+                             "  frame b\n    fill $flat\n  end\n"
+                             "  frame c\n    fill $accent\n  end\n"
+                             "  text d\n    font $body\n  end\n"
+                             "  image e\n    src $logo\n  end\n"
+                             "end\n";
+    check(mkui::parseDocument(text, "ui/res.ui", doc, host, &theme) && doc.nodes.size() == 6, "screen using resources parses");
+    if (doc.nodes.size() == 6) {
+        check(doc.nodes[1].visual.fill.kind == mkui::PaintKind::Linear && doc.nodes[1].visual.fill.c0.token == "accent", "paint resource");
+        check(doc.nodes[1].visual.shadows.size() == 2 && doc.nodes[1].visual.shadows[1].dy == 4, "shadow resource adds each of its lines");
+        check(doc.nodes[2].visual.fill.kind == mkui::PaintKind::Solid && doc.nodes[2].visual.fill.c0.rgba == mkui::rgba(0x11, 0x22, 0x33, 255), "solid paint");
+        check(doc.nodes[3].visual.fill.c0.token == "accent", "a color token still works for fill");
+        check(doc.nodes[4].text.font == "Main.ttf", "font resource");
+        check(doc.nodes[5].image == "ui/logo.png", "image resource");
+    }
+    host.files["ui/theme.ui"] = "@format ui 1\ncolor a #000000\npaint a #111111\npaint x linear 0 0\npaint y #000000\npaint y #111111\n";
+    errors.clear();
+    mkui::loadTheme(theme, host, &errors);
+    check(errors.size() == 3, "bad resources are reported (name shared with a color, bad fill, defined twice)");
+}
+
 void testStyles() {
     MemoryHost host;
     host.files["ui/theme.ui"] = "@format ui 1\n"
@@ -675,6 +711,7 @@ int main() {
     testSqueeze();
     testSqueezeField();
     testSkew();
+    testResources();
     testStyles();
     std::printf("mkui %s: %d checks, %d failed\n", MKUI_VERSION, checks, failures);
     return failures == 0 ? 0 : 1;

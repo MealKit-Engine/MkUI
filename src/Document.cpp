@@ -316,6 +316,13 @@ bool Theme::number(const std::string& name, f32& out) const {
     return false;
 }
 
+// The property line a resource stands for
+std::string resourceLine(const Resource& r) {
+    std::string line = r.kind == "paint" ? "fill" : r.kind == "image" ? "src" : r.kind;
+    for (const std::string& a : r.args) line += " " + a;
+    return line;
+}
+
 bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
     out = {};
     const std::string path = std::string("assets/") + kThemeFile;
@@ -327,6 +334,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         if (errors) errors->push_back(std::string(kThemeFile) + "(" + std::to_string(at) + "): " + message);
     };
     std::vector<StyleBlock> blocks;
+    std::vector<u32> resourceLines;
     StyleBlock block;
     while (pos < text.size()) {
         size_t end = text.find('\n', pos);
@@ -357,12 +365,35 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
             f32 v = 0;
             ok = parseNumber(t[2], nullptr, v);
             if (ok) out.numbers.emplace_back(t[1], v);
+        } else if (t.size() >= 3 && (t[0] == "paint" || t[0] == "shadow" || t[0] == "font" || t[0] == "image")) {
+            Resource r{t[0], t[1], std::vector<std::string>(t.begin() + 2, t.end())};
+            bool repeated = false;
+            for (const Resource& other : out.resources) repeated |= other.kind == r.kind && other.name == r.name;
+            for (const auto& c : out.colors) repeated |= r.kind == "paint" && c.first == r.name;
+            if (repeated && r.kind != "shadow") report(lineNo, t[0] + " '" + t[1] + "' is defined twice (a paint also shares its names with colors)");
+            else {
+                out.resources.push_back(r);
+                resourceLines.push_back(lineNo);
+            }
+            continue;
         } else {
             ok = false;
         }
-        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\" or \"style <name>\"");
+        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\" or \"style <name>\"");
     }
     if (block.open) report(block.line, "style without end");
+    // Resources are checked like style lines, once every number is known
+    for (size_t i = out.resources.size(); i-- > 0;) {
+        const Resource& r = out.resources[i];
+        Node probe;
+        probe.kind = NodeKind::Text;
+        std::string message;
+        if (!applyProperty(probe, resourceLine(r), r.args.size() == 1 ? nullptr : &out, &message)) {
+            report(resourceLines[i], message);
+            out.resources.erase(out.resources.begin() + static_cast<std::ptrdiff_t>(i));
+            resourceLines.erase(resourceLines.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
     for (StyleBlock& b : blocks) b.finish(out.styles, &out, report);
     return true;
 }
@@ -417,6 +448,17 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return false;
     };
     Visual& v = n.visual;
+    if (theme && args == 1 && t[1].size() > 1 && t[1][0] == '$' && (k == "fill" || k == "shadow" || k == "font" || k == "src")) {
+        const std::string kind = k == "fill" ? "paint" : k == "src" ? "image" : k;
+        bool found = false;
+        for (const Resource& r : theme->resources) {
+            if (r.kind != kind || r.name != t[1].substr(1)) continue;
+            found = true;
+            // A resource of one argument takes no theme: it cannot name itself again
+            if (!applyProperty(n, resourceLine(r), r.args.size() == 1 ? nullptr : theme, error)) return false;
+        }
+        if (found) return true;
+    }
 
     if (k == "pos") return (num(1, n.x) && num(2, n.y)) || fail("pos <x> <y>");
     if (k == "size") {

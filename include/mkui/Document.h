@@ -242,11 +242,21 @@ struct Document {
     std::vector<std::string> errors;
 };
 
-// Theme (assets/ui/theme.ui): "color name #RRGGBBAA", "number name value", "style name" ... "end". Color tokens are resolved when
-// drawing, number tokens ($name) and styles when reading
+// A named resource of the theme: "paint name <fill arguments>", "shadow name <dx dy blur spread color>" (the same name again adds
+// another shadow), "font name <file>", "image name <assets path>". A node writes "fill $name", "shadow $name", "font $name" or
+// "src $name"; they are replaced by their lines when reading
+struct Resource {
+    std::string kind; // paint, shadow, font, image
+    std::string name;
+    std::vector<std::string> args;
+};
+
+// Theme (assets/ui/theme.ui): "color name #RRGGBBAA", "number name value", resources, "style name" ... "end". Color tokens are
+// resolved when drawing, number tokens ($name), resources and styles when reading
 struct Theme {
     std::vector<std::pair<std::string, u32>> colors;
     std::vector<std::pair<std::string, f32>> numbers;
+    std::vector<Resource> resources;
     std::vector<Style> styles;
     u32 color(const ColorValue& c, u32 fallback = 0xFFFFFFFFu) const;
     bool number(const std::string& name, f32& out) const;
