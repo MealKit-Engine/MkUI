@@ -191,6 +191,8 @@ private:
     double m_assetListTime = -10.0;
     int m_nameDialog = 0; // 1 new screen, 2 make component (popup asking for a name)
     char m_nameInput[64] = {};
+    char m_fileSearch[128] = {}; // Files panel filter (Ctrl+F)
+    bool m_focusFileSearch = false;
 
     mkkit::History<std::string> m_history; // snapshots of the source text
     std::string m_lastSnapshot;

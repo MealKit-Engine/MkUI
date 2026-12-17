@@ -431,6 +431,12 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Search"), .chord = kFind, .enabled = project,
+         .run = [this] {
+             ImGui::SetWindowFocus("###Files");
+             m_focusFileSearch = true;
+         },
+         .section = trn("Edit"), .flags = mkkit::kWhileTyping},
         {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
          .section = trn("Edit"), .keysApply = [this] { return m_treeFocused || m_previewHovered; }},
         {.name = trn("Make component"),
@@ -496,6 +502,7 @@ void App::drawMenu() {
     if (ImGui::BeginMenu(tr("Edit"))) {
         c.menuItem("Undo");
         c.menuItem("Redo");
+        c.menuItem("Search");
         ImGui::Separator();
         c.menuItem("Delete node");
         c.menuItem("Make component");
@@ -578,7 +585,14 @@ void App::drawFiles() {
         }
         ImGui::SetItemTooltip(tr("Copies %s\nIn Penpot: Plugins > Install. Exports from the MealKit plugin are written into this project"), m_penpot.pluginUrl().c_str());
     }
+    // Screens and components by name (fuzzy, like the other suite lists)
+    const auto matches = [this](const std::string& f) { return !m_fileSearch[0] || mkkit::fuzzyScore(f.substr(3), m_fileSearch) > 0; };
+    const int shown = static_cast<int>(std::count_if(m_files.begin(), m_files.end(), matches));
+    mkkit::searchField("##filesearch", trf("Search (%s)", m_shell.commands.shortcutOf("Search").c_str()).c_str(), m_fileSearch,
+                       sizeof(m_fileSearch), {.shown = shown, .total = static_cast<int>(m_files.size()), .focus = std::exchange(m_focusFileSearch, false)});
+    if (shown == 0 && !m_files.empty()) mkkit::noMatches();
     for (const std::string& f : m_files) {
+        if (!matches(f)) continue;
         const std::string label = f.substr(3); // without "ui/"
         if (ImGui::Selectable(label.c_str(), f == m_file) && f != m_file) {
             m_pendingFile = f;

@@ -161,6 +161,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Pick a .ui file on the left", "왼쪽에서 .ui 파일을 고르세요"},
     {"%d%%   wheel zoom, middle drag pan, F fit, Shift snaps to 10", "%d%%   휠로 확대, 가운데 드래그로 이동, F로 맞추기, Shift로 10 단위 스냅"},
     {"Files", "파일"},
+    {"Search", "검색"},
+    {"Search (%s)", "검색 (%s)"},
     {"Tree", "트리"},
     {"Properties", "속성"},
     {"Source", "소스"},

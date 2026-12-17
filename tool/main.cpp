@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 namespace {
 
@@ -54,5 +55,5 @@ int main(int argc, char** argv) {
     hooks.frame = [&](double dt) { app.frame(dt); }; // renders the preview into its own target before the window is drawn
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
-    return mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI"}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng)}, common, hooks);
 }
