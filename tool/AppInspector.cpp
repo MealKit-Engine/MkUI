@@ -346,8 +346,8 @@ bool App::drawInspector(SourceNode& node) {
                 if (inputLine((std::string("##") + names[i]).c_str(), w[i])) edited = true;
                 ImGui::PopID();
             }
-            if (key == "button") ImGui::TextDisabled(tr("Game code reads the action from ctx.ui.actions()"));
-            else if (key != "scroll") ImGui::TextDisabled(tr("The field is a member of the screen's view model"));
+            if (key == "button") ImGui::SetItemTooltip(tr("Game code reads the action from ctx.ui.actions()"));
+            else if (key != "scroll") ImGui::SetItemTooltip(tr("The field is a member of the screen's view model"));
             if (edited) {
                 while (!w.empty() && w.back().empty()) w.pop_back();
                 std::string out;

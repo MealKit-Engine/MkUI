@@ -176,9 +176,8 @@ void App::drawValues() {
         return;
     }
     if (checkbox(tr("Use these values"), &m_valuesOn)) buildModel();
-    ImGui::SetItemTooltip(tr("Off: the screen as the game shows it with no view model bound"));
+    ImGui::SetItemTooltip("%s\n%s", tr("Off: the screen as the game shows it with no view model bound"), tr("Saved in art/ui/samples/ (not shipped)"));
     if (m_fields.empty()) ImGui::TextDisabled(tr("This screen binds no fields"));
-    ImGui::TextDisabled(tr("Saved in art/ui/samples/ (not shipped)"));
     ImGui::Separator();
     bool changed = false, commit = false;
     auto edit = [&](const FakeField& f, const std::string& key, const char* label) {
@@ -323,8 +322,8 @@ void App::drawLive() {
 
     form::section(tr("From a running game"));
     if (m_live.empty()) {
-        ImGui::TextDisabled(tr("None running for this project. Start the game or press Play in the editor;"));
-        ImGui::TextDisabled(tr("saved .ui files reload there by themselves."));
+        mkkit::emptyState(tr("None running for this project."));
+        ImGui::SetItemTooltip(tr("Start the game or press Play in the editor; saved .ui files reload there by themselves."));
         return;
     }
     for (size_t i = 0; i < m_live.size(); ++i) {
