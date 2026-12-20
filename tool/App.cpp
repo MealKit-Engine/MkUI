@@ -563,7 +563,7 @@ void App::drawStart() {
     ImGui::TextDisabled(tr("Edits a project's assets/ui/*.ui. The game reads the same files."));
     ImGui::Spacing();
     ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (ImGui::Button(tr("Open project folder..."))) openProjectDialog();
+    if (mkkit::actionButton(kIconFolder, tr("Open project folder..."), {.primary = true, .iconFont = iconFont})) openProjectDialog();
     ImGui::PopFont();
     ImGui::End();
 }
