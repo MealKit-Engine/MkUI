@@ -569,7 +569,14 @@ void App::drawStart() {
 }
 
 bool App::iconButton(const char* glyph, const char* name, bool small) {
-    return mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small});
+    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small});
+    // Every icon action has a second way in: a right-click item with its name (TOOL_DESIGN section 1)
+    bool picked = false;
+    if (ImGui::BeginPopupContextItem()) {
+        picked = ImGui::MenuItem(iconFont ? (std::string(glyph) + "  " + name).c_str() : name);
+        ImGui::EndPopup();
+    }
+    return clicked || picked;
 }
 
 void App::drawFiles() {
@@ -610,6 +617,13 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     ImGui::PushID(static_cast<int>(path.empty() ? -1 : static_cast<int>(path.back())));
     const bool open = ImGui::TreeNodeEx("##n", flags, "%s", node.name.empty() ? node.kind.c_str() : node.name.c_str());
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) m_selected = path, m_hasSelection = true;
+    if (ImGui::BeginPopupContextItem()) {
+        m_selected = path, m_hasSelection = true;
+        // Run after the tree is drawn: these commands change the nodes being walked
+        if (ImGui::MenuItem(tr("Delete node"), m_shell.commands.shortcutOf("Delete node").c_str(), false, !path.empty())) m_treeCommand = "Delete node";
+        if (ImGui::MenuItem(tr("Make component"), nullptr, false, !path.empty() && node.kind == "frame")) m_treeCommand = "Make component";
+        ImGui::EndPopup();
+    }
     if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row
         const ImVec2 rowMax = ImGui::GetItemRectMax();
         const ImVec2 kindSize = ImGui::CalcTextSize(node.kind.c_str());
@@ -658,6 +672,7 @@ void App::drawTree() {
         Path path;
         drawTreeNode(m_source.root.children[0], path);
         ImGui::EndChild();
+        if (const char* command = std::exchange(m_treeCommand, nullptr); command && editable) m_shell.commands.run(command);
     }
     ImGui::End();
 }

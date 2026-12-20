@@ -104,6 +104,7 @@ private:
     void deleteNode();
     mkkit::Shell m_shell;
     bool m_treeFocused = false, m_previewHovered = false; // where Delete and F act
+    const char* m_treeCommand = nullptr; // picked in a tree row's right-click menu
 
     void drawMenu();
     void drawStart();
