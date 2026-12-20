@@ -203,14 +203,14 @@ void App::drawNameDialog() {
     const bool enter = ImGui::InputText("##name", m_nameInput, sizeof m_nameInput, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool ok = validName(m_nameInput);
     ImGui::BeginDisabled(!ok);
-    if (ImGui::Button(tr("Create")) || (enter && ok)) {
+    if (mkkit::actionButton(kIconAdd, tr("Create"), {.primary = true, .iconFont = iconFont}) || (enter && ok)) {
         if (kind == 1) newScreen(m_nameInput);
         else makeComponent(m_nameInput);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel")) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

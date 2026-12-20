@@ -485,16 +485,16 @@ void App::drawUnsavedDialog() {
         else if (action == 2) openFile(m_pendingFile);
         else if (action == 3) openProject(m_pendingProject);
     };
-    if (ImGui::Button(tr("Save"))) {
+    if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
         if (save()) proceed();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Don't save"))) {
+    if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) {
         m_savedText = m_text; // drop the edits
         proceed();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) {
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
         m_pendingAction = 0;
         ImGui::CloseCurrentPopup();
     }
