@@ -558,7 +558,7 @@ std::string App::panelTitle(const char* glyph, const char* name) const {
 void App::drawStart() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::Begin((std::string(tr("Start")) + "###Start").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse);
+    ImGui::Begin((std::string(tr("Start")) + "###Start").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoDecoration);
     ImGui::TextUnformatted((std::string(tr("MkUI Designer")) + " " MKUI_VERSION).c_str());
     ImGui::TextDisabled(tr("Edits a project's assets/ui/*.ui. The game reads the same files."));
     ImGui::Spacing();

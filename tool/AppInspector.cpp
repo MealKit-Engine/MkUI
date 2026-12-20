@@ -363,7 +363,7 @@ void App::drawProperties() {
     ImGui::Begin(panelTitle(kIconInspector, "Properties").c_str());
     SourceNode* n = m_hasSelection && m_sourceError.empty() ? findNode(m_source, m_selected) : nullptr;
     if (!n) {
-        ImGui::TextDisabled(m_sourceError.empty() ? tr("Select a node in the tree or the preview") : tr("Fix the source first"));
+        mkkit::emptyState(m_sourceError.empty() ? tr("Select a node in the tree or the preview") : tr("Fix the source first"));
         ImGui::End();
         return;
     }
