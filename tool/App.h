@@ -115,6 +115,8 @@ private:
     void drawStart();
     void drawFiles();
     void drawPreview(double dt);
+    int stateNode() const;
+    void drawStates();
     void drawTree();
     void drawLibrary();
     void drawNameDialog();
@@ -210,6 +212,8 @@ private:
 
     int m_resolution = 0;     // index into the presets in App.cpp
     bool m_interact = false;
+    State m_state = State::Normal; // the state m_stateNode is shown in
+    int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels
     int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan
     int m_handle = 0;        // resize: 1 left 2 right 4 top 8 bottom

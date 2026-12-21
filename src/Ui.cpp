@@ -1719,7 +1719,8 @@ struct System::Impl {
         }
         if (d.kind == NodeKind::Text) emitText(s, n, d, v, opacity, clip, index == s.editing && std::fmod(time, 1.0) < 0.6);
         // Focus indicator (when moving with gamepad/keyboard)
-        if (index == s.focus && (focusVisible || focusAlways) && d.widget != WidgetKind::None && d.widget != WidgetKind::List) {
+        const bool previewFocus = s.previewNode == static_cast<i32>(n.src) && s.previewState == State::Focus;
+        if (((index == s.focus && (focusVisible || focusAlways)) || previewFocus) && d.widget != WidgetKind::None && d.widget != WidgetKind::List) {
             Quad q;
             base(q);
             const f32 pad = 3.0f * k;
@@ -2066,13 +2067,13 @@ struct System::Impl {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
                     s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing};
                 for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
+                if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 if (d.hasPlay || d.playInStates) { // the animation of the last state holding a play line, else the node's own
                     const std::string* name = d.hasPlay ? &d.play : nullptr;
                     for (const StateOverride& o : d.states)
                         if (o.hasPlay && target[static_cast<size_t>(o.state)]) name = &o.play;
                     advanceAnimation(n, name ? *name : std::string(), static_cast<f32>(dt));
                 }
-                if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);
                 for (int st = 1; st < static_cast<int>(State::Count); ++st)

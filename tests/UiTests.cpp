@@ -1165,6 +1165,27 @@ void testStyles() {
     check(host.files["ui/components/box.ui"].find("style other") == std::string::npos, "unused styles stay behind");
 }
 
+// The editor's state preview shows each state's look, and the focus ring on a focused node
+void testPreviewState() {
+    MemoryHost host;
+    host.files["ui/s.ui"] = "@format ui 1\nboard t 100 100\n  frame a\n    size 50 50\n    button go\n    fill #111111\n    transition 0\n"
+                            "    on hover fill #222222\n    on pressed opacity 0.5\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    const mkui::ScreenId screen = ui.open("ui/s.ui");
+    const auto show = [&](mkui::State state) {
+        ui.setPreviewState(screen, 1, state);
+        for (int i = 0; i < 3; ++i) ui.update({}, {0, 0, 100, 100}, 0.1);
+        return ui.render();
+    };
+    const std::vector<mkui::Quad> normal = show(mkui::State::Normal), hover = show(mkui::State::Hover), pressed = show(mkui::State::Pressed),
+                                  focus = show(mkui::State::Focus);
+    check(normal.size() == 1 && hover.size() == 1 && pressed.size() == 1 && focus.size() == 2, "preview: only focus adds the ring");
+    if (normal.empty() || hover.empty() || pressed.empty()) return;
+    check((normal[0].color0 & 0xFF) == 0x11 && (hover[0].color0 & 0xFF) == 0x22, "preview: hover look");
+    check(pressed[0].color0 >> 24 == 0x80, "preview: pressed look");
+}
+
 int main() {
     testPenpotExpected();
     testLoadWarnings();
@@ -1190,6 +1211,7 @@ int main() {
     testTransitions();
     testResources();
     testStyles();
+    testPreviewState();
     std::printf("mkui %s: %d checks, %d failed\n", MKUI_VERSION, checks, failures);
     return failures == 0 ? 0 : 1;
 }

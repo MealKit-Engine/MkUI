@@ -162,6 +162,53 @@ void App::applyDrag(float dx, float dy, bool snap) {
     sourceEdited();
 }
 
+// The node whose states the preview can show: the selected one, or the nearest one around it that has some (a click on a
+// button often picks its label). -1: none
+int App::stateNode() const {
+    if (!m_hasSelection || m_docPaths.empty()) return -1;
+    int best = -1;
+    for (size_t i = 0; i < m_docPaths.size() && i < m_doc.nodes.size(); ++i) {
+        const Node& d = m_doc.nodes[i];
+        const auto& path = m_docPaths[i];
+        const bool stateful = !d.states.empty() || (d.widget != WidgetKind::None && d.widget != WidgetKind::List && d.widget != WidgetKind::Scroll);
+        if (!stateful || path.size() > m_selected.size() || !std::equal(path.begin(), path.end(), m_selected.begin())) continue;
+        if (best < 0 || path.size() > m_docPaths[static_cast<size_t>(best)].size()) best = static_cast<int>(i);
+    }
+    return best;
+}
+
+// The row above the picture: the state the selected button, toggle or slider is shown in
+void App::drawStates() {
+    struct Choice {
+        State state;
+        const char* name;
+    };
+    static constexpr Choice kChoices[] = {{State::Normal, trn("Normal")}, {State::Hover, trn("Hover")},       {State::Pressed, trn("Pressed")},
+                                          {State::Focus, trn("Focus")},   {State::Disabled, trn("Disabled")}, {State::Checked, trn("On")}};
+    const int node = stateNode();
+    if (node != m_stateNode) m_state = State::Normal; // another node, or its place in the file changed
+    m_stateNode = node;
+    const float pad = ImGui::GetStyle().WindowPadding.x * 0.5f;
+    ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + pad * 2.0f, ImGui::GetCursorPosY() + pad));
+    ImGui::BeginDisabled(node < 0);
+    form::beginSegments();
+    const Node* d = node >= 0 ? &m_doc.nodes[static_cast<size_t>(node)] : nullptr;
+    for (const Choice& c : kChoices) {
+        if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle) continue;
+        if (form::segment(tr(c.name), m_state == c.state)) m_state = c.state;
+        const bool looks = c.state == State::Normal || !d || std::any_of(d->states.begin(), d->states.end(), [&](const StateOverride& o) { return o.state == c.state; });
+        if (!looks) ImGui::SetItemTooltip("%s", tr("Nothing changes in this state: it has no \"on\" line"));
+    }
+    form::endSegments();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (d) ImGui::TextDisabled("%s", d->name.c_str());
+    else ImGui::TextDisabled("%s", tr("Select a button, toggle or slider to see its states"));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad - ImGui::GetStyle().ItemSpacing.y);
+    m_ui->setPreviewState(m_screen, node, m_state);
+}
+
 void App::drawPreview(double dt) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str());
@@ -171,6 +218,7 @@ void App::drawPreview(double dt) {
         ImGui::End();
         return;
     }
+    drawStates();
     const Resolution& res = kResolutions[m_resolution];
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();

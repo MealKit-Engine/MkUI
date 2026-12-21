@@ -101,6 +101,8 @@ files the game reads as they are.
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
   theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), Shift snaps to 10 units, one drag is one undo step. With
   **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**. Orange boxes are cut text.
+  The row above the picture shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
+  Pressed, Focus, Disabled or On state without touching it.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
   area: the same set as the MealKit editor) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
