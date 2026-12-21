@@ -94,6 +94,15 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_renderer = renderer;
+    m_remember = !userDir.empty();
+    m_icons.setRenderer(renderer);
+    m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
+    m_picker.iconFont = iconFont;
+    m_picker.self = "MkUI";
+    m_picker.launch = [this](const std::string& name, const std::vector<std::string>& args) {
+        std::string error;
+        if (!mkkit::launch(args, error)) notify(trf("Cannot start %s: %s", name.c_str(), error.c_str()), true);
+    };
     m_resolution = std::clamp(resolution, 0, static_cast<int>(std::size(kResolutions)) - 1);
     m_glyphTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
     m_imageTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
@@ -108,6 +117,7 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
 }
 
 void App::shutdown() {
+    m_icons.clear();
     m_penpot.stop();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
@@ -159,6 +169,8 @@ bool App::openProject(const std::string& dir) {
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     m_project = dir;
+    mkcontract::readProject(dir, m_info); // without mealkit.project the folder's name is shown
+    if (m_remember && m_info.valid) mkcontract::addRecentProject(dir);
     m_host.assets = assets;
     m_host.warnings.clear();
     m_file.clear(), m_text.clear(), m_savedText.clear();
@@ -327,8 +339,7 @@ void App::undo(bool redo) {
 
 bool App::guardUnsaved(int next) {
     if (m_text == m_savedText) return true;
-    m_pendingAction = next;
-    ImGui::OpenPopup("###unsaved");
+    m_pendingAction = next; // drawUnsavedDialog
     return false;
 }
 
@@ -362,12 +373,13 @@ void App::frame(double dt) {
 
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 
+    drawMenu();
+    if (!m_project.empty()) drawStatusBar(); // before the dock space: it takes its height off the work area
     const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-    if (!m_layoutDone) {
+    if (!m_layoutDone || m_resetLayout) {
         layoutDocks(dockspace);
         m_layoutDone = true;
     }
-    drawMenu();
     if (m_project.empty()) drawStart();
     else {
         drawFiles();
@@ -391,11 +403,11 @@ void App::frame(double dt) {
 }
 
 void App::layoutDocks(unsigned dockspace) {
-    if (ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Files")))
+    if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Files")))
         return; // saved layout (one saved before the ### panel ids is laid out again)
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->Size);
+    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
     ImGuiID center = dockspace;
     ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, nullptr, &center);
     ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.32f, nullptr, &center);
@@ -456,6 +468,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Source"), "###Source"),
         window(trn("Problems"), "###Problems"),
         window(trn("Preview"), "###Preview"),
+        {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
     m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")}};
@@ -464,15 +477,24 @@ void App::buildCommands(const std::string& userDir) {
 void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
     for (const std::string& f : m_files)
         add(f.substr(3), tr("Screen"),
-            [this, f] {
-                if (f == m_file) return;
-                m_pendingFile = f;
-                if (guardUnsaved(2)) openFile(f);
-            },
+            [this, f] { requestFile(f); },
             mkkit::fuzzyScore(f, query));
 }
 
-void App::openProjectDialog() { SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), nullptr, false); }
+void App::openProjectDialog() {
+    SDL_ShowOpenFolderDialog(folderPicked, this, static_cast<SDL_Window*>(window), m_project.empty() ? nullptr : m_project.c_str(), false);
+}
+
+void App::takePick(mkkit::ProjectPick pick) {
+    if (pick == mkkit::ProjectPick::Browse) openProjectDialog();
+    if (pick == mkkit::ProjectPick::Open) setPendingProject(m_picker.directory()); // frame() asks about unsaved work, then opens it
+}
+
+void App::requestFile(const std::string& uiPath) {
+    if (uiPath == m_file) return;
+    m_pendingFile = uiPath;
+    if (guardUnsaved(2)) openFile(std::string(uiPath));
+}
 
 bool App::canEditNode() const {
     return !m_file.empty() && m_sourceError.empty() && !m_source.exported && m_hasSelection && !m_selected.empty();
@@ -516,6 +538,8 @@ void App::drawMenu() {
         c.menuItem("Interact", m_interact);
         ImGui::Separator();
         for (const char* name : {"Files", "Library", "Tree", "Properties", "Values", "Source", "Problems", "Preview"}) c.menuItem(name);
+        ImGui::Separator();
+        c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
     if (!m_project.empty()) {
@@ -538,6 +562,7 @@ void App::drawMenu() {
         checkbox(tr("Interact"), &m_interact);
         ImGui::SetItemTooltip(tr("On: the preview gets the mouse (buttons, sliders, inputs). Off: clicks select nodes"));
     }
+    if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
 }
@@ -557,15 +582,28 @@ std::string App::panelTitle(const char* glyph, const char* name) const {
 
 void App::drawStart() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::Begin((std::string(tr("Start")) + "###Start").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoDecoration);
-    ImGui::TextUnformatted((std::string(tr("MkUI Designer")) + " " MKUI_VERSION).c_str());
-    ImGui::TextDisabled(tr("Edits a project's assets/ui/*.ui. The game reads the same files."));
-    ImGui::Spacing();
-    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (mkkit::actionButton(kIconFolder, tr("Open project folder..."), {.primary = true, .iconFont = iconFont})) openProjectDialog();
-    ImGui::PopFont();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    if (ImGui::Begin("##startscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove |
+                                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus))
+        takePick(m_picker.startScreen("MkUI", tr("Lay out a game's screens and menus and see them the way the game draws them. Open a project to start.")));
     ImGui::End();
+}
+
+void App::drawStatusBar() {
+    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(m_host.warnings.size());
+    if (m_screen != kNoScreen)
+        for (const std::string& e : m_ui->info(m_screen).errors) // the runtime also logs these as "UI: <error>"
+            count += std::find(m_host.warnings.begin(), m_host.warnings.end(), "UI: " + e) == m_host.warnings.end() ? 1 : 0;
+    mkkit::StatusItem live;
+    if (!m_live.empty())
+        live = {.text = trf("%d connected", static_cast<int>(m_live.size())), .tooltip = tr("Running games and editors of this project"),
+                .click = [] { ImGui::SetWindowFocus("###Values"); }};
+    const SourceNode* node = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
+    mkkit::statusBar({mkkit::unsavedStatus(m_text != m_savedText ? 1 : 0, [this] { save(); }),
+                      mkkit::problemsStatus(count, [] { ImGui::SetWindowFocus("###Problems"); }),
+                      {.text = m_file.empty() ? std::string() : "assets/" + m_file}},
+                     {std::move(live), {.text = node ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")") : std::string()}});
 }
 
 bool App::iconButton(const char* glyph, const char* name, bool small) {
@@ -598,14 +636,21 @@ void App::drawFiles() {
     mkkit::searchField("##filesearch", trf("Search (%s)", m_shell.commands.shortcutOf("Search").c_str()).c_str(), m_fileSearch,
                        sizeof(m_fileSearch), {.shown = shown, .total = static_cast<int>(m_files.size()), .focus = std::exchange(m_focusFileSearch, false)});
     if (shown == 0 && !m_files.empty()) mkkit::noMatches();
+    std::string opened; // after the loop: opening can rescan the list
     for (const std::string& f : m_files) {
         if (!matches(f)) continue;
         const std::string label = f.substr(3); // without "ui/"
-        if (ImGui::Selectable(label.c_str(), f == m_file) && f != m_file) {
-            m_pendingFile = f;
-            if (guardUnsaved(2)) openFile(f);
-        }
+        const bool component = label.rfind("components/", 0) == 0;
+        if (mkkit::listRow({.id = f.c_str(),
+                            .name = component ? label.substr(11) : label,
+                            .detail = {},
+                            .state = component ? std::string(tr("Component")) : std::string(),
+                            .picture = {},
+                            .selected = f == m_file,
+                            .unsaved = f == m_file && m_text != m_savedText}))
+            opened = f;
     }
+    if (!opened.empty()) requestFile(opened);
     ImGui::End();
 }
 
@@ -642,6 +687,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
 }
 
 void App::drawTree() {
+    std::string editComponent;
     ImGui::Begin(panelTitle(kIconTree, "Tree").c_str());
     m_treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_file.empty()) mkkit::emptyState(tr("Open a file"));
@@ -662,8 +708,7 @@ void App::drawTree() {
         if (sel && sel->kind == "use" && sel->args.rfind("ui/", 0) == 0) {
             ImGui::SameLine();
             if (iconButton(kIconEdit, tr("Edit component"), true)) {
-                m_pendingFile = sel->args;
-                if (guardUnsaved(2)) openFile(m_pendingFile);
+                editComponent = sel->args; // after the tree: opening replaces the nodes being walked
             }
         }
         if (m_source.exported) ImGui::TextDisabled(tr("Penpot export: read-only"));
@@ -675,6 +720,7 @@ void App::drawTree() {
         if (const char* command = std::exchange(m_treeCommand, nullptr); command && editable) m_shell.commands.run(command);
     }
     ImGui::End();
+    if (!editComponent.empty()) requestFile(editComponent);
 }
 
 // ---------------------------------------------------------------- Inspector rows (common properties with their own widgets)

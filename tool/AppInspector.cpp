@@ -474,31 +474,26 @@ void App::drawProblems() {
     ImGui::End();
 }
 
+// Before a quit, another file or another project: nothing is saved or dropped without the answer
 void App::drawUnsavedDialog() {
-    if (!ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + "###unsaved").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::Text(tr("%s has unsaved changes."), m_file.c_str());
-    auto proceed = [&] {
-        const int action = m_pendingAction;
-        m_pendingAction = 0;
-        ImGui::CloseCurrentPopup();
+    if (m_pendingAction == 0) return;
+    const auto proceed = [this] {
+        const int action = std::exchange(m_pendingAction, 0);
         if (action == 1) m_quitConfirmed = true;
-        else if (action == 2) openFile(m_pendingFile);
-        else if (action == 3) openProject(m_pendingProject);
+        else if (action == 2) openFile(std::string(m_pendingFile));
+        else if (action == 3) openProject(std::string(m_pendingProject));
     };
-    if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
-        if (save()) proceed();
-    }
-    ImGui::SameLine();
-    if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) {
+    switch (mkkit::unsavedDialog({"assets/" + m_file}, iconFont)) {
+    case mkkit::UnsavedAnswer::Save:
+        if (save()) proceed(); // else the notice says why, and the question stays
+        break;
+    case mkkit::UnsavedAnswer::Discard:
         m_savedText = m_text; // drop the edits
         proceed();
+        break;
+    case mkkit::UnsavedAnswer::Cancel: m_pendingAction = 0; break;
+    case mkkit::UnsavedAnswer::None: break;
     }
-    ImGui::SameLine();
-    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
-        m_pendingAction = 0;
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndPopup();
 }
 
 // ---------------------------------------------------------------- Library, components, new screens

@@ -8,6 +8,8 @@
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
 
+#include <mkkit/ProjectIcons.h>
+#include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 #include <mkkit/UndoStack.h>
@@ -100,6 +102,9 @@ private:
     void buildCommands(const std::string& userDir);
     void paletteItems(const char* query, const mkkit::Palette::Add& add);
     void openProjectDialog();
+    void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
+    void requestFile(const std::string& uiPath); // asks about unsaved work first
+    void drawStatusBar();
     bool canEditNode() const; // a node other than the board is selected and the source can be edited
     void deleteNode();
     mkkit::Shell m_shell;
@@ -169,6 +174,10 @@ private:
     bool m_followFirst = false;
 
     std::string m_project; // UTF-8
+    mkcontract::ProjectInfo m_info; // of m_project
+    mkkit::ProjectPicker m_picker;
+    mkkit::ProjectIcons m_icons;
+    bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     std::vector<std::string> m_files; // "ui/menu.ui", "ui/components/x.ui"
     std::vector<std::string> m_languages;
     std::string m_language;
@@ -212,7 +221,7 @@ private:
     void notify(std::string text, bool failed = false) { m_notices.add(std::move(text), failed); }
     double m_time = 0.0;
 
-    bool m_layoutDone = false;
+    bool m_layoutDone = false, m_resetLayout = false;
     bool m_quitAsked = false, m_quitConfirmed = false;
     int m_pendingAction = 0; // after the unsaved dialog: 1 quit, 2 open m_pendingFile, 3 open m_pendingProject
     std::string m_pendingFile;

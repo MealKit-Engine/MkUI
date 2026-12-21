@@ -7,6 +7,9 @@
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Dialogs.h>
+#include <mkkit/List.h>
+#include <mkkit/StatusBar.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
@@ -35,9 +38,7 @@ namespace detail {
 
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 inline constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder Files
-inline constexpr const char* kIconSave = "\xEF\x99\xBF"; // save
 inline constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
-inline constexpr const char* kIconDiscard = "\xEF\x86\x99"; // arrow_undo don't save
 inline constexpr const char* kIconLibrary = "\xEE\x9D\xA2";   // library
 inline constexpr const char* kIconTree = "\xEF\x9E\xAE";      // text_bullet_list_tree
 inline constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Properties
