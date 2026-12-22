@@ -360,7 +360,9 @@ bool App::drawInspector(SourceNode& node) {
 }
 
 void App::drawProperties() {
-    ImGui::Begin(panelTitle(kIconInspector, "Properties").c_str());
+    bool* open = m_shell.dock.panel("Properties"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconInspector, "Properties").c_str(), open);
     SourceNode* n = m_hasSelection && m_sourceError.empty() ? findNode(m_source, m_selected) : nullptr;
     if (!n) {
         mkkit::emptyState(m_sourceError.empty() ? tr("Select a node in the tree or the preview") : tr("Fix the source first"));
@@ -441,7 +443,9 @@ void App::drawProperties() {
 }
 
 void App::drawText() {
-    ImGui::Begin(panelTitle(kIconCode, "Source").c_str());
+    bool* open = m_shell.dock.panel("Source"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconCode, "Source").c_str(), open);
     if (m_file.empty()) {
         mkkit::emptyState(tr("Open a file"));
         ImGui::End();
@@ -462,11 +466,14 @@ void App::drawText() {
 }
 
 void App::drawProblems() {
-    ImGui::Begin(panelTitle(kIconWarning, "Problems").c_str());
+    bool* open = m_shell.dock.panel("Problems"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconWarning, "Problems").c_str(), open);
     if (!m_sourceError.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", m_sourceError.c_str());
     if (m_screen != kNoScreen)
         for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
-    for (const std::string& w : m_host.warnings) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
+    for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
+    for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
     if (!m_actions.empty()) {
         ImGui::Separator();
         for (auto it = m_actions.rbegin(); it != m_actions.rend(); ++it) ImGui::TextDisabled(tr("action %s"), it->c_str());

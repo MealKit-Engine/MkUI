@@ -1186,7 +1186,44 @@ void testPreviewState() {
     check(pressed[0].color0 >> 24 == 0x80, "preview: pressed look");
 }
 
+// Which widgets a gamepad gets to: geometry leads down a column, two buttons side by side can't be left out by it, a slider keeps
+// left/right for its value, and focus lines are checked
+void testFocusMap() {
+    MemoryHost host;
+    const auto button = [](const char* name, int x, int y, const char* extra = "") {
+        return std::string("  frame ") + name + "\n    pos " + std::to_string(x) + " " + std::to_string(y) + "\n    size 100 40\n    button go\n" + extra + "  end\n";
+    };
+    const auto map = [&](const std::string& board, const std::string& nodes) {
+        host.files["ui/f.ui"] = "@format ui 1\nboard t 1000 1000\n" + board + nodes + "end\n";
+        mkui::System ui(host, mkui::valueBinder());
+        const mkui::ScreenId screen = ui.open("ui/f.ui");
+        ui.update({}, {0, 0, 1000, 1000}, 0.0);
+        ui.render();
+        return ui.focusMap(screen);
+    };
+    mkui::FocusMap m = map("  navigation\n", button("a", 0, 0) + button("b", 0, 100) + button("c", 200, 100));
+    check(m.navigation && m.stops.size() == 3 && m.first == 0 && m.problems.empty(), "focus map: a plain menu has no problems");
+    check(m.stops[0].next[1] == 1 && m.stops[1].next[0] == 0 && m.stops[1].next[3] == 2 && m.stops[0].next[0] == -1, "focus map: where the moves lead");
+    check(m.stops[2].x == 200 && m.stops[2].w == 100 && m.stops[2].name == "c", "focus map: boxes in logical units");
+
+    // Up and down lead past b (a loop between a and c), so nothing gets to it
+    m = map("  navigation\n  firstFocus a\n",
+            button("a", 0, 0, "    focusDown c\n    focusLeft c\n    focusRight c\n    focusUp c\n") + button("b", 0, 100) +
+                button("c", 0, 200, "    focusUp a\n    focusLeft a\n    focusRight a\n    focusDown a\n"));
+    check(m.stops[2].reached && !m.stops[1].reached && m.problems.size() == 1 && m.problems[0].rfind("b: a gamepad can't reach", 0) == 0,
+          "focus map: a stop out of reach");
+    m = map("  navigation\n", button("a", 0, 0) + button("b", 0, 100, "    focusUp b\n    focusDown b\n    focusLeft b\n    focusRight b\n"));
+    check(m.problems.size() == 1 && m.problems[0].rfind("b: a gamepad can't leave", 0) == 0, "focus map: a stop without a way back");
+    m = map("  navigation\n  firstFocus gone\n", button("a", 0, 0, "    focusDown lost\n") + button("b", 0, 100));
+    check(m.first == 0 && m.problems.size() == 2, "focus map: names that don't exist");
+    m = map("", button("a", 0, 0));
+    check(!m.navigation && m.stops.size() == 1 && m.problems.empty(), "focus map: a HUD without navigation is fine");
+    m = map("  navigation\n", "  frame s\n    size 100 40\n    slider v 0 1 0.1\n  end\n" + button("a", 200, 0));
+    check(m.stops[0].adjusts && m.stops[0].next[3] == -1 && m.problems.size() == 1, "focus map: a slider keeps left and right");
+}
+
 int main() {
+    testFocusMap();
     testPenpotExpected();
     testLoadWarnings();
     testImageGradient();

@@ -98,6 +98,24 @@ struct NodeBox {
     bool overflow = false; // text node: the text is cut (maxLines, ellipsis) or larger than its box (editor warnings)
 };
 
+// Where keyboard/gamepad focus can go on a screen, for an editor and tests
+struct FocusStop {
+    std::string name;
+    u32 node = 0;       // index in the screen's Document::nodes
+    i32 listIndex = -1; // inside a list, which item it is
+    f32 x = 0, y = 0, w = 0, h = 0;  // logical units, like NodeBox
+    i32 next[4] = {-1, -1, -1, -1};  // stop that up, down, left, right go to; -1: nowhere
+    bool adjusts = false;  // left/right change its value (slider, select) instead of moving
+    bool reached = false;  // from the first stop, by some row of moves
+    bool returns = false;  // the first stop can be reached from it
+};
+struct FocusMap {
+    bool navigation = false; // the board has a navigation line; without one the screen never takes the gamepad
+    i32 first = -1;          // the stop the first press goes to
+    std::vector<FocusStop> stops;
+    std::vector<std::string> problems; // only with navigation: stops out of reach or without a way back, names that don't exist
+};
+
 class System {
 public:
     // host and binder must outlive the system
@@ -145,6 +163,8 @@ public:
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);
+    // Editor, tests: every widget focus can stop on now (visible, enabled) and where each direction leads from it
+    FocusMap focusMap(ScreenId screen);
     u32 quadCount() const;
     // The text the first node of that name shows after the last layout, bindings resolved (empty when there is none)
     std::string textOf(ScreenId screen, const std::string& nodeName) const;

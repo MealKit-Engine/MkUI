@@ -1,18 +1,21 @@
 // MkUI window: fake values and live values.
 #include "AppShared.h"
 
+#include <utility>
+
 namespace mkui::tool {
 namespace {
 
-void addField(std::vector<App::FakeField>& out, std::string path, const std::string& list, ValueKind kind) {
+void addField(std::vector<App::FakeField>& out, std::string path, const std::string& list, ValueKind kind, bool image = false) {
     if (!path.empty() && path[0] == '!') path.erase(0, 1);
     if (path.empty() || path == "option") return;
     for (App::FakeField& f : out)
         if (f.path == path && f.list == list) {
             if (f.kind == ValueKind::String && kind != ValueKind::String) f.kind = kind; // a widget or binding says more than a text
+            f.image |= image;
             return;
         }
-    out.push_back({path, list, kind});
+    out.push_back({path, list, kind, image});
 }
 
 void textFields(std::vector<App::FakeField>& out, const std::string& text, const std::string& list) {
@@ -26,17 +29,20 @@ void textFields(std::vector<App::FakeField>& out, const std::string& text, const
     }
 }
 
+std::string leafOf(const std::string& path) {
+    const size_t dot = path.rfind('.');
+    return path.substr(dot == std::string::npos ? 0 : dot + 1);
+}
+
 std::string defaultValue(const App::FakeField& f) {
+    if (f.image) return kPlaceholderImage;
     switch (f.kind) {
     case ValueKind::Bool: return "true";
     case ValueKind::Float: return "0.6";
     case ValueKind::Int: return "0";
     case ValueKind::Color: return "#3B6FE0FF";
     case ValueKind::Array: return "3";
-    default: {
-        const size_t dot = f.path.rfind('.');
-        return f.path.substr(dot == std::string::npos ? 0 : dot + 1); // the field's own name reads well in a layout
-    }
+    default: return leafOf(f.path); // the field's own name reads well in a layout
     }
 }
 
@@ -67,26 +73,29 @@ void setValue(ValueModel& m, const std::string& path, ValueKind kind, const std:
     }
 }
 
-} // namespace
+using Values = std::map<std::string, std::string>;
 
-std::string App::valueKey(const FakeField& f, int row) const {
+std::string valueKey(const App::FakeField& f, int row) {
     return f.list.empty() ? f.path : f.list + "[" + std::to_string(row) + "]." + f.path;
 }
 
-const std::string& App::value(const std::string& key, const FakeField& f) {
-    auto it = m_values.find(key);
-    if (it == m_values.end()) it = m_values.emplace(key, defaultValue(f)).first;
+// Stored or default
+const std::string& valueOf(Values& values, const std::string& key, const App::FakeField& f) {
+    auto it = values.find(key);
+    if (it == values.end()) it = values.emplace(key, defaultValue(f)).first;
+    if (f.image && it->second == leafOf(f.path)) it->second = kPlaceholderImage; // saved before 0.24, when pictures got their field's name too
     return it->second;
 }
 
-void App::collectFields() {
-    std::vector<FakeField> fields;
-    for (size_t i = 0; i < m_doc.nodes.size(); ++i) {
-        const Node& n = m_doc.nodes[i];
+// The view-model fields a screen uses
+std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
+    std::vector<App::FakeField> fields;
+    for (size_t i = 0; i < doc.nodes.size(); ++i) {
+        const Node& n = doc.nodes[i];
         std::string list; // the nearest list above (its rows hold this node's fields)
-        for (i32 p = n.parent; p >= 0; p = m_doc.nodes[static_cast<size_t>(p)].parent)
-            if (m_doc.nodes[static_cast<size_t>(p)].widget == WidgetKind::List) {
-                list = m_doc.nodes[static_cast<size_t>(p)].field;
+        for (i32 p = n.parent; p >= 0; p = doc.nodes[static_cast<size_t>(p)].parent)
+            if (doc.nodes[static_cast<size_t>(p)].widget == WidgetKind::List) {
+                list = doc.nodes[static_cast<size_t>(p)].field;
                 break;
             }
         for (const std::string* f : {&n.visibleField, &n.disabledField}) addField(fields, *f, list, ValueKind::Bool);
@@ -94,7 +103,7 @@ void App::collectFields() {
                                      &n.fontSizeField})
             addField(fields, *f, list, ValueKind::Float);
         addField(fields, n.colorField, list, ValueKind::Color);
-        addField(fields, n.imageField, list, ValueKind::String);
+        addField(fields, n.imageField, list, ValueKind::String, true);
         for (const WhenRule& w : n.whens) // "when {field} ...": a number, a word or a flag, as the condition asks
             addField(fields, w.field, list, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
         switch (n.widget) {
@@ -105,11 +114,137 @@ void App::collectFields() {
         case WidgetKind::List: addField(fields, n.field, list, ValueKind::Array); break;
         default: break;
         }
-        textFields(fields, !n.textKey.empty() ? m_host.text(n.textKey) : n.textContent, list);
+        textFields(fields, !n.textKey.empty() ? host.text(n.textKey) : n.textContent, list);
     }
+    return fields;
+}
+
+ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values) {
+    ValueModel model;
+    for (const App::FakeField& f : fields) {
+        if (!f.list.empty()) continue;
+        if (f.kind == ValueKind::Array) {
+            const int rows = std::clamp(std::atoi(valueOf(values, f.path, f).c_str()), 0, 50);
+            std::string leaf;
+            std::vector<ValueModel>& items = childAt(model, f.path, leaf).list(leaf);
+            items.resize(static_cast<size_t>(rows));
+            for (int r = 0; r < rows; ++r)
+                for (const App::FakeField& c : fields)
+                    if (c.list == f.path && c.kind != ValueKind::Array)
+                        setValue(items[static_cast<size_t>(r)], c.path, c.kind, valueOf(values, valueKey(c, r), c));
+            continue;
+        }
+        setValue(model, f.path, f.kind, valueOf(values, f.path, f));
+    }
+    return model;
+}
+
+// set: "" for <screen>.values, else <screen>.<set>.values
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set) {
+    if (uiFile.empty()) return {};
+    std::string stem = uiFile.substr(3); // without "ui/"
+    stem = stem.substr(0, stem.size() - 3);
+    std::replace(stem.begin(), stem.end(), '/', '_');
+    return pathOf(project) / "art" / "ui" / "samples" / pathOf(stem + (set.empty() ? "" : "." + set) + ".values");
+}
+
+// The screen's value sets by name, "" (<screen>.values) first
+std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile) {
+    std::vector<std::string> sets;
+    const std::filesystem::path base = valuesPath(project, uiFile, {});
+    if (base.empty()) return sets;
+    const std::string stem = utf8Of(base.stem()) + ".", extension = ".values";
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(base.parent_path(), ec)) {
+        const std::string name = utf8Of(e.path().filename());
+        if (name == stem + "values") sets.emplace_back();
+        else if (name.size() > stem.size() + extension.size() && name.rfind(stem, 0) == 0 && name.ends_with(extension))
+            sets.push_back(name.substr(stem.size(), name.size() - stem.size() - extension.size()));
+    }
+    std::sort(sets.begin(), sets.end());
+    return sets;
+}
+
+Values readValues(const std::filesystem::path& path) {
+    Values values;
+    std::string text;
+    if (!readText(path, text)) return values;
+    std::istringstream in(text);
+    bool pairs = false; // "path value" lines, as the MealKit editor wrote them before MkUI
+    for (std::string line; std::getline(in, line);) {
+        line = trim(line);
+        if (line.rfind("@format uivalues", 0) == 0) pairs = true;
+        if (line.empty() || line[0] == '#' || line[0] == '@') continue;
+        const std::string mark = pairs ? " " : " =";
+        const size_t at = line.find(mark);
+        if (at != std::string::npos) values[line.substr(0, at)] = trim(line.substr(at + mark.size())); // nothing after it: an empty text
+    }
+    return values;
+}
+
+} // namespace
+
+int focusCheck(const std::string& project, const std::string& only) {
+    DesignerHost host;
+    host.assets = pathOf(project) / "assets";
+    host.quiet = true;
+    std::vector<std::string> files;
+    host.loadStrings(gameLanguage(project, gameLanguages(host)));
+    std::error_code ec;
+    for (const auto& module : std::filesystem::directory_iterator(pathOf(project) / "modules", ec)) host.moduleAssets.push_back(module.path() / "assets");
+    listAssets(host.assets / "ui", "ui/", {".ui"}, true, files);
+    for (const std::filesystem::path& m : host.moduleAssets) listAssets(m / "ui", "ui/", {".ui"}, true, files);
+    files.erase(std::unique(files.begin(), files.end()), files.end()); // listAssets sorts
+    std::erase(files, std::string(kThemeFile));
+    int failed = 0, checked = 0;
+    for (const std::string& f : files) {
+        if (only.empty() ? f.rfind("ui/components/", 0) == 0 : f != only) continue; // components are checked in the screens using them
+        std::string text;
+        Document doc;
+        Theme theme;
+        host.readFile(f, text);
+        loadTheme(theme, host);
+        parseDocument(text, f, doc, host, &theme);
+        const std::vector<App::FakeField> fields = fieldsOf(doc, host);
+        std::vector<std::string> sets = valueSetsOf(project, f);
+        if (sets.empty()) sets.emplace_back(); // no file: every flag on
+        bool widgets = false, bad = false;
+        for (const std::string& set : sets) {
+            Values values = readValues(valuesPath(project, f, set));
+            ValueModel model = modelOf(fields, values);
+            System ui(host, valueBinder());
+            const ScreenId screen = ui.open(f);
+            ui.bind(screen, model.model());
+            ui.update({}, Viewport{0, 0, static_cast<f32>(kResolutions[0].w), static_cast<f32>(kResolutions[0].h)}, 0.0);
+            ui.render();
+            const FocusMap map = ui.focusMap(screen);
+            if (map.stops.empty()) continue;
+            widgets = true;
+            const std::string name = f + (set.empty() ? "" : " (" + set + ")");
+            if (!map.navigation) {
+                std::printf("FOCUS off %s: %zu widget(s), mouse only (no navigation line)\n", name.c_str(), map.stops.size());
+                continue;
+            }
+            bad |= !map.problems.empty();
+            std::printf("FOCUS %s %s: %zu widget(s)\n", map.problems.empty() ? "ok" : "FAIL", name.c_str(), map.stops.size());
+            for (const std::string& p : map.problems) std::printf("  %s\n", p.c_str());
+        }
+        checked += widgets, failed += bad;
+    }
+    if (!only.empty() && std::find(files.begin(), files.end(), only) == files.end()) {
+        std::printf("FOCUS FAIL no file %s\n", only.c_str());
+        ++failed;
+    }
+    std::printf("FOCUS %s: %d screen(s) with widgets, %d failed\n", failed ? "FAIL" : "PASS", checked, failed);
+    std::fflush(stdout);
+    return failed ? 1 : 0;
+}
+
+void App::collectFields() {
+    std::vector<FakeField> fields = fieldsOf(m_doc, m_host);
     const bool changed = fields.size() != m_fields.size() ||
                          !std::equal(fields.begin(), fields.end(), m_fields.begin(), [](const FakeField& a, const FakeField& b) {
-                             return a.path == b.path && a.list == b.list && a.kind == b.kind;
+                             return a.path == b.path && a.list == b.list && a.kind == b.kind && a.image == b.image;
                          });
     if (!changed) return;
     m_fields = std::move(fields);
@@ -117,59 +252,81 @@ void App::collectFields() {
 }
 
 void App::buildModel() {
-    m_model = ValueModel{};
-    for (const FakeField& f : m_fields) {
-        if (!f.list.empty()) continue;
-        if (f.kind == ValueKind::Array) {
-            const int rows = std::clamp(std::atoi(value(f.path, f).c_str()), 0, 50);
-            std::string leaf;
-            std::vector<ValueModel>& items = childAt(m_model, f.path, leaf).list(leaf);
-            items.resize(static_cast<size_t>(rows));
-            for (int r = 0; r < rows; ++r)
-                for (const FakeField& c : m_fields)
-                    if (c.list == f.path && c.kind != ValueKind::Array) setValue(items[static_cast<size_t>(r)], c.path, c.kind, value(valueKey(c, r), c));
-            continue;
-        }
-        setValue(m_model, f.path, f.kind, value(f.path, f));
-    }
-    if (m_screen != kNoScreen) m_ui->bind(m_screen, m_valuesOn ? m_model.model() : Model{});
-}
-
-std::filesystem::path App::valuesPath() const {
-    if (m_file.empty()) return {};
-    std::string stem = m_file.substr(3); // without "ui/"
-    stem = stem.substr(0, stem.size() - 3);
-    std::replace(stem.begin(), stem.end(), '/', '_');
-    return pathOf(m_project) / "art" / "ui" / "samples" / pathOf(stem + ".values");
+    const ValueModel old = std::exchange(m_model, modelOf(m_fields, m_values)); // the screen's list rows point into it until they are made again
+    if (m_screen == kNoScreen) return;
+    m_ui->bind(m_screen, Model{}); // the new model has the old one's address: bind alone would keep the rows
+    if (m_valuesOn) m_ui->bind(m_screen, m_model.model());
+    m_ui->render(); // makes them now: the next update reads them before it would
 }
 
 void App::loadValues() {
-    m_values.clear();
+    m_valueSets = valueSetsOf(m_project, m_file);
+    if (m_valueSets.empty()) m_everythingOn = true;
+    else if (!m_everythingOn && std::find(m_valueSets.begin(), m_valueSets.end(), m_valueSet) == m_valueSets.end()) m_valueSet = m_valueSets.front();
+    m_values = m_everythingOn ? Values{} : readValues(valuesPath(m_project, m_file, m_valueSet));
     m_fields.clear();
-    std::string text;
-    if (readText(valuesPath(), text)) {
-        std::istringstream in(text);
-        for (std::string line; std::getline(in, line);) {
-            line = trim(line);
-            if (line.empty() || line[0] == '#' || line[0] == '@') continue;
-            const size_t eq = line.find(" = ");
-            if (eq != std::string::npos) m_values[line.substr(0, eq)] = line.substr(eq + 3);
-        }
+}
+
+bool App::pickValueSet(const std::string& name) {
+    if (std::find(m_valueSets.begin(), m_valueSets.end(), name) == m_valueSets.end()) return false;
+    m_valueSet = name, m_everythingOn = false;
+    loadValues();
+    collectFields();
+    return true;
+}
+
+bool App::newValueSet(const std::string& name) {
+    if (std::find(m_valueSets.begin(), m_valueSets.end(), name) != m_valueSets.end()) {
+        notify(trf("%s exists already", name.c_str()), true);
+        return false;
     }
+    m_valueSet = name, m_everythingOn = false;
+    saveValues();
+    return true;
+}
+
+// The value sets of the screen, and the made-up values it starts with
+void App::valueSetCombo(const char* id) {
+    const auto label = [](const std::string& set) { return set.empty() ? std::string(tr("Default")) : set; };
+    ImGui::BeginDisabled(!m_valuesOn || m_file.empty());
+    if (ImGui::BeginCombo(id, m_everythingOn ? tr("Everything on") : label(m_valueSet).c_str())) {
+        std::string picked;
+        bool pick = false;
+        for (const std::string& set : m_valueSets)
+            if (ImGui::Selectable((label(set) + "##" + set).c_str(), !m_everythingOn && set == m_valueSet)) picked = set, pick = true;
+        if (ImGui::Selectable(tr("Everything on"), m_everythingOn)) {
+            m_everythingOn = true;
+            loadValues();
+            collectFields();
+        }
+        ImGui::SetItemTooltip("%s", tr("Made-up values: every part of the screen shows at once, also parts the game never shows together"));
+        ImGui::Separator();
+        if (ImGui::Selectable(tr("New value set..."))) m_nameDialog = 3;
+        ImGui::EndCombo();
+        if (pick) pickValueSet(picked);
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", tr("The values the screen is shown with: one set for each situation it is seen in"));
 }
 
 void App::saveValues() {
-    const std::filesystem::path p = valuesPath();
-    if (p.empty()) return;
+    if (m_file.empty() || !canSaveValues()) return;
+    if (m_everythingOn) m_everythingOn = false, m_valueSet.clear(); // the first edit makes the default set
+    const std::filesystem::path p = valuesPath(m_project, m_file, m_valueSet);
     std::error_code ec;
     std::filesystem::create_directories(p.parent_path(), ec);
     std::ofstream out(p, std::ios::binary);
     out << "# Preview values for MkUI Designer (" << m_file << "), not shipped\n";
     for (const auto& [key, v] : m_values) out << key << " = " << v << "\n";
+    out.close();
+    if (!out) notify(trf("Cannot write %s", utf8Of(p).c_str()), true);
+    m_valueSets = valueSetsOf(m_project, m_file);
 }
 
 void App::drawValues() {
-    ImGui::Begin(panelTitle(kIconData, "Values").c_str());
+    bool* open = m_shell.dock.panel("Values"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconData, "Values").c_str(), open);
     if (m_file.empty()) {
         mkkit::emptyState(tr("Open a file"));
         ImGui::End();
@@ -177,8 +334,14 @@ void App::drawValues() {
     }
     if (checkbox(tr("Use these values"), &m_valuesOn)) buildModel();
     ImGui::SetItemTooltip("%s\n%s", tr("Off: the screen as the game shows it with no view model bound"), tr("Saved in art/ui/samples/ (not shipped)"));
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+    valueSetCombo("##set");
+    ImGui::SameLine();
+    if (iconButton(kIconAdd, tr("New value set"))) m_nameDialog = 3;
     if (m_fields.empty()) ImGui::TextDisabled(tr("This screen binds no fields"));
+    if (!canSaveValues()) ImGui::TextWrapped("%s", tr("These are made up. Pick a value set to edit it, or add one"));
     ImGui::Separator();
+    ImGui::BeginDisabled(!canSaveValues());
     bool changed = false, commit = false;
     auto edit = [&](const FakeField& f, const std::string& key, const char* label) {
         std::string& v = m_values[key];
@@ -222,6 +385,23 @@ void App::drawValues() {
             break;
         }
         default:
+            if (f.image) { // a picture of the project, the placeholder or none
+                const char* shown = v == kPlaceholderImage ? tr("(placeholder)") : v.empty() ? tr("(none)") : v.c_str();
+                if (ImGui::BeginCombo(label, shown, ImGuiComboFlags_HeightLarge)) {
+                    if (ImGui::IsWindowAppearing()) {
+                        m_imageFiles.clear();
+                        for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg"}, true, m_imageFiles);
+                    }
+                    const auto choice = [&](const char* text, const std::string& value) {
+                        if (ImGui::Selectable(text, v == value)) v = value, changed = commit = true;
+                    };
+                    choice(tr("(placeholder)"), kPlaceholderImage);
+                    choice(tr("(none)"), "");
+                    for (const std::string& file : m_imageFiles) choice(file.c_str(), file);
+                    ImGui::EndCombo();
+                }
+                break;
+            }
             if (inputLine(label, v)) changed = true;
             commit |= ImGui::IsItemDeactivatedAfterEdit();
             break;
@@ -243,6 +423,7 @@ void App::drawValues() {
         }
         ImGui::Unindent();
     }
+    ImGui::EndDisabled();
     if (changed) buildModel();
     if (commit) saveValues();
     drawLive();
@@ -278,11 +459,23 @@ bool App::takeLiveValues(const mkcontract::live::Instance& from, bool quiet) {
                 if (key.rfind(full + "[", 0) == 0) rows = std::max(rows, std::atoi(key.c_str() + full.size() + 1) + 1);
         got[full] = std::to_string(rows);
     }
-    for (const auto& [key, v] : got) m_values[key] = v;
+    int taken = 0; // only what the screen shows: the game sends every field and every free slot of its lists
+    const auto take = [&](const std::string& key) {
+        if (const auto it = got.find(key); it != got.end()) m_values[key] = it->second, ++taken;
+    };
+    for (const FakeField& f : m_fields) {
+        if (!f.list.empty()) continue;
+        take(f.path);
+        if (f.kind != ValueKind::Array) continue;
+        const int rows = std::clamp(std::atoi(got[f.path].c_str()), 0, 50);
+        for (int r = 0; r < rows; ++r)
+            for (const FakeField& c : m_fields)
+                if (c.list == f.path) take(valueKey(c, r));
+    }
     buildModel();
     if (!quiet) {
         saveValues();
-        m_liveStatus = trf("Took %d values of %s", static_cast<int>(got.size()), json["model"].str("?").c_str());
+        m_liveStatus = trf("Took %d values of %s", taken, json["model"].str("?").c_str());
     }
     return true;
 }
@@ -331,7 +524,9 @@ void App::drawLive() {
         ImGui::PushID(static_cast<int>(i));
         ImGui::Text("%s %u", in.kind.c_str(), in.pid);
         ImGui::SameLine();
+        ImGui::BeginDisabled(!canSaveValues());
         if (ImGui::SmallButton(tr("Take values"))) takeLiveValues(in, false);
+        ImGui::EndDisabled();
         ImGui::SetItemTooltip(tr("Copies the view model this game has bound to %s into these values"), m_file.c_str());
         ImGui::SameLine();
         bool follow = m_follow == static_cast<int>(i);

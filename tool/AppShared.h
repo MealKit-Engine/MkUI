@@ -10,6 +10,7 @@
 #include <mkkit/Dialogs.h>
 #include <mkkit/List.h>
 #include <mkkit/StatusBar.h>
+#include <mkkit/Style.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
@@ -214,6 +215,25 @@ inline std::string hex(const float rgba[4], bool alpha) {
 // Every color field: the picker has OKLab and OKLCH rows (mkkit/ColorPicker.h)
 inline bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags, bool* finished = nullptr) {
     return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
+}
+
+// The game's languages: assets/strings/<language>.txt without editor.<language>.txt (the names of the game's fields in the editor)
+inline std::vector<std::string> gameLanguages(DesignerHost& host) {
+    std::vector<std::string> out;
+    for (const std::string& f : host.listFiles("strings", ".txt"))
+        if (f.rfind("editor.", 0) != 0) out.push_back(f.substr(0, f.size() - 4));
+    return out;
+}
+
+// The one the game starts in: the "language" line of mealkit.project, "ko" without one (the engine's default)
+inline std::string gameLanguage(const std::string& project, const std::vector<std::string>& languages) {
+    std::string text, language = "ko";
+    readText(pathOf(project) / "mealkit.project", text);
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);)
+        if (line = trim(line); line.rfind("language ", 0) == 0) language = trim(line.substr(9));
+    if (languages.empty() || std::find(languages.begin(), languages.end(), language) != languages.end()) return languages.empty() ? std::string() : language;
+    return languages.front();
 }
 
 inline void listAssets(const std::filesystem::path& dir, const std::string& prefix, const std::vector<std::string>& exts, bool keepExt,

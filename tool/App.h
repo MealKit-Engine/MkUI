@@ -18,6 +18,7 @@
 #include <mkcontract/Json.h>
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,7 @@ namespace mkui::tool {
 class DesignerHost : public Host {
 public:
     std::filesystem::path assets;
+    std::vector<std::filesystem::path> moduleAssets; // where a file that isn't in assets is looked for (the project's source modules)
     std::map<std::string, std::string> strings; // key → text of the chosen language
     std::vector<std::string> warnings;          // log lines since the screen was opened (shown in Problems)
     bool quiet = false;                         // drops log lines (the editor's own parse of the text on every edit)
@@ -52,12 +54,20 @@ public:
     bool loadStrings(const std::string& language); // false if the file is missing (keys are shown)
 };
 
+// The picture an image bound to a field shows until its value is set (DesignerHost draws it): not a file, so nothing is reported missing
+inline constexpr const char* kPlaceholderImage = "placeholder";
+
+// MkUI --focus-check: every screen of the project (or the one in only) with its preview values, without a window (tool/AppValues.cpp).
+// "FOCUS ok|FAIL|off <file>: ..." per screen with widgets and value set, exit code 1 when a gamepad can't get to a widget or back
+int focusCheck(const std::string& project, const std::string& only);
+
 class App {
 public:
     struct FakeField {   // a view-model field the open screen uses
         std::string path; // "score", "stats.hp"; relative to the row for fields under a list
         std::string list; // the list field whose rows hold it (empty: the screen's model)
         ValueKind kind;
+        bool image = false; // the picture of an image node ("src {field}")
     };
     bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
@@ -69,6 +79,7 @@ public:
     void setPendingProject(const std::string& dir); // from the folder dialog thread
     bool selectByName(const std::string& name);     // first node with this name (command line --select)
     void setZoom(float zoom) { m_zoom = zoom; }
+    bool pickValueSet(const std::string& name);      // a value set of the open screen (command line --values)
     void showWindow(const std::string& name) { m_showWindow = name; } // brings a docked tab forward on the next frame
     void followFirstGame() { m_followFirst = true; }                 // follow the first running game found (--follow)
     void* window = nullptr;                          // SDL_Window* (dialog parent)
@@ -115,6 +126,7 @@ private:
     void drawStart();
     void drawFiles();
     void drawPreview(double dt);
+    void drawFocusMap(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
     int stateNode() const;
     void drawStates();
     void drawTree();
@@ -138,9 +150,10 @@ private:
     void buildModel();
     void loadValues();
     void saveValues();
-    std::filesystem::path valuesPath() const;
-    std::string valueKey(const FakeField& f, int row) const;
-    const std::string& value(const std::string& key, const FakeField& f); // stored or default
+    bool canSaveValues() const { return !m_everythingOn || m_valueSets.empty(); }
+    bool newValueSet(const std::string& name); // a copy of the values shown now
+    void valueSetCombo(const char* id);
+    std::vector<std::string> otherWarnings() const; // log lines Problems doesn't show in another form
     void drawUnsavedDialog();
     void layoutDocks(unsigned dockspace);
 
@@ -161,11 +174,17 @@ private:
     DesignerHost m_host;
     std::unique_ptr<System> m_ui;
     ScreenId m_screen{};
+    FocusMap m_focusMap; // of the open screen, this frame
+    bool m_showFocus = false;
+    float m_uiMs = 0.0f; // smoothed time of the runtime's update and render
     DrawList m_list;
     ValueModel m_model; // fake view model built from m_fields and m_values
     std::vector<FakeField> m_fields;
     std::map<std::string, std::string> m_values; // "score" = "12", "items" = "3", "items[0].name" = "Ann"
     bool m_valuesOn = true;
+    std::vector<std::string> m_valueSets; // of the open screen: "" is <screen>.values, "tagger" <screen>.tagger.values
+    std::string m_valueSet;               // the one shown
+    bool m_everythingOn = false;          // no set: made-up values with every flag on
     std::vector<mkcontract::live::Instance> m_live; // running games/editors of this project
     std::vector<std::string> m_liveScreens;         // per instance: its open screens ("ui/hud.ui (HudVm)")
     double m_liveCheck = -10.0, m_followTime = 0.0;
@@ -201,7 +220,7 @@ private:
     bool m_inspectorActive = false;                      // an inspector edit is under way (its undo step is pushed)
     std::vector<std::string> m_imageFiles, m_fontFiles; // pickers: assets/ui + assets/textures pictures, assets/fonts
     double m_assetListTime = -10.0;
-    int m_nameDialog = 0; // 1 new screen, 2 make component (popup asking for a name)
+    int m_nameDialog = 0; // 1 new screen, 2 make component, 3 new value set (popup asking for a name)
     char m_nameInput[64] = {};
     char m_fileSearch[128] = {}; // Files panel filter (Ctrl+F)
     bool m_focusFileSearch = false;

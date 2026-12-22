@@ -7,7 +7,14 @@ namespace mkui::tool {
 
 DesignerHost::DesignerHost() : glyphs(static_cast<size_t>(kAtlasSize) * kAtlasSize), images(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4) {}
 
-bool DesignerHost::readFile(const std::string& path, std::string& out) { return readText(assets / pathOf(path), out); }
+bool DesignerHost::readFile(const std::string& path, std::string& out) {
+    if (path == kPlaceholderImage) { // decodeImage draws it
+        out = path;
+        return true;
+    }
+    if (readText(assets / pathOf(path), out)) return true;
+    return std::any_of(moduleAssets.begin(), moduleAssets.end(), [&](const std::filesystem::path& m) { return readText(m / pathOf(path), out); });
+}
 
 u64 DesignerHost::fileTime(const std::string& path) {
     std::error_code ec;
@@ -40,6 +47,18 @@ const std::string& DesignerHost::text(const std::string& key) {
 }
 
 bool DesignerHost::decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) {
+    if (bytes == kPlaceholderImage) { // a faint box with a cross; white, so the node's tint colors it
+        constexpr u32 kSide = 128, kLine = 2;
+        width = height = kSide;
+        rgba.assign(static_cast<size_t>(kSide) * kSide * 4, 255);
+        for (u32 y = 0; y < kSide; ++y)
+            for (u32 x = 0; x < kSide; ++x) {
+                const bool edge = std::min(x, y) < kLine || std::max(x, y) >= kSide - kLine;
+                const bool cross = std::max(x, y) - std::min(x, y) < kLine || (x + y + kLine > kSide - 1 && x + y < kSide - 1 + kLine);
+                rgba[(static_cast<size_t>(y) * kSide + x) * 4 + 3] = edge ? 110 : cross ? 55 : 25;
+            }
+        return true;
+    }
     SDL_IOStream* io = SDL_IOFromConstMem(bytes.data(), bytes.size());
     if (!io) return false;
     SDL_Surface* loaded = SDL_LoadPNG_IO(io, true); // PNG only (the engine also reads JPEG)
@@ -103,6 +122,7 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
         std::string error;
         if (!mkkit::launch(args, error)) notify(trf("Cannot start %s: %s", name.c_str(), error.c_str()), true);
     };
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD); // Interact moves the focus with one; without it the arrow keys do
     m_resolution = std::clamp(resolution, 0, static_cast<int>(std::size(kResolutions)) - 1);
     m_glyphTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
     m_imageTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
@@ -121,6 +141,7 @@ void App::shutdown() {
     m_penpot.stop();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture})
         if (t) SDL_DestroyTexture(t);
 }
@@ -175,11 +196,11 @@ bool App::openProject(const std::string& dir) {
     m_host.warnings.clear();
     m_file.clear(), m_text.clear(), m_savedText.clear();
     m_screen = kNoScreen;
+    m_focusMap = {};
     m_hasSelection = false;
     m_history.clear();
-    m_languages.clear();
-    for (const std::string& f : m_host.listFiles("strings", ".txt")) m_languages.push_back(f.substr(0, f.size() - 4));
-    m_language = m_languages.empty() ? std::string() : m_languages.front();
+    m_languages = gameLanguages(m_host);
+    m_language = gameLanguage(m_project, m_languages);
     m_host.loadStrings(m_language);
     m_ui = std::make_unique<System>(m_host, valueBinder());
     scanFiles();
@@ -256,7 +277,9 @@ bool App::openFile(const std::string& uiPath) {
         return false;
     }
     if (m_screen != kNoScreen) m_ui->close(m_screen);
+    if (uiPath != m_file) m_valueSet.clear(), m_everythingOn = false; // a reload keeps the set shown
     m_host.warnings.clear();
+    m_focusMap = {};
     m_file = uiPath;
     m_text = m_savedText = m_lastSnapshot = text;
     std::error_code ec;
@@ -375,7 +398,7 @@ void App::frame(double dt) {
 
     drawMenu();
     if (!m_project.empty()) drawStatusBar(); // before the dock space: it takes its height off the work area
-    const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+    const ImGuiID dockspace = m_shell.dock.overViewport(0, ImGuiDockNodeFlags_PassthruCentralNode);
     if (!m_layoutDone || m_resetLayout) {
         layoutDocks(dockspace);
         m_layoutDone = true;
@@ -397,7 +420,7 @@ void App::frame(double dt) {
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
     m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont);
     if (!m_showWindow.empty()) {
-        ImGui::SetWindowFocus(("###" + m_showWindow).c_str());
+        m_shell.dock.show(m_showWindow.c_str());
         m_showWindow.clear();
     }
 }
@@ -405,6 +428,8 @@ void App::frame(double dt) {
 void App::layoutDocks(unsigned dockspace) {
     if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Files")))
         return; // saved layout (one saved before the ### panel ids is laid out again)
+    m_shell.dock.reset(); // a maximized panel goes back into the new layout
+    m_shell.dock.openAll();
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
@@ -428,8 +453,8 @@ void App::layoutDocks(unsigned dockspace) {
 void App::buildCommands(const std::string& userDir) {
     const auto project = [this] { return !m_project.empty(); };
     const auto open = [this] { return !m_file.empty(); };
-    const auto window = [project](const char* name, const char* id) {
-        return mkkit::Command{.name = name, .enabled = project, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    const auto window = [this, project](const char* name) {
+        return mkkit::Command{.name = name, .enabled = project, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
@@ -445,7 +470,7 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
-             ImGui::SetWindowFocus("###Files");
+             m_shell.dock.show("Files");
              m_focusFileSearch = true;
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
@@ -460,14 +485,15 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
          .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
-        window(trn("Files"), "###Files"),
-        window(trn("Library"), "###Library"),
-        window(trn("Tree"), "###Tree"),
-        window(trn("Properties"), "###Properties"),
-        window(trn("Values"), "###Values"),
-        window(trn("Source"), "###Source"),
-        window(trn("Problems"), "###Problems"),
-        window(trn("Preview"), "###Preview"),
+        {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
+        window(trn("Files")),
+        window(trn("Library")),
+        window(trn("Tree")),
+        window(trn("Properties")),
+        window(trn("Values")),
+        window(trn("Source")),
+        window(trn("Problems")),
+        window(trn("Preview")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
@@ -536,9 +562,11 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Fit preview");
         c.menuItem("Interact", m_interact);
+        c.menuItem("Show gamepad focus", m_showFocus);
         ImGui::Separator();
-        for (const char* name : {"Files", "Library", "Tree", "Properties", "Values", "Source", "Problems", "Preview"}) c.menuItem(name);
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Source", "Problems", "Preview"});
         ImGui::Separator();
+        c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
@@ -560,7 +588,7 @@ void App::drawMenu() {
             }
         }
         checkbox(tr("Interact"), &m_interact);
-        ImGui::SetItemTooltip(tr("On: the preview gets the mouse (buttons, sliders, inputs). Off: clicks select nodes"));
+        ImGui::SetItemTooltip("%s", tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"));
     }
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
@@ -590,20 +618,36 @@ void App::drawStart() {
     ImGui::End();
 }
 
+// The runtime logs every error it also keeps in info().errors. Problems shows those from there: they go away once fixed, log lines don't
+std::vector<std::string> App::otherWarnings() const {
+    std::vector<std::string> out;
+    const std::vector<std::string> errors = m_screen != kNoScreen ? m_ui->info(m_screen).errors : std::vector<std::string>{};
+    for (const std::string& w : m_host.warnings) {
+        const auto starts = [&w](const std::string& prefix) { return w.rfind(prefix, 0) == 0; };
+        if (!m_file.empty() && (starts("UI " + m_file + ": ") || starts("UI: " + m_file))) continue; // binding errors, errors in the file
+        if (starts("UI: cannot load image ")) continue; // "image ... not found" where it is drawn
+        if (starts("UI: ") && std::find(errors.begin(), errors.end(), w.substr(4)) != errors.end()) continue;
+        out.push_back(w);
+    }
+    return out;
+}
+
 void App::drawStatusBar() {
-    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(m_host.warnings.size());
+    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(otherWarnings().size() + m_focusMap.problems.size());
+    if (m_screen != kNoScreen) count += static_cast<int>(m_ui->info(m_screen).errors.size());
+    mkkit::StatusItem cost;
     if (m_screen != kNoScreen)
-        for (const std::string& e : m_ui->info(m_screen).errors) // the runtime also logs these as "UI: <error>"
-            count += std::find(m_host.warnings.begin(), m_host.warnings.end(), "UI: " + e) == m_host.warnings.end() ? 1 : 0;
+        cost = {.text = trf("%u nodes, %u quads, %.2f ms", m_ui->info(m_screen).nodes, m_ui->quadCount(), static_cast<double>(m_uiMs)),
+                .tooltip = tr("What this screen costs each frame: nodes laid out (500 is a good limit), rectangles drawn, and the CPU time of both on this PC")};
     mkkit::StatusItem live;
     if (!m_live.empty())
         live = {.text = trf("%d connected", static_cast<int>(m_live.size())), .tooltip = tr("Running games and editors of this project"),
-                .click = [] { ImGui::SetWindowFocus("###Values"); }};
+                .click = [this] { m_shell.dock.show("Values"); }};
     const SourceNode* node = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
     mkkit::statusBar({mkkit::unsavedStatus(m_text != m_savedText ? 1 : 0, [this] { save(); }),
-                      mkkit::problemsStatus(count, [] { ImGui::SetWindowFocus("###Problems"); }),
+                      mkkit::problemsStatus(count, [this] { m_shell.dock.show("Problems"); }),
                       {.text = m_file.empty() ? std::string() : "assets/" + m_file}},
-                     {std::move(live), {.text = node ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")") : std::string()}});
+                     {std::move(live), std::move(cost), {.text = node ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")") : std::string()}});
 }
 
 bool App::iconButton(const char* glyph, const char* name, bool small) {
@@ -618,7 +662,9 @@ bool App::iconButton(const char* glyph, const char* name, bool small) {
 }
 
 void App::drawFiles() {
-    ImGui::Begin(panelTitle(kIconFolder, "Files").c_str());
+    bool* open = m_shell.dock.panel("Files"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconFolder, "Files").c_str(), open);
     if (iconButton(kIconAdd, tr("New screen"), true)) m_nameDialog = 1;
     ImGui::SameLine();
     if (iconButton(kIconRefresh, tr("Refresh"), true)) scanFiles();
@@ -688,7 +734,10 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
 
 void App::drawTree() {
     std::string editComponent;
-    ImGui::Begin(panelTitle(kIconTree, "Tree").c_str());
+    m_treeFocused = false;
+    bool* open = m_shell.dock.panel("Tree"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconTree, "Tree").c_str(), open);
     m_treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_file.empty()) mkkit::emptyState(tr("Open a file"));
     else if (m_source.root.children.empty()) ImGui::TextDisabled(tr("No board"));

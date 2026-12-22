@@ -141,7 +141,9 @@ bool App::newScreen(const std::string& name) {
 }
 
 void App::drawLibrary() {
-    ImGui::Begin(panelTitle(kIconLibrary, "Library").c_str());
+    bool* open = m_shell.dock.panel("Library"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconLibrary, "Library").c_str(), open);
     const bool editable = !m_file.empty() && m_sourceError.empty() && !m_source.exported;
     ImGui::BeginDisabled(!editable);
     ImGui::TextDisabled(tr("Widgets"));
@@ -193,19 +195,22 @@ void App::drawNameDialog() {
         ImGui::OpenPopup("###name");
         if (m_nameDialog == 2 && m_hasSelection)
             if (const SourceNode* n = findNode(m_source, m_selected)) std::snprintf(m_nameInput, sizeof m_nameInput, "%s", n->name.c_str());
-        if (m_nameDialog == 1) m_nameInput[0] = 0;
+        if (m_nameDialog != 2) m_nameInput[0] = 0;
     }
     static int kind = 0;
     if (m_nameDialog) kind = m_nameDialog, m_nameDialog = 0;
     if (!ImGui::BeginPopupModal((std::string(tr("Name")) + "###name").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted(kind == 1 ? tr("New screen in assets/ui/ (letters, digits, _ and -)") : tr("Component file in assets/ui/components/"));
+    ImGui::TextUnformatted(kind == 1   ? tr("New screen in assets/ui/ (letters, digits, _ and -)")
+                           : kind == 2 ? tr("Component file in assets/ui/components/")
+                                       : tr("A situation this screen is seen in, like tagger or paused: starts as a copy of the values shown now"));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText("##name", m_nameInput, sizeof m_nameInput, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool ok = validName(m_nameInput);
     ImGui::BeginDisabled(!ok);
     if (mkkit::actionButton(kIconAdd, tr("Create"), {.primary = true, .iconFont = iconFont}) || (enter && ok)) {
         if (kind == 1) newScreen(m_nameInput);
-        else makeComponent(m_nameInput);
+        else if (kind == 2) makeComponent(m_nameInput);
+        else newValueSet(m_nameInput);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();

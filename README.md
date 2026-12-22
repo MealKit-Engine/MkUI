@@ -83,6 +83,8 @@ ui.bind(ui.open("ui/hud.ui"), hud.model());
 
 Engines with their own reflection implement `mkui::Binder` instead (MealKit binds `MEALKIT_VIEWMODEL` structs that way).
 
+`System::focusMap(screen)` tells an editor or a test which widgets focus can stop on, where each direction leads, and what is out of reach.
+
 `mkui/Source.h` edits `.ui` text while keeping comments and order (what an editor uses).
 
 ## MkUI Designer
@@ -100,7 +102,11 @@ files the game reads as they are.
   own line. Style blocks themselves are edited in **Source** (theme styles in `theme.ui` with a text editor).
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
   theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), Shift snaps to 10 units, one drag is one undo step. With
-  **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**. Orange boxes are cut text.
+  **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**; the arrow keys, Enter and Esc or a
+  gamepad (D-pad or left stick, A, B) move the focus as in the game. Orange boxes are cut text.
+  **View > Show gamepad focus** draws where each direction leads from every widget (from the one under the mouse alone), with the
+  widgets a gamepad can't get to or can't leave in red; those are also listed in **Problems**. The status bar shows what the screen
+  costs: nodes, quads and CPU time.
   The row above the picture shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
   Pressed, Focus, Disabled or On state without touching it.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
@@ -110,8 +116,13 @@ files the game reads as they are.
   **Edit component** opens the file behind a `use`. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
 - **Values** fills the screen with fake view-model values (a `mkui::ValueModel` bound to it): the fields come from the
   screen itself (bindings, `{field}` in texts, widget fields) with a guessed kind, fields under a list belong to its rows,
-  and the row count is a slider. Defaults: bools on, numbers 0.6, texts the field's name, lists 3 rows. Kept in
-  `<project>/art/ui/samples/<screen>.values` (not shipped); "Use these values" off shows the screen unbound.
+  and the row count is a slider. Defaults: bools on, numbers 0.6, texts the field's name, pictures a placeholder box, lists
+  3 rows. An image field has a picker: a file, the placeholder or none. "Use these values" off shows the screen unbound.
+- **Value sets** (the list above the values and at the right end of the row above the picture) keep one screen in several
+  situations, such as a HUD during play, in a chase and with the map open. Default is
+  `<project>/art/ui/samples/<screen>.values`, a named set `<screen>.<set>.values` beside it (not shipped); **+** saves the
+  values on screen as a new set. **Everything on** shows the made-up defaults, so every part of the screen at once; it is what a
+  screen without saved values starts with, and it is read-only once there are sets.
 - **From a running game** (bottom of Values): a game or editor of the same project started with the live connection
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
   bound to this screen, **Follow** keeps copying twice a second. Saved `.ui` files reload in the running game by themselves.
@@ -121,7 +132,8 @@ files the game reads as they are.
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects and files (unsaved edits are asked about first) and opens this one in the editor or another tool. The status bar at the bottom shows unsaved work, problems, the open file, live connections and the selected node.
 
 ```
-MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--follow] [--resolution 0-4] [--frames N --capture shot.png]
+MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-4] [--frames N --capture shot.png]
+MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
 ```
 
 The preview is close to the engine's SDF look but not the same (linear shadow falloff, image brightness not applied, a

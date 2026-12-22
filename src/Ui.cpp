@@ -2401,6 +2401,72 @@ void System::moveFocus(ScreenId screen, int direction) {
     m->stepFocus(*s, direction);
 }
 
+FocusMap System::focusMap(ScreenId screen) {
+    FocusMap map;
+    Screen* s = m->find(screen);
+    if (!s) return map;
+    if (s->rebuild) m->prepare(*s, m->viewW, m->viewH);
+    map.navigation = s->doc.navigation;
+    std::vector<i32> stopOf(s->nodes.size(), -1), nodeOf;
+    for (size_t i = 0; i < s->nodes.size(); ++i) {
+        if (!m->focusable(*s, static_cast<i32>(i))) continue;
+        const RNode& n = s->nodes[i];
+        const Node& d = s->doc.nodes[n.src];
+        stopOf[i] = static_cast<i32>(map.stops.size());
+        nodeOf.push_back(static_cast<i32>(i));
+        FocusStop stop;
+        stop.name = d.name;
+        stop.node = n.src;
+        stop.listIndex = n.listIndex;
+        stop.x = n.rect.x, stop.y = n.rect.y, stop.w = n.rect.w, stop.h = n.rect.h;
+        stop.adjusts = d.widget == WidgetKind::Slider || d.widget == WidgetKind::Select;
+        map.stops.push_back(std::move(stop));
+    }
+    if (map.stops.empty()) return map;
+    for (size_t i = 0; i < map.stops.size(); ++i)
+        for (int dir = 0; dir < 4; ++dir) {
+            if (dir >= 2 && map.stops[i].adjusts) continue;
+            const i32 to = m->neighbor(*s, nodeOf[i], dir);
+            map.stops[i].next[dir] = to < 0 ? -1 : stopOf[static_cast<size_t>(to)];
+        }
+    const i32 named = s->doc.firstFocus.empty() ? -1 : m->findByName(*s, s->doc.firstFocus); // stepFocus starts the same way
+    map.first = named < 0 ? 0 : stopOf[static_cast<size_t>(named)];
+
+    std::vector<i32> open = {map.first};
+    map.stops[static_cast<size_t>(map.first)].reached = map.stops[static_cast<size_t>(map.first)].returns = true;
+    while (!open.empty()) {
+        const FocusStop& at = map.stops[static_cast<size_t>(open.back())];
+        open.pop_back();
+        for (const i32 to : at.next)
+            if (to >= 0 && !map.stops[static_cast<size_t>(to)].reached) {
+                map.stops[static_cast<size_t>(to)].reached = true;
+                open.push_back(to);
+            }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (FocusStop& stop : map.stops)
+            for (const i32 to : stop.next)
+                if (!stop.returns && to >= 0 && map.stops[static_cast<size_t>(to)].returns) stop.returns = changed = true;
+    }
+
+    if (!map.navigation) return map;
+    const auto exists = [&](const std::string& name) {
+        return std::any_of(s->doc.nodes.begin(), s->doc.nodes.end(), [&](const Node& n) { return n.name == name; });
+    };
+    if (!s->doc.firstFocus.empty() && !exists(s->doc.firstFocus)) map.problems.push_back("firstFocus " + s->doc.firstFocus + ": no node has this name");
+    static const char* const kLines[4] = {"focusUp ", "focusDown ", "focusLeft ", "focusRight "};
+    for (const Node& n : s->doc.nodes)
+        for (int dir = 0; dir < 4; ++dir)
+            if (!n.focusNext[dir].empty() && !exists(n.focusNext[dir])) map.problems.push_back(n.name + ": " + kLines[dir] + n.focusNext[dir] + ": no node has this name");
+    for (const FocusStop& stop : map.stops) {
+        const std::string label = stop.listIndex < 0 ? stop.name : stop.name + "[" + std::to_string(stop.listIndex) + "]";
+        if (!stop.reached) map.problems.push_back(label + ": a gamepad can't reach it; lead to it with a focusUp, focusDown, focusLeft or focusRight line");
+        else if (!stop.returns) map.problems.push_back(label + ": a gamepad can't leave it; add a focusUp, focusDown, focusLeft or focusRight line");
+    }
+    return map;
+}
+
 void System::setFocusVisible(bool always) { m->focusAlways = always; }
 u32 System::quadCount() const { return m->lastQuadCount; }
 

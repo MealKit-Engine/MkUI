@@ -203,15 +203,66 @@ void App::drawStates() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    if (d) ImGui::TextDisabled("%s", d->name.c_str());
-    else ImGui::TextDisabled("%s", tr("Select a button, toggle or slider to see its states"));
+    // At the right end the situation the screen is shown in; the text between is cut when the panel is narrow
+    const float setWidth = 150.0f * ImGui::GetStyle().FontScaleDpi, setX = ImGui::GetWindowWidth() - setWidth - pad * 2.0f;
+    const ImVec2 clip = ImGui::GetWindowPos();
+    ImGui::PushClipRect(clip, ImVec2(clip.x + setX - ImGui::GetStyle().ItemSpacing.x, clip.y + ImGui::GetWindowHeight()), true);
+    ImGui::TextDisabled("%s", d ? d->name.c_str() : tr("Select a button, toggle or slider to see its states"));
+    ImGui::PopClipRect();
+    ImGui::SameLine(setX);
+    ImGui::SetNextItemWidth(setWidth);
+    valueSetCombo("##previewset");
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad - ImGui::GetStyle().ItemSpacing.y);
     m_ui->setPreviewState(m_screen, node, m_state);
 }
 
+// Where a gamepad's focus goes: an arrow for each move, from the side it leaves to the side it arrives at. Out of reach: red
+void App::drawFocusMap(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const {
+    const float dpi = ImGui::GetStyle().FontScaleDpi;
+    const ImU32 line = ImGui::GetColorU32(form::accent()), bad = ImGui::GetColorU32(mkkit::danger());
+    const auto side = [&](const FocusStop& s, int dir, float shift) { // the middle of one side, moved along it
+        const ImVec2 a = toPanel(s.x, s.y), b = toPanel(s.x + s.w, s.y + s.h);
+        const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        return dir == 0 ? ImVec2(mid.x + shift, a.y) : dir == 1 ? ImVec2(mid.x + shift, b.y) : dir == 2 ? ImVec2(a.x, mid.y + shift) : ImVec2(b.x, mid.y + shift);
+    };
+    int only = -1; // under the mouse: its own moves alone, since a full menu is a web of arrows
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    for (size_t i = 0; m_previewHovered && i < m_focusMap.stops.size(); ++i) {
+        const FocusStop& s = m_focusMap.stops[i];
+        const ImVec2 a = toPanel(s.x, s.y), b = toPanel(s.x + s.w, s.y + s.h);
+        if (mouse.x >= a.x && mouse.y >= a.y && mouse.x < b.x && mouse.y < b.y) only = static_cast<int>(i);
+    }
+    for (size_t i = 0; i < m_focusMap.stops.size(); ++i) {
+        const FocusStop& s = m_focusMap.stops[i];
+        const bool first = static_cast<int>(i) == m_focusMap.first;
+        const ImU32 color = s.reached && s.returns ? line : bad;
+        draw.AddRect(toPanel(s.x, s.y), toPanel(s.x + s.w, s.y + s.h), color, 3.0f * dpi, 0, (first ? 3.0f : 1.5f) * dpi);
+        for (int dir = 0; dir < 4; ++dir) {
+            if (s.next[dir] < 0 || s.next[dir] == static_cast<int>(i) || (only >= 0 && only != static_cast<int>(i))) continue;
+            const float shift = (dir == 0 || dir == 2 ? -5.0f : 5.0f) * dpi; // there and back side by side
+            const ImVec2 from = side(s, dir, shift), to = side(m_focusMap.stops[static_cast<size_t>(s.next[dir])], dir ^ 1, shift);
+            const ImVec2 d(to.x - from.x, to.y - from.y);
+            const float length = std::sqrt(d.x * d.x + d.y * d.y);
+            if (length < 1.0f) continue;
+            const ImVec2 u(d.x / length, d.y / length);
+            const float head = std::min(7.0f * dpi, length);
+            draw.AddLine(from, ImVec2(to.x - u.x * head, to.y - u.y * head), color, 1.5f * dpi);
+            draw.AddTriangleFilled(to, ImVec2(to.x - u.x * head - u.y * head * 0.5f, to.y - u.y * head + u.x * head * 0.5f),
+                                   ImVec2(to.x - u.x * head + u.y * head * 0.5f, to.y - u.y * head - u.x * head * 0.5f), color);
+        }
+    }
+    const ImVec2 at(toPanel(0, 0).x + 8.0f * dpi, toPanel(0, 0).y + 8.0f * dpi);
+    if (!m_focusMap.stops.empty() && !m_focusMap.navigation)
+        draw.AddText(at, ImGui::GetColorU32(mkkit::warning()), tr("Mouse only: the board has no navigation line, so a gamepad can't move here"));
+    else if (m_focusMap.stops.empty()) draw.AddText(at, ImGui::GetColorU32(mkkit::gray(11)), tr("This screen has nothing to focus"));
+}
+
 void App::drawPreview(double dt) {
+    m_previewHovered = false;
+    bool* open = m_shell.dock.panel("Preview"); // nullptr: closed
+    if (!open) return;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str());
+    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's then
     ImGui::PopStyleVar();
     if (m_screen == kNoScreen) {
         mkkit::emptyState(tr("Pick a .ui file on the left"));
@@ -260,12 +311,26 @@ void App::drawPreview(double dt) {
         input.wheel = io.MouseWheel;
     }
     lastX = mx, lastY = my;
+    if (m_interact && (hovered || ImGui::IsWindowFocused()) && !io.WantTextInput) {
+        const auto pressed = [](ImGuiKey key, ImGuiKey pad, bool repeat) { return ImGui::IsKeyPressed(key, repeat) || ImGui::IsKeyPressed(pad, repeat); };
+        input.navigation = true;
+        input.up = pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, true) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp);
+        input.down = pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, true) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown);
+        input.left = pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, true) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft);
+        input.right = pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, true) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight);
+        input.confirm = pressed(ImGuiKey_Enter, ImGuiKey_GamepadFaceDown, false);
+        input.back = pressed(ImGuiKey_Escape, ImGuiKey_GamepadFaceRight, false);
+    }
+    const Uint64 begin = SDL_GetTicksNS();
     m_ui->update(input, Viewport{0, 0, static_cast<f32>(res.w), static_cast<f32>(res.h)}, dt);
     for (const Action& a : m_ui->actions()) {
         m_actions.push_back(a.name + (a.node.empty() ? "" : "  (" + a.node + ")"));
         if (m_actions.size() > 50) m_actions.erase(m_actions.begin());
     }
+    m_ui->render(); // timed here; renderPreview takes the same quads again
+    m_uiMs += (static_cast<float>(SDL_GetTicksNS() - begin) * 1e-6f - m_uiMs) * (m_uiMs == 0.0f ? 1.0f : 0.05f);
     renderPreview(res.w, res.h);
+    m_focusMap = m_ui->focusMap(m_screen);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(m_target)), pos, ImVec2(pos.x + size.x, pos.y + size.y));
 
@@ -351,6 +416,7 @@ void App::drawPreview(double dt) {
             draw->AddText(ImVec2(a.x, b.y + 4), IM_COL32(80, 170, 255, 255), label.c_str());
         }
     }
+    if (m_showFocus) drawFocusMap(*draw, toPanel);
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW
                               : hoverHandle == 4 || hoverHandle == 8 ? ImGuiMouseCursor_ResizeNS
