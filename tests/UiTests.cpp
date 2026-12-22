@@ -1,8 +1,12 @@
 // mkui tests without an engine: an in-memory host, no GPU (atlas uploads are dropped).
+#include "mkui/AnimationSource.h"
+#include "mkui/Arrange.h"
+#include "mkui/Check.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Host.h"
 #include "mkui/Source.h"
+#include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
 
@@ -1222,7 +1226,714 @@ void testFocusMap() {
     check(m.stops[0].adjusts && m.stops[0].next[3] == -1 && m.problems.size() == 1, "focus map: a slider keeps left and right");
 }
 
+// The names in file order, children in brackets: "a b(c d)"
+std::string outline(const mkui::SourceNode& n) {
+    std::string out;
+    for (const mkui::SourceNode& c : n.children) {
+        out += (out.empty() ? "" : " ") + c.name;
+        if (!c.children.empty()) out += "(" + outline(c) + ")";
+    }
+    return out;
+}
+
+void testEditNodes() {
+    using mkui::SourcePath;
+    const auto tree = [] {
+        mkui::Source s;
+        mkui::parseSource("@format ui 1\nstyle card\n  style base\n  on hover play glow\nend\nstyle base\n  radius 4\nend\nstyle other\n  radius 9\nend\n"
+                          "animate glow\n  opacity 0 1\nend\nanimate unused\n  opacity 0 1\nend\n"
+                          "board t 100 100\n  # about a\n  frame a\n    style card\n    frame a1\n    end\n    frame a2\n    end\n  end\n"
+                          "  frame b\n  end\n  frame c\n    thumb d\n  end\n  frame d\n  end\nend\n", s);
+        return s;
+    };
+    const auto shape = [](const mkui::Source& s) { return outline(s.root.children[0]); };
+    mkui::Source s = tree();
+    check(shape(s) == "a(a1 a2) b c d", "edit nodes: the tree");
+    check(mkui::topPaths({{2}, {0, 1}, {0}, {}, {2}}) == std::vector<SourcePath>({{0}, {2}}), "topPaths: file order, no board, nothing inside another");
+
+    std::vector<SourcePath> moved;
+    check(mkui::moveNodes(s, {{3}, {1}}, {}, 0, &moved) && shape(s) == "b d a(a1 a2) c" && moved == std::vector<SourcePath>({{0}, {1}}), "moveNodes: to the front, in file order");
+    s = tree();
+    check(mkui::moveNodes(s, {{0}, {1}}, {}, 4, &moved) && shape(s) == "c d a(a1 a2) b" && moved == std::vector<SourcePath>({{2}, {3}}), "moveNodes: to the end");
+    s = tree();
+    check(mkui::moveNodes(s, {{1}, {2}}, {}, 2, &moved) && shape(s) == "a(a1 a2) b c d", "moveNodes: onto its own place changes nothing");
+    s = tree();
+    check(mkui::moveNodes(s, {{1}, {3}}, {0}, 1, &moved) && shape(s) == "a(a1 b d a2) c" && moved == std::vector<SourcePath>({{0, 1}, {0, 2}}), "moveNodes: into a frame");
+    s = tree();
+    check(mkui::moveNodes(s, {{0, 0}, {1}}, {2}, 0, &moved) && shape(s) == "a(a2) c(a1 b) d" && moved == std::vector<SourcePath>({{1, 0}, {1, 1}}), "moveNodes: from two parents");
+    s = tree();
+    check(mkui::moveNodes(s, {{0, 1}}, {}, 0, &moved) && shape(s) == "a2 a(a1) b c d", "moveNodes: out of its frame");
+    s = tree();
+    check(!mkui::moveNodes(s, {{0}}, {0, 1}, 0) && !mkui::moveNodes(s, {{0}}, {0}, 0) && shape(s) == "a(a1 a2) b c d", "moveNodes: never into itself");
+
+    check(mkui::removeNodes(s, {{1}, {0, 0}, {3}}) && shape(s) == "a(a2) c", "removeNodes");
+    s = tree();
+    std::vector<SourcePath> made;
+    check(mkui::duplicateNodes(s, {{2}, {3}, {0, 0}}, &made) && shape(s) == "a(a1 a3 a2) b c d c2 d2", "duplicateNodes: after the last one of each parent");
+    check(made == std::vector<SourcePath>({{0, 1}, {4}, {5}}), "duplicateNodes: the copies' paths");
+    std::string value;
+    check(mkui::getProperty(*mkui::findNode(s, {4}), "thumb", value) && value == "d2" && mkui::getProperty(*mkui::findNode(s, {2}), "thumb", value) && value == "d",
+          "duplicateNodes: a line naming another copied node follows its new name");
+
+    s = tree();
+    mkui::SourceNode group;
+    group.kind = "frame", group.name = "group";
+    SourcePath wrapped;
+    check(mkui::wrapNodes(s, {{3}, {1}}, group, &wrapped) && shape(s) == "a(a1 a2) group(b d) c" && wrapped == SourcePath{1}, "wrapNodes");
+    s = tree();
+    check(!mkui::wrapNodes(s, {{0, 0}, {1}}, group), "wrapNodes: one parent only");
+
+    const std::string copied = mkui::writeCopied(s, {{0}, {0, 1}, {1}});
+    mkui::CopiedNodes clip;
+    check(mkui::parseCopied(copied, clip) && clip.nodes.size() == 2 && clip.nodes[0].name == "a" && clip.nodes[0].children.size() == 2, "clipboard: the nodes come back");
+    check(copied.find("style card") == 0 && copied.find("style base\n  radius") != std::string::npos && copied.find("animate glow") != std::string::npos &&
+              copied.find("other") == std::string::npos && copied.find("unused") == std::string::npos, "clipboard: with the styles and animations they use");
+    mkui::Source target;
+    mkui::parseSource("@format ui 1\nstyle base\n  radius 1\nend\nboard x 10 10\nend\n", target);
+    mkui::Theme theme;
+    theme.styles.push_back({"card", {}});
+    mkui::addBlocks(target, clip.blocks, &theme);
+    check(mkui::writeSource(target) == "@format ui 1\nstyle base\n  radius 1\nend\nanimate glow\n  opacity 0 1\nend\nboard x 10 10\nend\n",
+          "clipboard: blocks the file or the theme has already stay out");
+    for (const char* text : {"hello", "", "board x 1 1\nend\n", "frame a\n", "frame a\nend\nend\n", "style a\nend\n", "radius 4\nframe a\nend\n"})
+        check(!mkui::parseCopied(text, clip), "clipboard: other text is refused");
+
+    const std::string text = "# c\nstyle s\n  radius 1\nend\nboard t 1 1\n  frame a\n    frame b\n    end\n    radius 2\n  end\n  frame c\n    gap 1\n  end\nend\n";
+    SourcePath at;
+    check(!mkui::nodeAtLine(text, 3, at) && mkui::nodeAtLine(text, 5, at) && at.empty(), "nodeAtLine: a style, the board");
+    check(mkui::nodeAtLine(text, 7, at) && at == SourcePath({0, 0}) && mkui::nodeAtLine(text, 9, at) && at == SourcePath{0} && mkui::nodeAtLine(text, 12, at) && at == SourcePath{1}, "nodeAtLine: nodes");
+}
+
+void testArrange() {
+    using mkui::Box;
+    const auto near = [](mkui::f32 a, mkui::f32 b) { return std::fabs(a - b) < 0.01f; };
+    std::vector<Box> boxes = {{0, 0, 10, 10}, {50, 20, 20, 10}, {90, 5, 10, 30}};
+    const Box all = mkui::boundsOf(boxes);
+    check(near(all.x, 0) && near(all.w, 100) && near(all.h, 35), "boundsOf");
+    std::vector<Box> b = boxes;
+    mkui::alignBoxes(b, mkui::AlignTo::Right, all);
+    check(near(b[0].x, 90) && near(b[1].x, 80) && near(b[2].x, 90) && near(b[1].y, 20), "alignBoxes: right edges");
+    mkui::alignBoxes(b, mkui::AlignTo::CenterY, all);
+    check(near(b[0].y, 12.5f) && near(b[2].y, 2.5f), "alignBoxes: middles");
+    b = {{90, 0, 10, 10}, {0, 0, 10, 10}, {12, 0, 20, 10}};
+    mkui::distributeBoxes(b, false);
+    check(near(b[0].x, 90) && near(b[1].x, 0) && near(b[2].x, 40), "distributeBoxes: equal gaps, the ends stay");
+    b = {{0, 0, 1, 1}, {5, 0, 1, 1}};
+    mkui::distributeBoxes(b, false);
+    check(near(b[1].x, 5), "distributeBoxes: two boxes stay");
+
+    const Box parent{0, 0, 1000, 1000};
+    mkui::Snap s = mkui::snapMove({103, 300, 50, 50}, {{100, 100, 80, 40}}, parent, 6);
+    check(near(s.dx, -3) && near(s.dy, 0) && s.lines.size() == 1 && s.lines[0].vertical && near(s.lines[0].at, 100) && near(s.lines[0].from, 100) && near(s.lines[0].to, 350), "snapMove: left edges meet, with the guide");
+    s = mkui::snapMove({472, 300, 50, 50}, {}, parent, 6);
+    check(near(s.dx, 3), "snapMove: the parent's center");
+    s = mkui::snapMove({122, 300, 50, 50}, {{100, 100, 80, 40}}, parent, 6);
+    check(near(s.dx, 0) && s.lines.empty(), "snapMove: nothing in reach");
+    s = mkui::snapMove({238, 100, 50, 40}, {{10, 100, 90, 40}, {120, 100, 93, 40}}, parent, 6);
+    check(near(s.dx, -5) && s.gaps.size() == 2 && near(s.gaps[0].to - s.gaps[0].from, 20) && near(s.gaps[1].to - s.gaps[1].from, 20), "snapMove: the same gap as between the neighbours");
+    s = mkui::snapMove({148, 100, 50, 40}, {{0, 100, 100, 40}, {240, 100, 100, 40}}, parent, 6);
+    check(near(s.dx, -3) && s.gaps.size() == 2, "snapMove: in the middle between two");
+    s = mkui::snapResize({200, 200, 97, 50}, 2, {{100, 100, 200, 40}}, parent, 6);
+    check(near(s.dx, 3) && near(s.dy, 0) && s.lines.size() == 1 && near(s.lines[0].at, 300), "snapResize: only the dragged edge");
+}
+
+void testThemeSource() {
+    using mkui::ThemeKind;
+    const std::string start = "# theme\n@format ui 1\ncolor ink #101010\n  color line   #202020FF\nnumber gap 8\npaint sky linear 0 0 0 $gap $ink #FFFFFF\n"
+                              "shadow lift 0 $gap 4 0 $ink\nshadow lift 0 1 1 0 #000000\nmap rank 1 One\nanimate pulse\n  fill $ink $line\nend\n"
+                              "style base\n  # note\n  radius $gap\nend\nstyle card\n  style base\n  fill $ink\n  on hover stroke $gap $line\nend\n";
+    std::string text = start;
+    std::vector<mkui::ThemeEntry> e = mkui::themeEntries(text);
+    check(e.size() == 8 && e[1].name == "line" && e[1].value == "#202020FF" && e[1].line == 4 && e[7].kind == ThemeKind::Style && e[7].body.size() == 3, "themeEntries");
+    check(e.size() == 8 && e[6].body == std::vector<std::string>({"# note", "radius $gap"}), "themeEntries: a style keeps its comments");
+    check(mkui::setThemeValue(text, e[1].line, "#FF0000") && text.find("  color line #FF0000\nnumber") != std::string::npos, "setThemeValue");
+    check(mkui::setThemeBody(text, e[6].line, {"radius 3", "clip"}) && text.find("style base\n  radius 3\n  clip\nend\nstyle card") != std::string::npos, "setThemeBody");
+    check(!mkui::setThemeValue(text, 1, "x") && !mkui::setThemeValue(text, e[6].line, "x") && !mkui::setThemeBody(text, 3, {}), "theme edits refuse other lines");
+    text = start;
+    mkui::u32 line = mkui::addThemeEntry(text, ThemeKind::Color, "accent", "#ABCDEF");
+    e = mkui::themeEntries(text);
+    check(line == 5 && e[2].name == "accent" && e[2].line == 5, "addThemeEntry: after the last of its kind");
+    line = mkui::addThemeEntry(text, ThemeKind::Font, "title", "Russo");
+    e = mkui::themeEntries(text);
+    check(!e.empty() && e.back().name == "title" && e.back().line == line, "addThemeEntry: the first of its kind goes to the end");
+    check(mkui::removeThemeEntry(text, line) && mkui::removeThemeEntry(text, 5), "removeThemeEntry");
+    e = mkui::themeEntries(text);
+    check(e.size() == 8 && mkui::removeThemeEntry(text, e[6].line) && text.find("radius") == std::string::npos && text.find("style card") != std::string::npos, "removeThemeEntry: a whole style");
+    std::string empty;
+    check(mkui::addThemeEntry(empty, ThemeKind::Style, "s", "", {"clip"}) == 1 && empty == "style s\n  clip\nend\n", "addThemeEntry: into an empty file");
+    std::string crlf = "color a #000000\r\nstyle s\r\n  clip\r\nend\r\n";
+    mkui::setThemeValue(crlf, 1, "#111111");
+    mkui::setThemeBody(crlf, 2, {"radius 1"});
+    check(crlf == "color a #111111\r\nstyle s\r\n  radius 1\r\nend\r\n", "theme edits keep Windows line ends");
+    e = mkui::themeEntries(start);
+    check(mkui::themeNameTaken(e, ThemeKind::Number, "ink") && !mkui::themeNameTaken(e, ThemeKind::Style, "ink") && mkui::themeNameTaken(e, ThemeKind::Style, "card"), "themeNameTaken");
+    check(mkui::validThemeName("panel.dark-2") && !mkui::validThemeName("a b") && !mkui::validThemeName("") && !mkui::validThemeName("$a"), "validThemeName");
+
+    const std::string screen = "param tone $ink\nstyle own\n  fill $ink\nend\nboard b $wide 100\n  text t\n    content pay $ink now\n    color $ink\n    span 1 color $ink size $gap\n"
+                               "    when {hp} < 0.2 color $line\n    when {on} fill $ink\n    outline 1 $ink\n  end\n  frame f\n    style own card\n    columns $gapfr $gap 10%\n"
+                               "    shadow $lift\n    fill radial 0 0 $gap 1 $ink $line\n  end\n  use u ui/components/c.ui\n    with tone $ink\n    set label style card\n    set label color $ink\n  end\nend\n";
+    const std::vector<mkui::ThemeRef> refs = mkui::themeRefs(screen, false);
+    const auto count = [&](ThemeKind kind, const char* name) {
+        return std::count_if(refs.begin(), refs.end(), [&](const mkui::ThemeRef& r) { return mkui::refersTo(r, kind, name); });
+    };
+    check(count(ThemeKind::Color, "ink") == 9, "themeRefs: a color, but not in a text");
+    check(count(ThemeKind::Color, "line") == 2 && count(ThemeKind::Number, "gap") == 4 && count(ThemeKind::Number, "wide") == 1, "themeRefs: gradient, when, grid tracks");
+    check(count(ThemeKind::Shadow, "lift") == 1 && count(ThemeKind::Style, "card") == 2 && count(ThemeKind::Style, "own") == 0, "themeRefs: shadows and styles; the file's own style isn't the theme's");
+    text = start;
+    check(mkui::renameThemeName(text, true, ThemeKind::Color, "ink", "night") == 5 && text.find("$ink") == std::string::npos && text.find("color night #101010") != std::string::npos,
+          "renameThemeName: in the theme");
+    text = start;
+    check(mkui::renameThemeName(text, true, ThemeKind::Shadow, "lift", "up") == 2 && mkui::renameThemeName(text, true, ThemeKind::Style, "base", "root") == 2 && text.find("  style root\n") != std::string::npos,
+          "renameThemeName: every layer of a shadow, a style another builds on");
+    text = screen;
+    check(mkui::renameThemeName(text, false, ThemeKind::Number, "gap", "space") == 4 && text.find("columns $spacefr $space 10%") != std::string::npos, "renameThemeName: in a screen");
+    text = screen;
+    check(mkui::renameThemeName(text, false, ThemeKind::Color, "ink", "night") == 9 && text.find("pay $ink now") != std::string::npos, "renameThemeName: texts stay");
+}
+
+void testReloadTheme() {
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\ncolor a #FF0000\n";
+    host.files["ui/t.ui"] = "@format ui 1\nboard t 100 100\n  frame f\n    size 10 10\n    fill $a\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    ui.open("ui/t.ui");
+    ui.update({}, {0, 0, 100, 100}, 0.016);
+    const bool red = !ui.render().empty() && ui.render()[0].color0 == mkui::rgba(255, 0, 0);
+    host.files["ui/theme.ui"] = "@format ui 1\ncolor a #00FF00\n"; // the same file time: only reloadTheme sees it
+    ui.reloadTheme();
+    ui.update({}, {0, 0, 100, 100}, 0.016);
+    check(red && !ui.render().empty() && ui.render()[0].color0 == mkui::rgba(0, 255, 0), "reloadTheme: open screens take the new color");
+}
+
+void testRaster() {
+    using mkui::Quad;
+    mkui::Canvas c;
+    const mkui::AtlasPixels none;
+    const auto is = [&](mkui::u32 x, mkui::u32 y, int r, int g, int b, int a) {
+        const mkui::u8* p = c.at(x, y);
+        return std::abs(p[0] - r) <= 1 && std::abs(p[1] - g) <= 1 && std::abs(p[2] - b) <= 1 && std::abs(p[3] - a) <= 1;
+    };
+    Quad q;
+    q.rect[0] = 10, q.rect[1] = 10, q.rect[2] = 40, q.rect[3] = 20;
+    q.color0 = mkui::rgba(200, 100, 50, 128);
+    c.clear(64, 64);
+    mkui::drawQuad(q, none, c);
+    check(is(10, 10, 100, 50, 25, 128) && is(49, 29, 100, 50, 25, 128) && is(30, 20, 100, 50, 25, 128), "raster: a box fills its pixels, premultiplied");
+    check(is(9, 10, 0, 0, 0, 0) && is(50, 20, 0, 0, 0, 0) && is(30, 30, 0, 0, 0, 0), "raster: nothing outside the box");
+    mkui::drawQuad(q, none, c);
+    check(is(30, 20, 150, 75, 37, 192), "raster: over what is there");
+    mkui::flatten(c, mkui::rgba(0, 0, 255));
+    check(is(0, 0, 0, 0, 255, 255) && is(30, 20, 150, 75, 101, 255), "raster: flatten");
+    q.color0 = mkui::rgba(255, 255, 255);
+    for (mkui::f32& r : q.radii) r = 10;
+    q.strokeWidth = 4, q.strokeColor = mkui::rgba(255, 0, 0);
+    c.clear(64, 64);
+    mkui::drawQuad(q, none, c);
+    check(is(10, 10, 0, 0, 0, 0) && is(11, 20, 255, 0, 0, 255) && is(30, 20, 255, 255, 255, 255), "raster: round corners and an inner border");
+    q = {};
+    q.rect[2] = 64, q.rect[3] = 64;
+    q.clip[0] = 8, q.clip[1] = 0, q.clip[2] = 64, q.clip[3] = 64;
+    q.color0 = mkui::rgba(0, 0, 0), q.color1 = mkui::rgba(255, 255, 255);
+    q.flags = mkui::kQuadShape | mkui::kQuadLinear;
+    q.gradient[2] = 1;
+    c.clear(64, 64);
+    mkui::drawQuad(q, none, c);
+    check(is(7, 5, 0, 0, 0, 0) && is(8, 5, 34, 34, 34, 255) && is(63, 5, 253, 253, 253, 255), "raster: a gradient and a clip");
+    q = {};
+    q.rect[0] = 12, q.rect[1] = 27, q.rect[2] = 40, q.rect[3] = 10;
+    q.color0 = mkui::rgba(255, 255, 255);
+    q.rotation = 3.14159265f / 2;
+    c.clear(64, 64);
+    mkui::drawQuad(q, none, c);
+    check(is(32, 14, 255, 255, 255, 255) && is(14, 32, 0, 0, 0, 0), "raster: rotated about its center");
+    const Quad small = mkui::scaledQuad(q, 0.5f);
+    check(small.rect[0] == 6 && small.rect[3] == 5 && small.rotation == q.rotation, "scaledQuad");
+}
+
+void testTextChecks() {
+    const mkui::u32 white = mkui::rgba(255, 255, 255), black = mkui::rgba(0, 0, 0), gray = mkui::rgba(119, 119, 119);
+    check(std::fabs(mkui::contrastRatio(white, black) - 21.0f) < 0.01f && std::fabs(mkui::contrastRatio(gray, white) - 4.48f) < 0.01f, "contrastRatio: WCAG's own numbers");
+
+    std::vector<mkui::u8> glyphs(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize, 255); // every glyph is a full block
+    const mkui::AtlasPixels atlases{glyphs.data(), nullptr};
+    std::vector<mkui::NodeBox> boxes(2);
+    boxes[0].name = "board", boxes[0].visible = true, boxes[0].text = false, boxes[0].w = boxes[0].h = 100, boxes[0].depth = 0;
+    boxes[1] = boxes[0];
+    boxes[1].name = "label", boxes[1].text = true, boxes[1].depth = 1, boxes[1].fontSize = 20;
+    mkui::Quad panel, letter;
+    panel.rect[2] = panel.rect[3] = 100;
+    panel.color0 = white;
+    letter.rect[0] = letter.rect[1] = 20, letter.rect[2] = letter.rect[3] = 20;
+    letter.flags = mkui::kQuadGlyph, letter.sdfScale = 10, letter.uv[2] = letter.uv[3] = 0.1f;
+    letter.color0 = gray;
+    const std::vector<mkui::u32> owner = {0, 1};
+    mkui::ScreenInfo info;
+    mkui::Canvas picture;
+    const mkui::Viewport view{0, 0, 100, 100};
+    const auto run = [&]() {
+        const std::vector<mkui::TextFinding> f = mkui::checkTexts(boxes, {panel, letter}, owner, info, view, {}, &atlases, &picture);
+        return f.size() == 1 ? f[0] : mkui::TextFinding{};
+    };
+    mkui::TextFinding f = run();
+    check(f.box == 1 && f.low && !f.overGame && std::fabs(f.contrast - 4.48f) < 0.05f && f.behind == white && f.color == gray, "checkTexts: too little contrast on a panel");
+    boxes[1].fontSize = 24;
+    check(!run().low, "checkTexts: large text needs less");
+    boxes[1].fontSize = 12;
+    check(run().small && run().bad(), "checkTexts: small text");
+    boxes[1].fontSize = 20;
+    panel.color0 = mkui::rgba(0, 0, 0, 0);
+    letter.color0 = white;
+    f = run();
+    check(!f.low && f.overGame && !f.bad() && std::fabs(f.best - 21.0f) < 0.1f && f.contrast < 1.01f, "checkTexts: over the game it depends on the picture");
+    letter.strokeWidth = 2, letter.strokeColor = black;
+    check(!run().overGame, "checkTexts: an outline settles it");
+    letter.strokeWidth = 0;
+    panel.color0 = mkui::rgba(0, 0, 0, 230);
+    check(!run().overGame && !run().low, "checkTexts: a nearly solid panel is enough");
+    panel.color0 = white;
+    boxes[1].disabled = true;
+    check(!run().low && run().contrast == 0.0f, "checkTexts: a disabled widget's text isn't measured");
+    boxes[1].disabled = false;
+    letter.color0 = black;
+    letter.rect[0] = 90;
+    check(run().offScreen, "checkTexts: over the edge of the screen");
+    letter.clip[2] = 100;
+    check(!run().offScreen, "checkTexts: clipped at the edge (a scroll area)");
+    letter.clip[2] = 1e9f;
+    letter.rect[0] = 200;
+    check(mkui::checkTexts(boxes, {panel, letter}, owner, info, view, {}).empty(), "checkTexts: wholly outside isn't a problem");
+}
+
+void testComparePictures() {
+    mkui::Canvas a, b;
+    a.clear(200, 100, mkui::rgba(10, 20, 30));
+    b = a;
+    check(mkui::comparePictures(a, b).same(), "comparePictures: the same");
+    const auto set = [&](mkui::u32 x, mkui::u32 y, int by) { b.pixels[(static_cast<size_t>(y) * 200 + x) * 4] = static_cast<mkui::u8>(10 + by); };
+    set(5, 5, 6);
+    check(mkui::comparePictures(a, b).same(), "comparePictures: rounding is let through");
+    set(5, 5, 60), set(20, 9, 60), set(150, 80, 60);
+    const mkui::PictureDiff d = mkui::comparePictures(a, b);
+    check(d.pixels == 3 && d.regions.size() == 2 && d.regions[0].x == 5 && d.regions[0].y == 5 && d.regions[0].w == 16 && d.regions[0].h == 5 && d.regions[1].x == 150 && d.regions[1].w == 1,
+          "comparePictures: one region per change");
+    const mkui::Canvas shown = mkui::differencePicture(a, b);
+    check(shown.at(5, 5)[0] == 255 && shown.at(6, 5)[0] < 100, "differencePicture: changes in red");
+    b.clear(100, 100);
+    check(mkui::comparePictures(a, b).size && !mkui::comparePictures(a, b).same(), "comparePictures: another size");
+    std::vector<mkui::NodeBox> boxes(3);
+    const char* names[] = {"board", "panel", "button"};
+    for (size_t i = 0; i < 3; ++i) boxes[i].name = names[i], boxes[i].visible = true, boxes[i].depth = static_cast<mkui::u32>(i), boxes[i].x = boxes[i].y = 10.0f * static_cast<float>(i), boxes[i].w = boxes[i].h = 100.0f - 30.0f * static_cast<float>(i);
+    check(mkui::nodeAround(boxes, {}, {25, 25, 20, 10}) == "button" && mkui::nodeAround(boxes, {}, {12, 12, 30, 30}) == "panel" && mkui::nodeAround(boxes, {}, {0, 0, 90, 90}).empty(),
+          "nodeAround: the smallest node around a change");
+}
+
+void testQuadBoxes() {
+    MemoryHost host;
+    host.files["ui/t.ui"] = "@format ui 1\nboard t 100 100\n  frame a\n    size 10 10\n    fill #FF0000\n    stroke 1 #00FF00\n    shadow 0 1 2 0 #000000\n    frame b\n      size 5 5\n      fill #0000FF\n    end\n  end\n"
+                            "  frame hidden\n    hidden\n    fill #FFFFFF\n  end\n  frame c\n    size 5 5\n    fill #00FF00\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    const mkui::ScreenId screen = ui.open("ui/t.ui");
+    ui.update({}, {0, 0, 100, 100}, 0.016);
+    const size_t quads = ui.render().size();
+    const std::vector<mkui::NodeBox> boxes = ui.boxes(screen);
+    std::string names;
+    for (const mkui::u32 b : ui.quadBoxes()) names += boxes[b].name + " ";
+    check(quads == ui.quadBoxes().size() && names == "a a b c ", "quadBoxes: the node each quad belongs to");
+}
+
+// ---------------------------------------------------------------- Prompts, safe area, shapes, virtual lists, tooltips, drag and drop, sweeps, masks, keys
+
+// One screen with a value model, a pointer and a gamepad
+struct Bench {
+    struct PromptHost : MemoryHost {
+        bool pad = false;
+        bool actionInputs(const std::string& action, std::string& inputs) override {
+            if (action == "confirm") inputs = pad ? "pad.A" : "key.Enter";
+            else if (action == "move") inputs = pad ? "pad.LeftStick" : "key.W key.A key.S key.D";
+            else if (action == "free") inputs.clear();
+            else return false;
+            return true;
+        }
+        bool decodeImage(const std::string&, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& rgba) override {
+            w = h = 4;
+            rgba.assign(64, 255);
+            return true;
+        }
+    } host;
+    mkui::ValueModel vm;
+    mkui::System ui{host, mkui::valueBinder()};
+    mkui::ScreenId screen = 0;
+    mkui::Viewport view{0, 0, 1000, 500};
+    mkui::FrameInput in;
+
+    void open(const std::string& text, const std::string& theme = {}) {
+        if (!theme.empty()) host.files["ui/theme.ui"] = theme;
+        host.files["ui/t.ui"] = text;
+        screen = ui.open("ui/t.ui");
+        ui.bind(screen, vm.model());
+        frame();
+    }
+    const std::vector<mkui::Quad>& frame(double dt = 0.016) {
+        ui.update(in, view, dt);
+        in.mousePressed = in.up = in.down = in.left = in.right = in.confirm = in.back = in.pick = false;
+        return ui.render();
+    }
+    void mouse(float x, float y, bool down, bool pressed = false) {
+        in.mouse = in.mouseMoved = true;
+        in.mouseX = x, in.mouseY = y, in.mouseDown = down, in.mousePressed = pressed;
+        frame();
+    }
+    mkui::NodeBox box(const std::string& name, int which = 0) {
+        for (const mkui::NodeBox& b : ui.boxes(screen))
+            if (b.name == name && which-- == 0) return b;
+        return {};
+    }
+    int count(const std::string& name) {
+        int n = 0;
+        for (const mkui::NodeBox& b : ui.boxes(screen)) n += b.name == name;
+        return n;
+    }
+    std::string errors() {
+        std::string out;
+        for (const std::string& e : ui.info(screen).errors) out += e + "\n";
+        return out;
+    }
+};
+
+void testPrompts() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  text a\n    content Press <action:confirm> now\n  end\n  text b\n    content <action:move>\n  end\n"
+           "  text c\n    content <action:free> <action:nope>\n  end\nend\n",
+           "@format ui 1\nprompt pad.A ui/prompts/a.png\nprompt key.Enter Return\n");
+    check(b.ui.textOf(b.screen, "a") == "Press <cap:Return> now", "a prompt shows the theme's text for the key");
+    check(b.ui.textOf(b.screen, "b") == "<cap:W><cap:A><cap:S><cap:D>", "an action on several keys shows them all");
+    check(b.ui.textOf(b.screen, "c") == "<cap:-> <cap:?>" && b.errors().find("no input action 'nope'") != std::string::npos, "nothing bound, and an unknown action (reported)");
+    b.host.pad = true;
+    b.frame();
+    check(b.ui.textOf(b.screen, "a") == "Press <img:ui/prompts/a.png> now", "with a gamepad the same text shows its picture");
+    check(b.ui.textOf(b.screen, "b") == "<cap:L>", "a stick without a picture has a short name");
+    int caps = 0;
+    for (const mkui::Quad& q : b.ui.render()) caps += (q.flags & 0xF) == mkui::kQuadShape && q.strokeWidth > 0.0f;
+    check(caps == 3, "a keycap is drawn for each input without a picture");
+}
+
+void testSafeArea() {
+    Bench b;
+    b.view = {0, 0, 1000, 500, {20, 60, 10, 40}};
+    b.open("@format ui 1\nboard t 1000 500\n  safeArea\n  frame back\n    size fill fill\n    bleed\n  end\n  frame corner\n    pos 900 450\n    size 100 50\n"
+           "    constraints right bottom\n  end\n  frame bar\n    bleed\n    size fill 100\n    safeArea\n    layout row\n    padding 5\n    frame first\n      size 10 fill\n    end\n  end\nend\n");
+    check(near(b.box("back").w, 1000) && near(b.box("back").x, 0), "bleed goes to the edges");
+    check(near(b.box("corner").x, 1000 - 60 - 100) && near(b.box("corner").y, 500 - 10 - 50), "a corner keeps out of what is covered");
+    check(near(b.box("first").x, 45) && near(b.box("first").y, 25) && near(b.box("first").h, 70), "a layout's padding starts at the safe area");
+    b.view.safe[1] = 0;
+    b.ui.setSafeMargin(0.05f);
+    b.frame();
+    check(near(b.box("corner").x, 1000 - 50 - 100) && near(b.box("corner").y, 500 - 25 - 50), "a TV margin on every side, the larger of the two counts");
+}
+
+void testAtLines() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  at portrait size 500 1000\n  frame row\n    size 400 100\n    layout row wrap\n    at portrait layout column\n    at portrait size 100 400\n"
+           "    shadow 0 0 4 0 #000000\n    at aspect >= 2.5 hidden\n    at portrait shadow 0 0 9 0 #000000\n    frame a\n      size 50 50\n    end\n    frame b\n      size 50 50\n    end\n  end\nend\n");
+    check(near(b.box("b").x, 50) && near(b.box("row").w, 400), "landscape: the plain lines");
+    b.view = {0, 0, 500, 1000};
+    b.frame();
+    check(near(b.box("b").x, 0) && near(b.box("b").y, 50) && near(b.box("row").h, 400), "portrait: a column of another size");
+    check(near(b.ui.info(b.screen).scale, 1.0f), "portrait: the board's own size on that shape");
+    int shadows = 0;
+    for (const mkui::Quad& q : b.ui.render()) shadows += (q.flags & 0xF) == mkui::kQuadShadow;
+    check(shadows == 1, "a shadow in an at line replaces the node's");
+    b.view = {0, 0, 1500, 500};
+    b.frame();
+    check(!b.box("row").visible, "a condition on the aspect");
+    b.view = {0, 0, 1000, 500};
+    b.frame();
+    check(b.box("row").visible && near(b.box("b").x, 50) && b.errors().empty(), "and back");
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument("board t 10 10\n  frame a\n    at sideways pos 1 1\n    at portrait style x\n    at portrait nope 1\n    on hover at portrait fill #FFFFFF\n  end\nend\n", "t", doc, host);
+    check(doc.errors.size() == 4, "bad at lines are reported");
+}
+
+const char* kLongList = "@format ui 1\nboard t 1000 500\n  navigation\n  frame area\n    size 400 200\n    scroll\n    frame rows\n      size fill hug\n      layout column\n      gap 10\n"
+                        "      padding 5\n      list items\n      virtual\n      frame row\n        size fill 30\n        button pick\n        text label\n          content {name}\n        end\n      end\n    end\n  end\n"
+                        "  frame other\n    pos 500 0\n    size 50 50\n    button other\n  end\nend\n";
+
+void testVirtualList() {
+    Bench b;
+    auto& items = b.vm.list("items");
+    items.resize(1000);
+    for (size_t i = 0; i < items.size(); ++i) items[i].set("name", "row " + std::to_string(i));
+    b.open(kLongList);
+    check(b.count("row") <= 16 && b.count("row") >= 6, "only the rows in view and a few more are made");
+    check(near(b.box("rows").h, 1000 * 40 - 10 + 10) && b.errors().empty(), "the list is as tall as all of them");
+    b.in.mouse = true, b.in.mouseX = 100, b.in.mouseY = 100, b.in.wheel = -100; // 6000 down
+    b.frame();
+    b.in.wheel = 0;
+    b.frame();
+    bool there = false;
+    for (const mkui::NodeBox& n : b.ui.boxes(b.screen)) there |= n.name == "row" && near(n.y, 5 + 150 * 40 - 6000);
+    check(there && b.count("row") < 16, "scrolled: the rows there, at their place");
+    check(b.ui.textOf(b.screen, "label") == "row 146" || b.ui.textOf(b.screen, "label") == "row 147", "rows show their own item");
+    b.mouse(100, 20, true, true);
+    b.mouse(100, 20, false);
+    check(!b.ui.actions().empty() && b.ui.actions()[0].name == "pick" && b.ui.actions()[0].listIndex == 150, "a click gives the item's index");
+    // The focus walks on through rows that aren't made yet, and comes back after the wheel took its row away
+    b.in.mouse = false, b.in.navigation = true;
+    for (int i = 0; i < 40; ++i) b.in.down = true, b.frame();
+    b.in.confirm = true;
+    b.frame();
+    check(!b.ui.actions().empty() && b.ui.actions()[0].listIndex == 190, "40 steps down is 40 rows down");
+    b.in.mouse = true, b.in.mouseX = 100, b.in.mouseY = 100, b.in.wheel = 1000;
+    b.frame();
+    b.in.wheel = 0;
+    b.frame();
+    check(b.ui.info(b.screen).focus.empty(), "its row is gone after scrolling away");
+    b.in.mouse = false, b.in.down = true;
+    b.frame();
+    b.in.confirm = true;
+    b.frame();
+    check(!b.ui.actions().empty() && b.ui.actions()[0].listIndex == 191, "the next step goes on from where it was");
+    items.resize(3);
+    b.ui.bind(b.screen, b.vm.model());
+    b.frame();
+    b.frame();
+    check(b.count("row") == 3, "a list that got short");
+
+    Bench grid;
+    grid.vm.list("items").resize(500);
+    grid.open("@format ui 1\nboard t 1000 500\n  frame area\n    size 330 200\n    scroll\n    frame cells\n      size fill hug\n      layout row wrap\n      gap 10\n      list items\n      virtual\n"
+              "      frame cell\n        size 100 50\n      end\n    end\n  end\nend\n");
+    check(near(grid.box("cells").h, 167 * 60 - 10), "wrapped cells: 3 on a line, 167 lines");
+    check(near(grid.box("cell", 4).x, 110) && near(grid.box("cell", 4).y, 60) && grid.count("cell") < 30, "cells go line by line");
+
+    Bench bad;
+    bad.vm.list("items").resize(40);
+    bad.open("@format ui 1\nboard t 1000 500\n  frame rows\n    size 100 100\n    layout column\n    list items\n    virtual\n    frame row\n      size fill 30\n    end\n  end\nend\n");
+    check(bad.errors().find("needs a scroll area") != std::string::npos && bad.count("row") == 40, "without a scroll area it is reported and every row is made");
+}
+
+void testTooltip() {
+    Bench b;
+    auto& items = b.vm.list("items");
+    items.resize(3);
+    for (size_t i = 0; i < 3; ++i) items[i].set("name", "item " + std::to_string(i));
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame rows\n    size 100 90\n    layout column\n    list items\n    frame row\n      size fill 30\n      button go\n      tooltip tip About {name}\n    end\n  end\n"
+           "  frame tip\n    size 200 40\n    fill #000000\n    text words\n      content {tooltip}\n    end\n    text direct\n      content {name}\n    end\n    frame bubble\n      size hug hug\n      layout row\n      padding 5\n      frame in\n        size 50 20\n      end\n    end\n  end\nend\n");
+    check(!b.box("tip").visible && b.errors().empty(), "a tooltip isn't there by itself");
+    b.mouse(50, 45, false);
+    check(!b.box("tip").visible, "not at once");
+    b.frame(0.5);
+    b.frame();
+    check(b.box("tip").visible && near(b.box("tip").x, 66) && near(b.box("tip").y, 69), "after a moment, by the pointer");
+    check(b.ui.textOf(b.screen, "words") == "About item 1" && b.ui.textOf(b.screen, "direct") == "item 1", "about the row pointed at");
+    check(near(b.box("tip").w, 200) && near(b.box("bubble").w, 60) && near(b.box("bubble").h, 30), "a frame that fits its content does so when it shows");
+    b.mouse(50, 45, true, true);
+    check(!b.box("tip").visible, "a click closes it");
+    b.mouse(500, 400, false);
+    b.in.mouse = b.in.mouseMoved = false, b.in.navigation = true;
+    b.in.down = true;
+    b.frame();
+    b.in.down = true;
+    b.frame();
+    b.frame(0.5);
+    b.frame();
+    check(b.box("tip").visible && near(b.box("tip").x, 0) && b.box("tip").y > 30, "under the focused node with a gamepad");
+}
+
+void testDragDrop() {
+    Bench b;
+    auto& items = b.vm.list("slots");
+    items.resize(4);
+    for (size_t i = 0; i < 4; ++i) items[i].set("full", i != 2);
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame slots\n    layout row\n    gap 10\n    list slots\n    frame slot\n      size 50 50\n      fill #202020\n      drag item full\n      drop item swap\n"
+           "      on dragged opacity 0.2\n      on drop fill #FFFFFF\n    end\n  end\n  frame bin\n    pos 500 0\n    size 100 100\n    drop item throw\n  end\n  frame other\n    pos 700 0\n    size 100 100\n    drop tool nope\n  end\nend\n");
+    const size_t before = b.ui.render().size();
+    b.mouse(20, 20, true, true);
+    b.mouse(25, 20, true);
+    check(b.ui.render().size() == before, "a small move carries nothing");
+    b.mouse(140, 20, true); // over slot 2
+    check(b.ui.render().size() == before + 1 && near(b.ui.render().back().rect[0], 120), "a copy follows the pointer");
+    b.mouse(140, 20, false);
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "swap" && b.ui.actions()[0].listIndex == 2 && b.ui.actions()[0].dragIndex == 0 &&
+              b.ui.actions()[0].dragNode == "slot" && b.ui.actions()[0].dragScreen == b.screen,
+          "dropping tells what went where");
+    b.mouse(140, 20, true, true); // empty: its field is off
+    b.mouse(520, 20, true);
+    b.mouse(520, 20, false);
+    check(b.ui.actions().empty(), "a slot whose field is off can't be carried");
+    b.mouse(20, 20, true, true);
+    b.mouse(720, 20, true);
+    b.mouse(720, 20, false);
+    check(b.ui.actions().empty() && b.ui.render().size() == before, "another group doesn't take it");
+    // With a gamepad: confirm picks up, moves go between places it can go, confirm drops, back puts it back
+    b.in.mouse = b.in.mouseMoved = false, b.in.navigation = true;
+    b.in.right = true;
+    b.frame();
+    const auto press = [&](bool mkui::FrameInput::*key) { b.in.*key = true, b.frame(); };
+    press(&mkui::FrameInput::confirm);
+    press(&mkui::FrameInput::right);
+    press(&mkui::FrameInput::back);
+    check(b.ui.actions().empty() && b.ui.info(b.screen).focus == "slot", "back puts it back");
+    press(&mkui::FrameInput::left);
+    press(&mkui::FrameInput::left);
+    press(&mkui::FrameInput::left);
+    press(&mkui::FrameInput::confirm);
+    for (int i = 0; i < 4; ++i) press(&mkui::FrameInput::right); // slots 1 to 3, the bin
+    press(&mkui::FrameInput::confirm);
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "throw" && b.ui.actions()[0].node == "bin" && b.ui.actions()[0].dragIndex == 0, "a gamepad carries it too");
+}
+
+void testMasks() {
+    Bench b;
+    b.host.files["ui/hex.png"] = "png";
+    b.vm.set("ready", 0.25f);
+    b.open("@format ui 1\nboard t 1000 500\n  frame ring\n    size 100 100\n    fill #FF0000\n    sweepField ready\n    frame inside\n      pos 60 60\n      size 10 10\n      fill #00FF00\n    end\n  end\n"
+           "  frame round\n    pos 200 0\n    size 100 100\n    radius 50\n    clip round\n    frame full\n      size 100 100\n      fill #0000FF\n      button hit\n    end\n  end\n"
+           "  frame hex\n    pos 400 0\n    size 100 100\n    fill #FFFFFF\n    mask ui/hex.png\n  end\n  frame none\n    pos 600 0\n    size 50 50\n    fill #FFFFFF\n    sweep 0\n  end\nend\n");
+    const std::vector<mkui::Quad> quads = b.ui.render();
+    check(quads.size() == 7 && (quads[0].flags & 0xF) == mkui::kQuadMask && (quads[2].flags & 0xF) == mkui::kQuadMask, "three masks in front of four quads");
+    mkui::Canvas c;
+    c.clear(1000, 500);
+    std::vector<mkui::u8> white(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4, 255);
+    mkui::drawQuads(quads, {nullptr, white.data()}, c);
+    const auto alpha = [&](unsigned x, unsigned y) { return static_cast<int>(c.at(x, y)[3]); };
+    check(alpha(75, 25) == 255 && alpha(25, 25) == 0 && alpha(75, 75) == 0 && alpha(25, 75) == 0, "a quarter from the top, clockwise");
+    check(c.at(65, 65)[1] == 255, "what is inside a swept node stays whole");
+    check(alpha(205, 5) == 0 && alpha(250, 50) == 255 && alpha(250, 1) == 255, "clip round cuts the children to the corners");
+    check(alpha(450, 50) == 255 && alpha(620, 20) == 0, "a picture mask, and a sweep of nothing");
+    mkui::DrawList list;
+    mkui::tessellate(quads, list);
+    float area = 0, wrong = 0;
+    for (size_t i = 0; i + 2 < list.indices.size(); i += 3) {
+        const mkui::DrawVertex &p = list.vertices[list.indices[i]], &q = list.vertices[list.indices[i + 1]], &r = list.vertices[list.indices[i + 2]];
+        if (p.x > 101 || (p.color & 0xFF) != 0xFF) continue; // the red ring's
+        area += std::fabs((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)) * 0.5f;
+        for (const mkui::DrawVertex* v : {&p, &q, &r}) wrong = std::max(wrong, std::max(50.0f - v->x, v->y - 50.0f));
+    }
+    check(std::fabs(area - 2500) < 5 && wrong < 0.01f, "triangles are cut to the sweep");
+    b.mouse(203, 3, true, true);
+    b.mouse(203, 3, false);
+    check(b.ui.actions().empty(), "a click on a cut corner goes through");
+    b.vm.set("ready", 0.75f);
+    const std::vector<mkui::Quad> more = b.frame();
+    c.clear(1000, 500);
+    mkui::drawQuads(more, {nullptr, white.data()}, c);
+    check(alpha(75, 25) == 255 && alpha(75, 75) == 255 && alpha(25, 75) == 255 && alpha(25, 25) == 0, "three quarters");
+    list.clear();
+    mkui::tessellate(more, list);
+    area = 0;
+    for (size_t i = 0; i + 2 < list.indices.size(); i += 3) {
+        const mkui::DrawVertex &p = list.vertices[list.indices[i]], &q = list.vertices[list.indices[i + 1]], &r = list.vertices[list.indices[i + 2]];
+        if (p.x < 101 && (p.color & 0xFF) == 0xFF) area += std::fabs((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)) * 0.5f;
+    }
+    check(std::fabs(area - 7500) < 10, "and in triangles");
+}
+
+void testKeyframes() {
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument("animate pop\n  loop once\n  easing easeOut\n  key 0 scale 0 linear\n  key 0.2 scale 1.2 linear\n  key 0.4 scale 1\n  key 0 y -20 linear\n  key 0.4 y 0 linear\n  key 0.1 fill #000000\n  key 0.3 fill #FFFFFF linear\nend\n"
+                        "animate bad\n  opacity 0 1\n  key 0.5 opacity 1\n  key 0.5 nope 1\n  key 2 x 5\n  duration 1\nend\nboard t 10 10\nend\n",
+                        "t", doc, host);
+    check(doc.errors.size() == 3 && doc.animations.size() == 2, "mixed lines, an unknown property and a key after the end are reported");
+    const mkui::Animation& pop = doc.animations[0];
+    const auto at = [&](int track, float t) { return mkui::animationValue(pop, pop.tracks[static_cast<size_t>(track)], t).number; };
+    check(near(pop.duration, 0.4f) && near(at(0, 0.1f), 0.6f) && near(at(0, 0.2f), 1.2f) && near(at(0, 9), 1.0f), "keys: between, on and after them");
+    check(at(0, 0.3f) < 1.1f - 0.01f && near(at(1, 0.2f), -10), "each key has its easing, the animation's when it has none");
+    const mkui::AnimValue c = mkui::animationValue(pop, pop.tracks[2], 0.2f);
+    check(near(c.mix, 0.5f) && c.c1->rgba == 0xFFFFFFFFu, "color keys");
+
+    Bench b;
+    b.vm.set("shown", true);
+    b.open("@format ui 1\nanimate in\n  loop once\n  key 0 x -100\n  key 1 x 0\n  key 0 scale 0.5\n  key 1 scale 1\nend\nanimate out\n  loop once\n  key 0 y 0\n  key 0.5 y 100\nend\n"
+           "board t 1000 500\n  frame a\n    pos 200 200\n    size 100 100\n    fill #FFFFFF\n    visible shown\n    transition 0\n    play in\n    on hide play out\n    frame b\n      size 10 10\n      fill #FF0000\n    end\n  end\nend\n");
+    b.frame(0.5);
+    const std::vector<mkui::Quad> half = b.ui.render();
+    check(half.size() == 2 && near(half[0].rect[0], 200 - 50 + 12.5f) && near(half[0].rect[2], 75) && near(half[1].rect[0], half[0].rect[0]) && near(half[1].rect[2], 7.5f),
+          "x and scale move the node with what is in it");
+    check(near(b.box("a").x, 200) && near(b.box("a").w, 100), "but not the layout");
+    b.vm.set("shown", false);
+    b.frame(0.25);
+    check(b.ui.render().size() == 2 && near(b.ui.render()[0].rect[1], 250), "on hide play: it stays until that is over");
+    b.frame(0.3);
+    b.frame();
+    check(b.ui.render().empty(), "then it is gone");
+    b.vm.set("shown", true);
+    b.frame();
+    b.frame(0.5);
+    check(!b.ui.render().empty() && near(b.ui.render()[0].rect[2], 75), "shown again it plays from the start");
+    b.ui.setPreviewAnimation(b.screen, 1, "in", 0.0f);
+    check(near(b.ui.render()[0].rect[2], 50), "the timeline holds it at a time");
+}
+
+void testAnimationSource() {
+    std::string text = "@format ui 1\nanimate pulse\n  # breathes\n  opacity 0.4 1\n  duration 2\n  loop pingpong\nend\n\nanimate pop\n  loop once\n  key 0 scale 0\n  # lands\n  key 0.4 scale 1 easeOut\nend\n\n# the board\nboard t 10 10\nend\n";
+    const std::string original = text;
+    std::vector<mkui::AnimationBlock> blocks = mkui::animationBlocks(text);
+    check(blocks.size() == 2 && blocks[0].keys.size() == 2 && near(blocks[0].keys[1].time, 2) && near(blocks[1].duration, 0.4f) && !blocks[1].timed && blocks[1].plain, "animation blocks are read as keys");
+    check(mkui::setAnimation(text, blocks[0]) == 2 && mkui::setAnimation(text, blocks[1]) == 9 && text == original, "written back unchanged they are the same text");
+    blocks[0].keys[1].value = "0.9";
+    mkui::setAnimation(text, blocks[0]);
+    check(text.find("  opacity 0.4 0.9\n  duration 2\n") != std::string::npos, "a value of a from and to line stays on its line");
+    blocks[1].keys.push_back({0.2f, "scale", "1.2", "", 0});
+    blocks[1].keys.push_back({0.0f, "x", "-40", "", 0});
+    blocks[1].keys[1].time = 0.5f;
+    mkui::setAnimation(text, blocks[1]);
+    check(text.find("  loop once\n  key 0 scale 0\n  key 0.2 scale 1.2\n  # lands\n  key 0.5 scale 1 easeOut\n  key 0 x -40\nend\n") != std::string::npos, "new keys go in by time, comments stay");
+    blocks = mkui::animationBlocks(text);
+    blocks[0].keys.push_back({1.0f, "opacity", "0", "linear", 0});
+    mkui::setAnimation(text, blocks[0]);
+    check(text.find("  # breathes\n  key 0 opacity 0.4\n  key 1 opacity 0 linear\n  key 2 opacity 0.9\n  duration 2\n") != std::string::npos, "a key between turns the line into keys");
+    mkui::AnimationBlock fresh;
+    fresh.name = "spin", fresh.loop = "once", fresh.duration = 0.5f, fresh.timed = true;
+    fresh.keys = {{0, "rotation", "0", "", 0}, {0.5f, "rotation", "360", "", 0}};
+    const mkui::u32 line = mkui::setAnimation(text, fresh);
+    blocks = mkui::animationBlocks(text);
+    check(blocks.size() == 3 && blocks[2].line == line && blocks[2].name == "spin" && text.find("end\n\n# the board\nboard t") != std::string::npos, "a new one goes behind the others");
+    check(mkui::removeAnimation(text, line) && mkui::animationBlocks(text).size() == 2, "and out again");
+    MemoryHost host;
+    mkui::Document doc;
+    check(mkui::parseDocument(text, "t", doc, host) && doc.animations.size() == 2 && doc.errors.empty(), "the reader takes what was written");
+    for (const std::string& e : doc.errors) std::printf("  %s\n", e.c_str());
+    std::string theme = "color ink #000000\n";
+    mkui::setAnimation(theme, fresh);
+    check(theme.rfind("color ink #000000\nanimate spin\n", 0) == 0, "in a theme at the end");
+    check(mkui::animationBlocks("animate a\n  key $fast x 0\nend\n")[0].plain == false, "a block with a token is left alone");
+    check(mkui::bindingInputs("Axis2", "W S A D Up Down Left Right", "", "LeftStick", false) == "key.W key.A key.S key.D" &&
+              mkui::bindingInputs("Axis2", "", "", "LeftStick", true) == "pad.LeftStick" && mkui::bindingInputs("", "E F", "Left", "X", false) == "key.E" &&
+              mkui::bindingInputs("", "", "Left", "X", false) == "mouse.Left" && mkui::bindingInputs("", "E", "", "X", true) == "pad.X" &&
+              mkui::bindingInputs("Delta", "", "Wheel", "DPadUp -DPadDown", true) == "pad.DPadUp pad.DPadDown" && mkui::bindingInputs("Button", "-", "", "", false).empty(),
+          "what a prompt shows of a binding");
+    check(mkui::themeRefs("animate a\n  key 0 fill $ink\nend\nboard t 10 10\n  at aspect >= 2 gap $wide\nend\n", false).size() == 2, "theme names in keys and at lines");
+    mkui::Source source;
+    mkui::parseSource("@format ui 1\nboard t 10 10\n  frame a\n    tooltip tip Some tip\n  end\n  frame tip\n  end\nend\n", source);
+    std::vector<mkui::SourceNode> copies = {*mkui::findNode(source, {0}), *mkui::findNode(source, {1})};
+    mkui::makeNamesUnique(source, copies);
+    std::string value;
+    check(mkui::getProperty(copies[0], "tooltip", value) && value == "tip2 Some tip", "a copied tooltip goes with its copy");
+}
+
 int main() {
+    testPrompts();
+    testSafeArea();
+    testAtLines();
+    testVirtualList();
+    testTooltip();
+    testDragDrop();
+    testMasks();
+    testKeyframes();
+    testAnimationSource();
+    testRaster();
+    testTextChecks();
+    testComparePictures();
+    testQuadBoxes();
+    testEditNodes();
+    testArrange();
+    testThemeSource();
+    testReloadTheme();
     testFocusMap();
     testPenpotExpected();
     testLoadWarnings();

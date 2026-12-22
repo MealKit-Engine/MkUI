@@ -1,0 +1,116 @@
+#pragma once
+
+// Checks of a project's screens without a window (tool/Checks.cpp): the command line's --layout-check, --text-check and
+// --image-check, and the Checks panel (tool/AppCheck.cpp), which runs the same on another thread.
+
+#include "App.h"
+
+#include "mkui/Check.h"
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace mkui::tool {
+
+// ---------------------------------------------------------------- Values a screen is shown with (tool/AppValues.cpp)
+
+using Values = std::map<std::string, std::string>;
+std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host); // the view-model fields a screen uses
+Values readValues(const std::filesystem::path& path);
+ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values); // adds the made-up value of what values doesn't have
+// set: "" for <screen>.values, else <screen>.<set>.values
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set);
+std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile); // "" first
+std::string screenStem(const std::string& uiFile); // "ui/hud.ui" -> "hud", "ui/shop/item.ui" -> "shop_item": its files in art/ui
+
+// ---------------------------------------------------------------- Rules: art/ui/checks.txt
+
+enum class Issue : u8 { Error, Cut, Edge, Small, Contrast };
+inline constexpr const char* kIssueNames[] = {"error", "cut", "edge", "small", "contrast"}; // in checks.txt
+
+struct CheckRules {
+    struct Allowed { // "allow ui/hud.ui score small": meant to be like that
+        std::string file, node;
+        Issue issue = Issue::Cut;
+        bool operator==(const Allowed&) const = default;
+    };
+    TextRules text; // for a 1920 x 1080 screen
+    std::vector<Allowed> allowed;
+    bool allows(const std::string& file, const std::string& node, Issue issue) const;
+};
+CheckRules readRules(const std::string& project);
+bool writeRules(const std::string& project, const CheckRules& rules);
+
+// ---------------------------------------------------------------- One view of a screen
+
+struct CheckView { // a screen in one resolution and language with one value set
+    std::string file, language, set;
+    int width = 0, height = 0;
+    bool operator==(const CheckView&) const = default;
+};
+struct CheckIssue {
+    Issue issue = Issue::Error;
+    std::string node; // empty for an error
+    u32 docNode = 0;  // index in Document::nodes
+    std::string text; // the error
+    TextFinding finding;
+};
+struct CheckResult {
+    std::vector<CheckIssue> issues; // without the allowed ones
+    std::vector<CheckIssue> notes;  // texts whose contrast depends on the game behind them
+    std::vector<NodeBox> boxes;
+    ScreenInfo info;
+};
+
+class ScreenChecker {
+public:
+    explicit ScreenChecker(const std::string& project);
+    // Unsaved text shown instead of the file
+    void setDraft(const std::string& file, const std::string& text) { m_draftFile = file, m_draft = text; }
+    void setTheme(const std::string& text) { m_host.themeDraft = text, m_host.hasThemeDraft = true; }
+
+    std::vector<std::string> files;     // screens, without the theme and the components (they are checked in the screens using them)
+    std::vector<std::string> languages; // never empty ("" for a project without texts)
+    std::string language;               // the one the game starts in
+    CheckRules rules;
+
+    // Every value set and language, in every resolution the preview has (or only 1920 x 1080)
+    std::vector<CheckView> views(const std::string& file, bool everyResolution) const;
+    // Lays the view out and looks for cut texts; measure: also text size and contrast, and draws picture (opaque, over the preview's gray)
+    CheckResult run(const CheckView& view, bool measure);
+    const Canvas& picture() const { return m_picture; } // of the last run with measure
+    Canvas thumbnail(u32 width); // of the last run, laid out as the view is and drawn small
+
+private:
+    std::string m_project, m_draftFile, m_draft;
+    DesignerHost m_host;
+    System m_ui;
+    std::string m_language;
+    bool m_hasLanguage = false;
+    Canvas m_picture;
+    std::vector<Quad> m_quads;
+    Viewport m_viewport;
+};
+
+// ---------------------------------------------------------------- Approved pictures: art/ui/approved/<screen>[.<set>].<language>.<w>x<h>.png
+
+std::filesystem::path approvedPath(const std::string& project, const CheckView& view);
+std::vector<CheckView> approvedViews(const std::string& project, const std::string& file); // the views that have one
+bool readPicture(const std::filesystem::path& path, Canvas& out);
+bool writePicture(const std::filesystem::path& path, const Canvas& picture);
+std::string changedPlaces(const PictureDiff& diff, const CheckResult& result, size_t most = 3); // "score, minimap and 2 more"
+
+// ---------------------------------------------------------------- Command line
+
+struct CheckOptions {
+    bool layout = false, text = false, image = false;
+    bool approve = false;  // --approve: today's pictures become the approved ones
+    std::string only;      // --file
+    std::string out;       // --out: where changed pictures go (default <project>/build/ui-check)
+};
+// "LAYOUT|TEXT|IMAGE ok|FAIL <file>: ..." per screen, exit code 1 when one of them fails
+int screenChecks(const std::string& project, const CheckOptions& options);
+
+} // namespace mkui::tool

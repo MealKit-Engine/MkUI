@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
 namespace mkui {
 namespace {
@@ -67,11 +68,22 @@ void styleNames(const SourceNode& n, std::vector<std::string>& out) {
     for (const SourceNode& c : n.children) styleNames(c, out);
 }
 
-// The file's own style blocks ("style" ... "end" root lines) that names (and what they build on) ask for, in file order
-std::vector<SourceItem> styleBlocks(const SourceNode& root, std::vector<std::string> names) {
+// Every animation a "play" names in the node and under it (also in "on <state>" and "when" lines)
+void playNames(const SourceNode& n, std::vector<std::string>& out) {
+    for (const SourceItem& item : n.items) {
+        const std::vector<std::string> words = split(item.line);
+        if (words.size() >= 2 && words[words.size() - 2] == "play" && words[0] != "content") out.push_back(words.back());
+    }
+    for (const SourceNode& c : n.children) playNames(c, out);
+}
+
+// The file's own style blocks ("style" ... "end" root lines) that names (and what they build on) ask for, in file order. With
+// plays also the "animate" blocks they name, and those the taken styles play
+std::vector<SourceItem> styleBlocks(const SourceNode& root, std::vector<std::string> names, std::vector<std::string>* plays = nullptr) {
     struct Block {
         size_t first, last;
         std::string name;
+        bool animation = false;
         bool taken = false;
     };
     std::vector<Block> blocks;
@@ -80,8 +92,8 @@ std::vector<SourceItem> styleBlocks(const SourceNode& root, std::vector<std::str
         if (root.items[i].child >= 0) continue;
         const std::vector<std::string> words = split(root.items[i].line);
         if (words.empty()) continue;
-        if (!open && words[0] == "style" && words.size() == 2) {
-            blocks.push_back({i, i, words[1]});
+        if (!open && (words[0] == "style" || words[0] == "animate") && words.size() == 2) {
+            blocks.push_back({i, i, words[1], words[0] == "animate"});
             open = true;
         } else if (open && words[0] == "end") {
             blocks.back().last = i;
@@ -90,13 +102,16 @@ std::vector<SourceItem> styleBlocks(const SourceNode& root, std::vector<std::str
     }
     for (size_t i = 0; i < names.size(); ++i) // names grows with what the taken styles build on
         for (Block& b : blocks) {
-            if (b.taken || b.name != names[i]) continue;
+            if (b.animation || b.taken || b.name != names[i]) continue;
             b.taken = true;
             for (size_t l = b.first + 1; l < b.last; ++l) {
                 const std::vector<std::string> words = split(root.items[l].line);
                 if (!words.empty() && words[0] == "style") names.insert(names.end(), words.begin() + 1, words.end());
+                if (plays && words.size() >= 2 && words[words.size() - 2] == "play") plays->push_back(words.back());
             }
         }
+    if (plays)
+        for (Block& b : blocks) b.taken |= b.animation && std::find(plays->begin(), plays->end(), b.name) != plays->end();
     std::vector<SourceItem> out;
     for (const Block& b : blocks)
         if (b.taken) out.insert(out.end(), root.items.begin() + static_cast<std::ptrdiff_t>(b.first), root.items.begin() + static_cast<std::ptrdiff_t>(b.last + 1));
@@ -407,6 +422,270 @@ bool moveNode(Source& source, const SourcePath& path, const SourcePath& newParen
     target.push_back(insertChild(*p, at, std::move(taken)));
     if (moved) *moved = target;
     return true;
+}
+
+namespace {
+
+// Where a path points after the node at removed was taken out (path isn't it or inside it) / after one was put in at inserted
+void afterRemove(SourcePath& path, const SourcePath& removed) {
+    const size_t level = removed.size() - 1;
+    if (path.size() > level && std::equal(removed.begin(), removed.end() - 1, path.begin()) && path[level] > removed[level]) --path[level];
+}
+void afterInsert(SourcePath& path, const SourcePath& inserted) {
+    const size_t level = inserted.size() - 1;
+    if (path.size() > level && std::equal(inserted.begin(), inserted.end() - 1, path.begin()) && path[level] >= inserted[level]) ++path[level];
+}
+
+bool startsWith(const SourcePath& path, const SourcePath& with) {
+    return path.size() >= with.size() && std::equal(with.begin(), with.end(), path.begin());
+}
+
+SourcePath parentOf(const SourcePath& path) { return SourcePath(path.begin(), path.end() - 1); }
+
+} // namespace
+
+std::vector<SourcePath> topPaths(std::vector<SourcePath> paths) {
+    std::sort(paths.begin(), paths.end()); // a parent comes right before what is inside it
+    std::vector<SourcePath> out;
+    for (SourcePath& p : paths)
+        if (!p.empty() && (out.empty() || !startsWith(p, out.back()))) out.push_back(std::move(p));
+    return out;
+}
+
+bool removeNodes(Source& source, const std::vector<SourcePath>& paths) {
+    const std::vector<SourcePath> top = topPaths(paths);
+    bool any = false;
+    for (size_t i = top.size(); i-- > 0;) any |= removeNode(source, top[i]); // last first: the others keep their paths
+    return any;
+}
+
+bool moveNodes(Source& source, const std::vector<SourcePath>& paths, const SourcePath& newParent, u32 at, std::vector<SourcePath>* moved) {
+    std::vector<SourcePath> nodes = topPaths(paths);
+    const SourceNode* p = findNode(source, newParent);
+    if (nodes.empty() || !p) return false;
+    for (const SourcePath& n : nodes)
+        if (!findNode(source, n) || startsWith(newParent, n)) return false;
+    SourcePath parent = newParent, place = newParent; // place: the child the nodes go before
+    place.push_back(std::min(at, static_cast<u32>(p->children.size())));
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const SourcePath from = nodes[i];
+        // The place is counted without the node itself; the child it goes before may be that node
+        afterRemove(place, from);
+        SourcePath to;
+        if (!moveNode(source, from, parent, place.back(), &to)) return false;
+        for (size_t k = 0; k < nodes.size(); ++k) {
+            if (k == i) continue;
+            afterRemove(nodes[k], from);
+            afterInsert(nodes[k], to);
+        }
+        nodes[i] = to;
+        afterRemove(parent, from);
+        place = to;
+        ++place.back();
+    }
+    if (moved) *moved = std::move(nodes);
+    return true;
+}
+
+bool duplicateNodes(Source& source, const std::vector<SourcePath>& paths, std::vector<SourcePath>* made) {
+    const std::vector<SourcePath> top = topPaths(paths);
+    std::vector<SourceNode> copies;
+    std::vector<SourcePath> after; // per copy: the last picked node with its parent
+    for (const SourcePath& p : top) {
+        const SourceNode* n = findNode(source, p);
+        if (!n) return false;
+        copies.push_back(*n);
+        SourcePath last = p;
+        for (const SourcePath& other : top)
+            if (parentOf(other) == parentOf(p)) last = other; // top is in file order
+        after.push_back(std::move(last));
+    }
+    if (copies.empty()) return false;
+    makeNamesUnique(source, copies);
+    std::vector<SourcePath> out;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        const SourcePath to = addNode(source, parentOf(after[i]), after[i].back() + 1, std::move(copies[i]));
+        for (SourcePath& p : out) afterInsert(p, to);
+        for (size_t k = i + 1; k < after.size(); ++k) {
+            if (after[k] == after[i]) after[k] = to; // the next copy of this group goes after this one
+            else afterInsert(after[k], to);
+        }
+        out.push_back(to);
+    }
+    if (made) *made = std::move(out);
+    return true;
+}
+
+bool wrapNodes(Source& source, const std::vector<SourcePath>& paths, SourceNode frame, SourcePath* wrapped) {
+    std::vector<SourcePath> nodes = topPaths(paths);
+    if (nodes.empty()) return false;
+    for (const SourcePath& n : nodes)
+        if (!findNode(source, n) || parentOf(n) != parentOf(nodes[0])) return false;
+    const SourcePath at = addNode(source, parentOf(nodes[0]), nodes[0].back(), std::move(frame));
+    for (SourcePath& n : nodes) afterInsert(n, at);
+    if (!moveNodes(source, nodes, at, 0)) return false;
+    if (wrapped) *wrapped = at; // the nodes were after it: its path stays
+    return true;
+}
+
+void makeNamesUnique(const Source& source, std::vector<SourceNode>& nodes) {
+    struct Renamer {
+        const Source& source;
+        std::vector<std::string> taken;
+        std::vector<std::pair<std::string, std::string>> renamed; // old, new
+
+        bool isFree(const std::string& name) const {
+            return !hasName(source.root, name) && std::find(taken.begin(), taken.end(), name) == taken.end();
+        }
+        void name(SourceNode& n) {
+            if (!isFree(n.name)) {
+                std::string stem = n.name;
+                while (stem.size() > 1 && stem.back() >= '0' && stem.back() <= '9') stem.pop_back(); // button2 → button3, not button22
+                u32 k = 2;
+                while (!isFree(stem + std::to_string(k))) ++k;
+                renamed.emplace_back(n.name, stem + std::to_string(k));
+                n.name = renamed.back().second;
+            }
+            taken.push_back(n.name);
+            for (SourceNode& c : n.children) name(c);
+        }
+        void references(SourceNode& n) const {
+            for (SourceItem& item : n.items) {
+                const std::vector<std::string> words = split(item.line);
+                if (words.size() >= 2 && words[0] == "tooltip") { // a text may follow the frame's name
+                    for (const auto& [from, to] : renamed)
+                        if (words[1] == from) {
+                            item.line.replace(item.line.find(from, 7), from.size(), to);
+                            break;
+                        }
+                    continue;
+                }
+                if (words.size() != 2) continue;
+                bool names = false;
+                for (const char* key : {"thumb", "focusUp", "focusDown", "focusLeft", "focusRight"}) names |= words[0] == key;
+                if (!names) continue;
+                for (const auto& [from, to] : renamed)
+                    if (words[1] == from) {
+                        item.line = words[0] + " " + to;
+                        break;
+                    }
+            }
+            for (SourceNode& c : n.children) references(c);
+        }
+    } renamer{source, {}, {}};
+    for (SourceNode& n : nodes) renamer.name(n);
+    for (SourceNode& n : nodes) renamer.references(n);
+}
+
+std::string writeCopied(const Source& source, const std::vector<SourcePath>& paths) {
+    std::string nodes;
+    std::vector<std::string> styles, plays;
+    for (const SourcePath& p : topPaths(paths)) {
+        const SourceNode* n = findNode(source, p);
+        if (!n) continue;
+        nodes += writeNodeText(*n);
+        styleNames(*n, styles);
+        playNames(*n, plays);
+    }
+    std::string out;
+    for (const SourceItem& item : styleBlocks(source.root, std::move(styles), &plays)) out += item.line + "\n";
+    return out + nodes;
+}
+
+bool parseCopied(const std::string& text, CopiedNodes& out) {
+    out = {};
+    std::string blocks, nodes;
+    size_t depth = 0;
+    bool inBlock = false;
+    for (size_t pos = 0; pos < text.size();) {
+        const size_t end = std::min(text.find('\n', pos), text.size());
+        const std::string line = trim(text.substr(pos, end - pos));
+        pos = end + 1;
+        const std::vector<std::string> words = split(line);
+        const std::string first = words.empty() || line[0] == '#' ? std::string() : words[0];
+        if (!inBlock && depth == 0 && (first == "style" || first == "animate")) inBlock = true;
+        if (inBlock) {
+            blocks += line + "\n";
+            inBlock = first != "end";
+            continue;
+        }
+        if (first == "board") return false;
+        if (depth == 0 && !first.empty() && !isHead(first)) return false; // not a node: some other text
+        if (isHead(first)) ++depth;
+        else if (first == "end") --depth;
+        nodes += line + "\n";
+    }
+    Source s;
+    if (!parseSource(blocks + "board clip 1 1\n" + nodes + "end\n", s)) return false;
+    out.nodes = std::move(s.root.children[0].children);
+    for (SourceItem& item : s.root.items)
+        if (item.child < 0 && !item.line.empty()) out.blocks.push_back(std::move(item));
+    return !out.nodes.empty();
+}
+
+void addBlocks(Source& source, const std::vector<SourceItem>& blocks, const Theme* theme) {
+    size_t board = 0;
+    while (board < source.root.items.size() && source.root.items[board].child < 0) ++board;
+    const auto known = [&](const std::string& kind, const std::string& name) {
+        if (theme && kind == "style")
+            for (const Style& s : theme->styles)
+                if (s.name == name) return true;
+        if (theme && kind == "animate")
+            for (const Animation& a : theme->animations)
+                if (a.name == name) return true;
+        bool open = false;
+        for (const SourceItem& item : source.root.items) {
+            const std::vector<std::string> words = split(item.line);
+            if (item.child >= 0 || words.empty()) continue;
+            if (!open && words.size() == 2 && words[0] == kind && words[1] == name) return true;
+            if (words[0] == "style" || words[0] == "animate") open = true; // "style" inside a style is a line of it
+            if (words[0] == "end") open = false;
+        }
+        return false;
+    };
+    for (size_t i = 0; i < blocks.size();) {
+        size_t last = i + 1;
+        while (last < blocks.size() && split(blocks[last].line) != std::vector<std::string>{"end"}) ++last;
+        last = std::min(last + 1, blocks.size());
+        const std::vector<std::string> head = split(blocks[i].line);
+        if (head.size() == 2 && !known(head[0], head[1])) {
+            source.root.items.insert(source.root.items.begin() + static_cast<std::ptrdiff_t>(board), blocks.begin() + static_cast<std::ptrdiff_t>(i),
+                                     blocks.begin() + static_cast<std::ptrdiff_t>(last));
+            board += last - i;
+        }
+        i = last;
+    }
+}
+
+bool nodeAtLine(const std::string& text, u32 line, SourcePath& out) {
+    out.clear();
+    std::vector<u32> children; // per open node: how many children it has so far
+    bool inBlock = false;
+    u32 at = 0;
+    for (size_t pos = 0; pos < text.size();) {
+        const size_t end = std::min(text.find('\n', pos), text.size());
+        const std::string l = trim(text.substr(pos, end - pos));
+        pos = end + 1;
+        ++at;
+        const std::vector<std::string> words = l.empty() || l[0] == '#' ? std::vector<std::string>{} : split(l);
+        const std::string first = words.empty() ? std::string() : words[0];
+        if (inBlock) {
+            if (at == line) return false;
+            inBlock = first != "end";
+            continue;
+        }
+        if (children.empty() && (first == "style" || first == "animate")) inBlock = true;
+        else if (isHead(first)) {
+            if (!children.empty()) out.push_back(children.back()++);
+            children.push_back(0);
+        }
+        if (at == line) return !children.empty();
+        if (first == "end" && !children.empty()) {
+            children.pop_back();
+            if (!out.empty()) out.pop_back();
+        }
+    }
+    return false;
 }
 
 bool isPlacementLine(const std::string& line) {

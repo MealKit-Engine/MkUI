@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-// UI text shaping (used only inside ui::System): UTF-8 → glyphs, style span tags (<1>…</1>), inline pictures (<img:ui/a.png>),
-// kerning, line breaking, ellipsis.
+// UI text shaping (used only inside ui::System): UTF-8 → glyphs, style span tags (<1>…</1>), inline pictures (<img:ui/a.png>), keycaps
+// (<cap:E>, what "<action:name>" becomes when the theme has no picture for the key), kerning, line breaking, ellipsis.
 // Results are in logical units. Drawing is done by Ui.cpp.
 namespace mkui {
 
@@ -19,6 +19,7 @@ struct TextRun { // style attached to a glyph
     f32 letterSpacing = 0.0f;
     bool underline = false, strike = false;
     i32 span = -1; // Node::spans index (color), node color if none
+    f32 raise = 0.0f; // logical units above the baseline (the text inside a keycap)
 };
 
 struct ShapedGlyph {
@@ -28,7 +29,10 @@ struct ShapedGlyph {
     f32 advance = 0.0f; // logical units (including letter spacing)
     Glyph glyph;
     i32 image = -1; // inline picture: Shaped::images index (cp is kObjectReplacement, the picture is one em tall)
+    u16 cap = 0;    // keycap (<cap:E>): on its first glyph how many it has (an empty one at each end), kCapInside on the others
 };
+inline constexpr u16 kCapInside = 0xFFFF;
+inline constexpr f32 kCapMargin = 0.08f, kCapTextSize = 0.72f; // em: free on each side of a keycap; its text
 
 inline constexpr u32 kObjectReplacement = 0xFFFC; // the code point an inline picture takes in the glyph list
 

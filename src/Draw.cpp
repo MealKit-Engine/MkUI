@@ -159,6 +159,86 @@ struct Builder {
     }
 };
 
+// ---------------------------------------------------------------- Masks
+
+struct Plane { // inside: nx * x + ny * y <= d
+    f32 nx, ny, d;
+};
+constexpr size_t kMaxPlanes = 4 * 13 + 2;
+
+// Cuts the triangles from firstIndex on to what one mask leaves: its rounded box, and for a sweep one or two wedges of it
+void clipToMask(const Quad& mask, DrawList& out, size_t firstIndex) {
+    const f32 cx = mask.rect[0] + mask.rect[2] * 0.5f, cy = mask.rect[1] + mask.rect[3] * 0.5f;
+    Plane planes[kMaxPlanes];
+    size_t box = 0;
+    {
+        DrawList unused;
+        Builder b(mask, unused, false);
+        b.ring(0.0f);
+        const auto at = [&](u32 i, f32& x, f32& y) {
+            const f32 lx = b.ringX[i % b.ringCount], ly = b.ringY[i % b.ringCount];
+            x = cx + lx * b.cosR - ly * b.sinR, y = cy + lx * b.sinR + ly * b.cosR;
+        };
+        for (u32 i = 0; i < b.ringCount; ++i) {
+            f32 ax, ay, bx, by;
+            at(i, ax, ay), at(i + 1, bx, by);
+            const f32 dx = bx - ax, dy = by - ay, length = std::sqrt(dx * dx + dy * dy);
+            if (length < 1e-4f) continue;
+            planes[box++] = {dy / length, -dx / length, (dy * ax - dx * ay) / length}; // clockwise: outside is to the left
+        }
+    }
+    const bool sweep = (mask.flags & (3u << 4)) == kMaskSweep;
+    const f32 from = mask.rotation + std::min(mask.gradient[0], mask.gradient[0] + mask.gradient[1]), length = std::fabs(mask.gradient[1]);
+    const int wedges = !sweep || length <= kPi ? 1 : 2;
+
+    const std::vector<u32> indices(out.indices.begin() + static_cast<std::ptrdiff_t>(firstIndex), out.indices.end());
+    out.indices.resize(firstIndex);
+    for (int w = 0; w < wedges; ++w) {
+        size_t count = box;
+        if (sweep) {
+            const f32 a = from + length * static_cast<f32>(w) / static_cast<f32>(wedges), b = a + length / static_cast<f32>(wedges);
+            // The clockwise side of the ray at angle t (from the top) is (cos t, sin t)
+            planes[count++] = {-std::cos(a), -std::sin(a), -std::cos(a) * cx - std::sin(a) * cy};
+            planes[count++] = {std::cos(b), std::sin(b), std::cos(b) * cx + std::sin(b) * cy};
+        }
+        for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+            DrawVertex now[kMaxPlanes + 4], next[kMaxPlanes + 4];
+            size_t n = 3;
+            bool cut = false;
+            for (size_t i = 0; i < 3; ++i) now[i] = out.vertices[indices[t + i]];
+            for (size_t p = 0; p < count && n; ++p) {
+                const Plane& plane = planes[p];
+                const auto over = [&](const DrawVertex& v) { return plane.nx * v.x + plane.ny * v.y - plane.d; };
+                size_t m = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    const DrawVertex &a = now[i], &b = now[(i + 1) % n];
+                    const f32 da = over(a), db = over(b);
+                    if (da <= 0.0f) next[m++] = a;
+                    if ((da <= 0.0f) == (db <= 0.0f)) continue;
+                    const f32 k = da / (da - db);
+                    next[m++] = {a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.u + (b.u - a.u) * k, a.v + (b.v - a.v) * k,
+                                 pack(lerp(unpack(a.color), unpack(b.color), k), 1.0f)};
+                    cut = true;
+                }
+                n = m;
+                std::copy(next, next + n, now);
+            }
+            if (n < 3) continue;
+            if (!cut) {
+                out.indices.insert(out.indices.end(), indices.begin() + static_cast<std::ptrdiff_t>(t), indices.begin() + static_cast<std::ptrdiff_t>(t) + 3);
+                continue;
+            }
+            const u32 first = static_cast<u32>(out.vertices.size());
+            out.vertices.insert(out.vertices.end(), now, now + n);
+            for (u32 i = 1; i + 1 < n; ++i) {
+                out.indices.push_back(first);
+                out.indices.push_back(first + i);
+                out.indices.push_back(first + i + 1);
+            }
+        }
+    }
+}
+
 } // namespace
 
 void tessellate(const Quad* quads, size_t count, DrawList& out) {
@@ -167,9 +247,15 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         const Quad& q = quads[i];
         if (q.rect[2] <= 0.0f || q.rect[3] <= 0.0f) continue;
         const u32 kind = q.flags & 0xF;
+        if (kind == kQuadMask) continue;
         const DrawTexture texture = kind == kQuadGlyph ? DrawTexture::Glyphs : kind == kQuadImage ? DrawTexture::Images : DrawTexture::None;
         const u32 firstIndex = static_cast<u32>(out.indices.size());
         Builder(q, out, texture != DrawTexture::None).build();
+        u32 mask = quadMask(q.flags);
+        for (u32 depth = 0; depth < kMaxMaskDepth && mask && mask <= count; ++depth) {
+            clipToMask(quads[mask - 1], out, firstIndex);
+            mask = quadMask(quads[mask - 1].flags);
+        }
         const u32 added = static_cast<u32>(out.indices.size()) - firstIndex;
         if (added == 0) continue;
         if (!out.commands.empty()) {

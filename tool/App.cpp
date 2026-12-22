@@ -7,18 +7,30 @@ namespace mkui::tool {
 
 DesignerHost::DesignerHost() : glyphs(static_cast<size_t>(kAtlasSize) * kAtlasSize), images(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4) {}
 
+// Like the engine's assetFilePath: "modules/<name>/ui/x.ui" is in that module's own assets folder
+std::filesystem::path DesignerHost::assetFile(const std::string& path) const {
+    const std::string modules = "modules/";
+    const size_t slash = path.rfind(modules, 0) == 0 ? path.find('/', modules.size()) : std::string::npos;
+    if (slash == std::string::npos) return assets / pathOf(path);
+    return assets.parent_path() / pathOf(path.substr(0, slash)) / "assets" / pathOf(path.substr(slash + 1));
+}
+
 bool DesignerHost::readFile(const std::string& path, std::string& out) {
     if (path == kPlaceholderImage) { // decodeImage draws it
         out = path;
         return true;
     }
-    if (readText(assets / pathOf(path), out)) return true;
+    if (hasThemeDraft && path == kThemeFile) {
+        out = themeDraft;
+        return true;
+    }
+    if (readText(assetFile(path), out)) return true;
     return std::any_of(moduleAssets.begin(), moduleAssets.end(), [&](const std::filesystem::path& m) { return readText(m / pathOf(path), out); });
 }
 
 u64 DesignerHost::fileTime(const std::string& path) {
     std::error_code ec;
-    const auto t = std::filesystem::last_write_time(assets / pathOf(path), ec);
+    const auto t = std::filesystem::last_write_time(assetFile(path), ec);
     if (ec) return 0;
     return static_cast<u64>(t.time_since_epoch().count()) | 1u;
 }
@@ -86,10 +98,50 @@ void DesignerHost::uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, cons
     d[2] = std::max(d[2], static_cast<int>(std::min(x + w, kAtlasSize))), d[3] = std::max(d[3], static_cast<int>(std::min(y + h, kAtlasSize)));
 }
 
+// "action <name> [kind]", then its fields (the engine's input/Actions.h)
+void DesignerHost::loadBindings() {
+    bindings.clear();
+    std::string text;
+    if (!readText(assets / "input.bindings", text)) return;
+    std::istringstream in(text);
+    Binding* at = nullptr;
+    for (std::string line; std::getline(in, line);) {
+        const std::vector<std::string> w = words(trim(line));
+        if (w.empty() || w[0][0] == '#') continue;
+        if (w[0] == "action" && w.size() >= 2) {
+            at = &bindings[w[1]];
+            *at = {};
+            if (w.size() > 2) at->kind = w[2];
+            continue;
+        }
+        if (!at) continue;
+        std::string* field = w[0] == "keys" ? &at->keys : w[0] == "mouse" ? &at->mouse : w[0] == "pad" ? &at->pad : nullptr;
+        if (field) *field = trim(trim(line).substr(w[0].size()));
+    }
+}
+
+bool DesignerHost::actionInputs(const std::string& action, std::string& inputs) {
+    const auto it = bindings.find(action);
+    if (it == bindings.end()) return false;
+    inputs = bindingInputs(it->second.kind, it->second.keys, it->second.mouse, it->second.pad, gamepad);
+    return true;
+}
+
 bool DesignerHost::loadStrings(const std::string& language) {
     strings.clear();
+    if (language.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path name = pathOf(language + ".txt");
+    std::vector<std::filesystem::path> modules;
+    for (const auto& m : std::filesystem::directory_iterator(assets.parent_path() / "modules", ec)) modules.push_back(m.path() / "assets");
+    std::sort(modules.rbegin(), modules.rend()); // on a key in several modules, the first by name wins, like in the engine
+    for (const std::filesystem::path& m : modules) readStrings(m / "strings" / name);
+    return readStrings(assets / "strings" / name); // last: the project's own text replaces a module's
+}
+
+bool DesignerHost::readStrings(const std::filesystem::path& file) {
     std::string text;
-    if (language.empty() || !readText(assets / "strings" / pathOf(language + ".txt"), text)) return false;
+    if (!readText(file, text)) return false;
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
         line = trim(line);
@@ -137,18 +189,22 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
 }
 
 void App::shutdown() {
+    closeChecks();
     m_icons.clear();
     m_penpot.stop();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    for (const MaskedRun& r : m_maskedRuns)
+        if (r.texture) SDL_DestroyTexture(r.texture);
+    m_maskedRuns.clear();
     for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture})
         if (t) SDL_DestroyTexture(t);
 }
 
 std::string App::title() const {
     std::string t = "MkUI";
-    if (!m_file.empty()) t += " - " + m_file + (m_text != m_savedText ? " *" : "");
+    if (!m_file.empty()) t += " - " + m_file + (m_text != m_savedText || themeDirty() ? " *" : "");
     if (!m_project.empty()) t += " (" + utf8Of(pathOf(m_project).filename()) + ")";
     return t;
 }
@@ -176,7 +232,7 @@ bool App::selectByName(const std::string& name) {
         }
     } walk{name, path};
     if (!walk(m_source.root.children[0])) return false;
-    m_selected = path, m_hasSelection = true;
+    select(std::move(path));
     return true;
 }
 
@@ -187,6 +243,7 @@ bool App::openProject(const std::string& dir) {
         notify(trf("No assets/ui folder in %s", dir.c_str()), true);
         return false;
     }
+    closeChecks();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     m_project = dir;
@@ -197,11 +254,16 @@ bool App::openProject(const std::string& dir) {
     m_file.clear(), m_text.clear(), m_savedText.clear();
     m_screen = kNoScreen;
     m_focusMap = {};
-    m_hasSelection = false;
+    clearSelection();
     m_history.clear();
+    m_themeStyle.clear();
+    m_useFiles.clear();
     m_languages = gameLanguages(m_host);
     m_language = gameLanguage(m_project, m_languages);
     m_host.loadStrings(m_language);
+    m_host.loadBindings();
+    m_timeline = {};
+    loadThemeFile();
     m_ui = std::make_unique<System>(m_host, valueBinder());
     scanFiles();
     startPenpot();
@@ -259,6 +321,7 @@ void App::startPenpot() {
 
 void App::scanFiles() {
     m_files.clear();
+    m_host.loadBindings();
     std::error_code ec;
     const std::filesystem::path ui = m_host.assets / "ui";
     for (auto it = std::filesystem::recursive_directory_iterator(ui, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
@@ -268,6 +331,7 @@ void App::scanFiles() {
         if (rel != kThemeFile) m_files.push_back(rel);
     }
     std::sort(m_files.begin(), m_files.end());
+    m_usesTime = -10.0; // look for uses in them again
 }
 
 bool App::openFile(const std::string& uiPath) {
@@ -286,15 +350,23 @@ bool App::openFile(const std::string& uiPath) {
     m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(uiPath), ec);
     m_externalChange = false;
     m_history.clear();
-    m_hasSelection = false;
+    clearSelection();
     m_actions.clear();
     m_screen = m_ui->open(uiPath);
     loadValues();
     textChanged();
+    Path path;
+    if (const u32 line = std::exchange(m_goToLine, 0); line && m_sourceError.empty() && nodeAtLine(m_text, line, path)) select(std::move(path));
     return true;
 }
 
 bool App::save() {
+    const bool theme = themeDirty();
+    if (theme && !saveTheme()) return false;
+    return (theme && m_text == m_savedText) || saveScreen();
+}
+
+bool App::saveScreen() {
     if (m_file.empty()) return false;
     {
         std::ofstream out(m_host.assets / pathOf(m_file), std::ios::binary);
@@ -320,9 +392,17 @@ void App::reloadFromDisk() {
 }
 
 void App::checkExternalChange() {
-    if (m_file.empty() || m_time - m_fileCheck < 0.5) return;
+    if (m_project.empty() || m_time - m_fileCheck < 0.5) return;
     m_fileCheck = m_time;
     std::error_code ec;
+    if (const auto theme = std::filesystem::last_write_time(m_host.assets / pathOf(kThemeFile), ec); !ec && theme != m_themeTime) {
+        if (themeDirty()) m_themeExternal = true;
+        else {
+            loadThemeFile();
+            themeEdited();
+        }
+    }
+    if (m_file.empty()) return;
     const auto t = std::filesystem::last_write_time(m_host.assets / pathOf(m_file), ec);
     if (ec || t == m_fileTime) return;
     if (m_text == m_savedText) reloadFromDisk();
@@ -342,13 +422,15 @@ void App::textChanged() {
     parseDocument(m_text, m_file, m_doc, m_host, &m_theme); // keeps what it read even with errors
     m_host.quiet = false;
     m_docPaths = m_sourceError.empty() ? mapDocumentNodes(m_source, m_doc) : std::vector<Path>{};
-    if (m_hasSelection && !findNode(m_source, m_selected)) m_hasSelection = false;
+    std::erase_if(m_also, [this](const Path& p) { return !findNode(m_source, p); });
+    if (m_hasSelection && !findNode(m_source, m_selected)) selectAll(std::move(m_also));
+    m_usesDirty = true;
     if (m_screen != kNoScreen) m_ui->setDraft(m_screen, m_text == m_savedText ? nullptr : &m_text);
     collectFields();
 }
 
 void App::snapshot() {
-    m_history.push(m_text);
+    pushUndo(m_text);
 }
 
 void App::sourceEdited() {
@@ -357,11 +439,31 @@ void App::sourceEdited() {
 }
 
 void App::undo(bool redo) {
-    if (m_history.step(!redo, m_text)) textChanged();
+    Snapshot now{m_text, m_themeText};
+    if (!m_history.step(!redo, now)) return;
+    const auto nameOf = [this](const Path& p) {
+        const SourceNode* n = findNode(m_source, p);
+        return n ? n->name : std::string();
+    };
+    std::vector<std::pair<Path, std::string>> selected; // stays on what is still the same node
+    if (m_hasSelection) {
+        for (const Path& p : m_also) selected.emplace_back(p, nameOf(p));
+        selected.emplace_back(m_selected, nameOf(m_selected));
+    }
+    const bool theme = now.theme != m_themeText;
+    m_text = std::move(now.text);
+    m_themeText = std::move(now.theme);
+    if (theme) themeEdited(); // reads the screen again too
+    else textChanged();
+    std::vector<Path> still;
+    for (const auto& [path, name] : selected)
+        if (findNode(m_source, path) && nameOf(path) == name) still.push_back(path);
+    selectAll(std::move(still));
 }
 
 bool App::guardUnsaved(int next) {
-    if (m_text == m_savedText) return true;
+    // Another screen keeps the theme's edits: seeing them on several screens is the point
+    if (m_text == m_savedText && (next == 2 || !themeDirty())) return true;
     m_pendingAction = next; // drawUnsavedDialog
     return false;
 }
@@ -409,9 +511,12 @@ void App::frame(double dt) {
         drawLibrary();
         drawTree();
         drawProperties();
+        drawTheme();
         drawText();
         drawProblems();
         drawValues();
+        drawTimeline(dt);
+        drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
     drawUnsavedDialog();
@@ -444,9 +549,12 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Tree", leftBottom);
     ImGui::DockBuilderDockWindow("###Properties", right);
     ImGui::DockBuilderDockWindow("###Values", right);
+    ImGui::DockBuilderDockWindow("###Theme", right);
     ImGui::DockBuilderDockWindow("###Source", rightBottom);
     ImGui::DockBuilderDockWindow("###Problems", bottom);
+    ImGui::DockBuilderDockWindow("###Timeline", bottom);
     ImGui::DockBuilderDockWindow("###Preview", center);
+    ImGui::DockBuilderDockWindow("###Checks", center);
     ImGui::DockBuilderFinish(dockspace);
 }
 
@@ -457,10 +565,16 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .enabled = project, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     using namespace mkkit::keys;
+    const auto here = [this] { return m_treeFocused || m_previewHovered; }; // the keys that act on nodes
+    const auto selected = [this] { return canEditNode(); };
+    const auto alignCommand = [this](const char* name, int what) {
+        return mkkit::Command{.name = name, .enabled = [this, what] { return canEditNode() && movableCount() >= (what >= 6 ? 3 : 1); },
+                              .run = [this, what] { arrange(what); }, .section = trn("Edit")};
+    };
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
-        {.name = trn("Save"), .chord = kSave, .enabled = open, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
@@ -475,10 +589,32 @@ void App::buildCommands(const std::string& userDir) {
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
         {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
-         .section = trn("Edit"), .keysApply = [this] { return m_treeFocused || m_previewHovered; }},
+         .section = trn("Edit"), .keysApply = here},
+        {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected,
+         .run = [this] {
+             copyNodes();
+             deleteNode();
+         },
+         .section = trn("Edit"), .keysApply = here},
+        {.name = trn("Copy"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = [this] { return m_sourceError.empty() && !selectedNodes().empty(); },
+         .run = [this] { copyNodes(); }, .section = trn("Edit"), .keysApply = here},
+        {.name = trn("Paste"), .chord = ImGuiMod_Ctrl | ImGuiKey_V, .enabled = [this] { return !m_file.empty() && m_sourceError.empty() && !m_source.exported; },
+         .run = [this] { pasteNodes(); }, .section = trn("Edit"), .flags = mkkit::kRepeat, .keysApply = here},
+        {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelection(); }, .section = trn("Edit"),
+         .flags = mkkit::kRepeat, .keysApply = here},
+        {.name = trn("Wrap in frame"), .chord = ImGuiMod_Ctrl | ImGuiKey_G, .enabled = selected, .run = [this] { wrapSelection(); }, .section = trn("Edit"),
+         .keysApply = here},
+        alignCommand(trn("Align left"), 0),
+        alignCommand(trn("Align centers"), 1),
+        alignCommand(trn("Align right"), 2),
+        alignCommand(trn("Align top"), 3),
+        alignCommand(trn("Align middles"), 4),
+        alignCommand(trn("Align bottom"), 5),
+        alignCommand(trn("Equal gaps across"), 6),
+        alignCommand(trn("Equal gaps down"), 7),
         {.name = trn("Make component"),
          .enabled = [this] {
-             const SourceNode* sel = canEditNode() ? findNode(m_source, m_selected) : nullptr;
+             const SourceNode* sel = canEditNode() && m_also.empty() ? findNode(m_source, m_selected) : nullptr;
              return sel && sel->kind == "frame";
          },
          .run = [this] { m_nameDialog = 2; }, .section = trn("Edit")},
@@ -486,18 +622,25 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
         {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
+        {.name = trn("Gamepad prompts"), .enabled = open, .run = [this] { m_host.gamepad = !m_host.gamepad; }, .section = trn("View")},
+        {.name = trn("Show covered edges"), .enabled = open, .run = [this] { m_showSafe = !m_showSafe; }, .section = trn("View")},
+        {.name = trn("Smart guides"), .enabled = open, .run = [this] { m_guides = !m_guides; }, .section = trn("View")},
         window(trn("Files")),
         window(trn("Library")),
         window(trn("Tree")),
         window(trn("Properties")),
         window(trn("Values")),
+        window(trn("Theme")),
         window(trn("Source")),
         window(trn("Problems")),
         window(trn("Preview")),
+        window(trn("Checks")),
+        window(trn("Timeline")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
-    m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")}};
+    m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")},
+                               {trn("Move without guides"), trn("Ctrl")}, {trn("Select several"), trn("Shift or Ctrl + click, drag from an empty place")}};
 }
 
 void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
@@ -529,8 +672,8 @@ bool App::canEditNode() const {
 void App::deleteNode() {
     if (!canEditNode()) return;
     snapshot();
-    removeNode(m_source, m_selected);
-    m_hasSelection = false;
+    removeNodes(m_source, selectedNodes());
+    clearSelection();
     sourceEdited();
 }
 
@@ -552,8 +695,19 @@ void App::drawMenu() {
         c.menuItem("Redo");
         c.menuItem("Search");
         ImGui::Separator();
+        c.menuItem("Cut");
+        c.menuItem("Copy");
+        c.menuItem("Paste");
+        c.menuItem("Duplicate");
         c.menuItem("Delete node");
+        ImGui::Separator();
+        c.menuItem("Wrap in frame");
         c.menuItem("Make component");
+        if (ImGui::BeginMenu(tr("Align"), canEditNode())) {
+            for (const char* name : {"Align left", "Align centers", "Align right", "Align top", "Align middles", "Align bottom", "Equal gaps across", "Equal gaps down"})
+                c.menuItem(name);
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View"))) {
@@ -563,8 +717,11 @@ void App::drawMenu() {
         c.menuItem("Fit preview");
         c.menuItem("Interact", m_interact);
         c.menuItem("Show gamepad focus", m_showFocus);
+        c.menuItem("Gamepad prompts", m_host.gamepad);
+        c.menuItem("Show covered edges", m_showSafe);
+        c.menuItem("Smart guides", m_guides);
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Source", "Problems", "Preview"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
@@ -578,12 +735,7 @@ void App::drawMenu() {
             ImGui::SetNextItemWidth(90.0f * ImGui::GetStyle().FontScaleDpi);
             if (ImGui::BeginCombo("##lang", m_language.c_str())) {
                 for (const std::string& l : m_languages)
-                    if (ImGui::Selectable(l.c_str(), l == m_language)) {
-                        m_language = l;
-                        m_host.loadStrings(l);
-                        m_ui->reload();
-                        textChanged(); // {field} in the new language's texts
-                    }
+                    if (ImGui::Selectable(l.c_str(), l == m_language)) setGameLanguage(l);
                 ImGui::EndCombo();
             }
         }
@@ -593,6 +745,21 @@ void App::drawMenu() {
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
+}
+
+void App::setGameLanguage(const std::string& language) {
+    m_language = language;
+    m_host.loadStrings(language);
+    m_ui->reload();
+    textChanged(); // {field} in the new language's texts
+}
+
+// A panel newer than the user's saved layout opens as a tab there instead of floating
+bool App::dockBeside(const char* panel) const {
+    const ImGuiWindow* window = ImGui::FindWindowByID(ImHashStr((std::string("###") + panel).c_str()));
+    if (!window || !window->DockId) return false;
+    ImGui::SetNextWindowDockID(window->DockId, ImGuiCond_FirstUseEver);
+    return true;
 }
 
 void App::drawLanguageButton() {
@@ -625,6 +792,7 @@ std::vector<std::string> App::otherWarnings() const {
     for (const std::string& w : m_host.warnings) {
         const auto starts = [&w](const std::string& prefix) { return w.rfind(prefix, 0) == 0; };
         if (!m_file.empty() && (starts("UI " + m_file + ": ") || starts("UI: " + m_file))) continue; // binding errors, errors in the file
+        if (starts("UI: " + std::string(kThemeFile) + "(")) continue; // m_themeErrors, as the theme is now
         if (starts("UI: cannot load image ")) continue; // "image ... not found" where it is drawn
         if (starts("UI: ") && std::find(errors.begin(), errors.end(), w.substr(4)) != errors.end()) continue;
         out.push_back(w);
@@ -633,7 +801,7 @@ std::vector<std::string> App::otherWarnings() const {
 }
 
 void App::drawStatusBar() {
-    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(otherWarnings().size() + m_focusMap.problems.size());
+    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(otherWarnings().size() + m_focusMap.problems.size() + m_themeErrors.size());
     if (m_screen != kNoScreen) count += static_cast<int>(m_ui->info(m_screen).errors.size());
     mkkit::StatusItem cost;
     if (m_screen != kNoScreen)
@@ -644,10 +812,13 @@ void App::drawStatusBar() {
         live = {.text = trf("%d connected", static_cast<int>(m_live.size())), .tooltip = tr("Running games and editors of this project"),
                 .click = [this] { m_shell.dock.show("Values"); }};
     const SourceNode* node = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
-    mkkit::statusBar({mkkit::unsavedStatus(m_text != m_savedText ? 1 : 0, [this] { save(); }),
+    const std::string selection = !m_also.empty() ? trf("%d nodes selected", static_cast<int>(m_also.size() + 1))
+                                  : node          ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")")
+                                                  : std::string();
+    mkkit::statusBar({mkkit::unsavedStatus((m_text != m_savedText ? 1 : 0) + (themeDirty() ? 1 : 0), [this] { save(); }),
                       mkkit::problemsStatus(count, [this] { m_shell.dock.show("Problems"); }),
                       {.text = m_file.empty() ? std::string() : "assets/" + m_file}},
-                     {std::move(live), std::move(cost), {.text = node ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")") : std::string()}});
+                     {std::move(live), std::move(cost), {.text = selection}});
 }
 
 bool App::iconButton(const char* glyph, const char* name, bool small) {
@@ -701,24 +872,61 @@ void App::drawFiles() {
 }
 
 void App::drawTreeNode(const SourceNode& node, Path& path) {
-    const bool selected = m_hasSelection && m_selected == path;
+    const bool selected = isSelected(path);
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
     if (node.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
     if (selected) flags |= ImGuiTreeNodeFlags_Selected;
     ImGui::PushID(static_cast<int>(path.empty() ? -1 : static_cast<int>(path.back())));
     const bool open = ImGui::TreeNodeEx("##n", flags, "%s", node.name.empty() ? node.kind.c_str() : node.name.c_str());
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) m_selected = path, m_hasSelection = true;
-    if (ImGui::BeginPopupContextItem()) {
-        m_selected = path, m_hasSelection = true;
+    const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+        if (ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl) toggleSelect(path);
+        else if (selected && !m_also.empty()) m_pressed = path, m_hasPressed = true; // maybe the start of a drag of them all
+        else select(path);
+    }
+    if (m_hasPressed && m_pressed == path && ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::GetDragDropPayload()) select(path);
+    const float halfGap = ImGui::GetStyle().ItemSpacing.y * 0.5f; // rows meet: no dead strip between two of them
+    if (ImGui::BeginDragDropTargetCustom(ImRect(rowMin.x, rowMin.y - halfGap, rowMax.x, rowMax.y + halfGap), ImGui::GetItemID())) {
+        // The upper and lower edge of a row: before and after it (after an open one: its first child); the middle: inside
+        const bool holds = path.empty() || node.kind == "frame" || node.kind == "use";
+        const float t = (ImGui::GetIO().MousePos.y - rowMin.y + halfGap) / std::max(rowMax.y - rowMin.y + 2.0f * halfGap, 1.0f);
+        const bool inside = path.empty() || (holds && t > 0.25f && t < 0.75f);
+        const bool first = !inside && t >= 0.5f && open && !node.children.empty();
+        Path parent = path;
+        u32 at = first ? 0u : static_cast<u32>(node.children.size());
+        if (!inside && !first) {
+            at = parent.back() + (t >= 0.5f ? 1u : 0u);
+            parent.pop_back();
+        }
+        if (canMoveTo(parent))
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MKUI_NODES", ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
+                const ImU32 color = ImGui::GetColorU32(form::accent());
+                const float line = 2.0f * ImGui::GetStyle().FontScaleDpi, y = t >= 0.5f ? rowMax.y + halfGap : rowMin.y - halfGap;
+                const float x = rowMin.x + (first ? 2.0f : 1.0f) * ImGui::GetStyle().IndentSpacing;
+                if (inside) ImGui::GetWindowDrawList()->AddRect(rowMin, rowMax, color, 0.0f, 0, line);
+                else ImGui::GetWindowDrawList()->AddLine(ImVec2(x, y), ImVec2(rowMax.x, y), color, line);
+                if (p->IsDelivery()) m_treeDrop = {parent, at, true}; // after the tree is drawn: it changes the nodes being walked
+            }
+        ImGui::EndDragDropTarget();
+    }
+    if (!path.empty() && canEditNode() && ImGui::BeginDragDropSource()) {
+        ImGui::SetDragDropPayload("MKUI_NODES", nullptr, 0);
+        if (m_also.empty()) ImGui::TextUnformatted(node.name.c_str());
+        else ImGui::TextUnformatted(trf("%d nodes selected", static_cast<int>(m_also.size() + 1)).c_str());
+        ImGui::EndDragDropSource();
+    }
+    if (ImGui::BeginPopupContextItem("##menu")) {
+        if (!isSelected(path)) select(path);
         // Run after the tree is drawn: these commands change the nodes being walked
-        if (ImGui::MenuItem(tr("Delete node"), m_shell.commands.shortcutOf("Delete node").c_str(), false, !path.empty())) m_treeCommand = "Delete node";
-        if (ImGui::MenuItem(tr("Make component"), nullptr, false, !path.empty() && node.kind == "frame")) m_treeCommand = "Make component";
+        for (const char* name : {"Cut", "Copy", "Paste", "Duplicate", "Delete node", "Wrap in frame", "Make component"}) {
+            const mkkit::Command* c = m_shell.commands.find(name);
+            if (ImGui::MenuItem(m_shell.commands.label(name), m_shell.commands.shortcutOf(name).c_str(), false, c && mkkit::Commands::enabled(*c))) m_treeCommand = name;
+        }
         ImGui::EndPopup();
     }
     if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row
-        const ImVec2 rowMax = ImGui::GetItemRectMax();
         const ImVec2 kindSize = ImGui::CalcTextSize(node.kind.c_str());
-        ImGui::GetWindowDrawList()->AddText(ImVec2(rowMax.x - kindSize.x - ImGui::GetStyle().FramePadding.x, ImGui::GetItemRectMin().y + ImGui::GetStyle().FramePadding.y),
+        ImGui::GetWindowDrawList()->AddText(ImVec2(rowMax.x - kindSize.x - ImGui::GetStyle().FramePadding.x, rowMin.y + ImGui::GetStyle().FramePadding.y),
                                             ImGui::GetColorU32(ImGuiCol_TextDisabled), node.kind.c_str());
     }
     if (open) {
@@ -745,16 +953,17 @@ void App::drawTree() {
         const bool editable = m_sourceError.empty() && !m_source.exported;
         ImGui::BeginDisabled(!editable);
         const SourceNode* sel = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
+        const bool one = m_also.empty();
         ImGui::BeginDisabled(!sel || m_selected.empty());
         if (iconButton(kIconRemove, tr("Delete node"), true)) deleteNode();
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(!sel || sel->kind != "frame" || m_selected.empty());
+        ImGui::BeginDisabled(!sel || !one || sel->kind != "frame" || m_selected.empty());
         if (ImGui::SmallButton(tr("Make component"))) m_nameDialog = 2;
         ImGui::SetItemTooltip(tr("Moves this frame into ui/components/<name>.ui and leaves a \"use\" here"));
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        if (sel && sel->kind == "use" && sel->args.rfind("ui/", 0) == 0) {
+        if (sel && one && sel->kind == "use" && sel->args.rfind("ui/", 0) == 0) {
             ImGui::SameLine();
             if (iconButton(kIconEdit, tr("Edit component"), true)) {
                 editComponent = sel->args; // after the tree: opening replaces the nodes being walked
@@ -766,7 +975,9 @@ void App::drawTree() {
         Path path;
         drawTreeNode(m_source.root.children[0], path);
         ImGui::EndChild();
-        if (const char* command = std::exchange(m_treeCommand, nullptr); command && editable) m_shell.commands.run(command);
+        if (const char* command = std::exchange(m_treeCommand, nullptr)) m_shell.commands.run(command); // only if it is enabled
+        if (std::exchange(m_treeDrop.set, false)) moveSelection(Path(m_treeDrop.parent), m_treeDrop.at);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && m_drag == 0) m_hasPressed = false;
     }
     ImGui::End();
     if (!editComponent.empty()) requestFile(editComponent);

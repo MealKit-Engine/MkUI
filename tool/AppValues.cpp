@@ -1,5 +1,6 @@
 // MkUI window: fake values and live values.
 #include "AppShared.h"
+#include "Checks.h"
 
 #include <utility>
 
@@ -8,7 +9,7 @@ namespace {
 
 void addField(std::vector<App::FakeField>& out, std::string path, const std::string& list, ValueKind kind, bool image = false) {
     if (!path.empty() && path[0] == '!') path.erase(0, 1);
-    if (path.empty() || path == "option") return;
+    if (path.empty() || path == "option" || path == "tooltip") return;
     for (App::FakeField& f : out)
         if (f.path == path && f.list == list) {
             if (f.kind == ValueKind::String && kind != ValueKind::String) f.kind = kind; // a widget or binding says more than a text
@@ -73,8 +74,6 @@ void setValue(ValueModel& m, const std::string& path, ValueKind kind, const std:
     }
 }
 
-using Values = std::map<std::string, std::string>;
-
 std::string valueKey(const App::FakeField& f, int row) {
     return f.list.empty() ? f.path : f.list + "[" + std::to_string(row) + "]." + f.path;
 }
@@ -87,7 +86,8 @@ const std::string& valueOf(Values& values, const std::string& key, const App::Fa
     return it->second;
 }
 
-// The view-model fields a screen uses
+} // namespace
+
 std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
     std::vector<App::FakeField> fields;
     for (size_t i = 0; i < doc.nodes.size(); ++i) {
@@ -98,9 +98,9 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
                 list = doc.nodes[static_cast<size_t>(p)].field;
                 break;
             }
-        for (const std::string* f : {&n.visibleField, &n.disabledField}) addField(fields, *f, list, ValueKind::Bool);
+        for (const std::string* f : {&n.visibleField, &n.disabledField, &n.dragField}) addField(fields, *f, list, ValueKind::Bool);
         for (const std::string* f : {&n.widthRatioField, &n.scaleField, &n.offsetXField, &n.offsetYField, &n.opacityField, &n.brightnessField,
-                                     &n.fontSizeField})
+                                     &n.fontSizeField, &n.sweepField})
             addField(fields, *f, list, ValueKind::Float);
         addField(fields, n.colorField, list, ValueKind::Color);
         addField(fields, n.imageField, list, ValueKind::String, true);
@@ -115,6 +115,7 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
         default: break;
         }
         textFields(fields, !n.textKey.empty() ? host.text(n.textKey) : n.textContent, list);
+        if (!n.tooltipKey.empty()) textFields(fields, host.text(n.tooltipKey), list);
     }
     return fields;
 }
@@ -139,16 +140,18 @@ ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values) {
     return model;
 }
 
-// set: "" for <screen>.values, else <screen>.<set>.values
-std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set) {
-    if (uiFile.empty()) return {};
+std::string screenStem(const std::string& uiFile) {
     std::string stem = uiFile.substr(3); // without "ui/"
     stem = stem.substr(0, stem.size() - 3);
     std::replace(stem.begin(), stem.end(), '/', '_');
-    return pathOf(project) / "art" / "ui" / "samples" / pathOf(stem + (set.empty() ? "" : "." + set) + ".values");
+    return stem;
 }
 
-// The screen's value sets by name, "" (<screen>.values) first
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set) {
+    if (uiFile.empty()) return {};
+    return pathOf(project) / "art" / "ui" / "samples" / pathOf(screenStem(uiFile) + (set.empty() ? "" : "." + set) + ".values");
+}
+
 std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile) {
     std::vector<std::string> sets;
     const std::filesystem::path base = valuesPath(project, uiFile, {});
@@ -182,14 +185,13 @@ Values readValues(const std::filesystem::path& path) {
     return values;
 }
 
-} // namespace
-
 int focusCheck(const std::string& project, const std::string& only) {
     DesignerHost host;
     host.assets = pathOf(project) / "assets";
     host.quiet = true;
     std::vector<std::string> files;
     host.loadStrings(gameLanguage(project, gameLanguages(host)));
+    host.loadBindings();
     std::error_code ec;
     for (const auto& module : std::filesystem::directory_iterator(pathOf(project) / "modules", ec)) host.moduleAssets.push_back(module.path() / "assets");
     listAssets(host.assets / "ui", "ui/", {".ui"}, true, files);

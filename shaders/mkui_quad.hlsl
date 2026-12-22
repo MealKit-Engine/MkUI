@@ -14,7 +14,7 @@ struct Quad // 112 bytes
     uint color0;     // fill (gradient start), RGBA8 straight alpha
     uint color1;     // gradient end / image brightness
     uint strokeColor;
-    uint flags;      // 0-3 kind (0 shape, 1 image, 2 text, 3 shadow), 4-5 fill (0 solid, 1 linear, 2 radial),
+    uint flags;      // 0-3 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask,
                      // 16-31 horizontal shear (signed, 1/10000; x -= shear * y before rotation)
     float strokeWidth;
     float rotation;  // radians (around the box center)
@@ -74,6 +74,39 @@ float roundBox(float2 p, float2 half, float4 r)
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
 }
 
+// How much of a pixel (its position on the screen) the quad's masks let through. A mask is a quad of kind 4 of the same list that draws nothing:
+// a rounded box, with fill bits 1 also a sector (gradient.x: start, gradient.y: length, radians clockwise from the top), with 2 also a
+// picture's alpha. Bits 6-15 of the flags name the quad's mask and a mask's own mask: 0 none, n = the list's entry n - 1
+float maskCoverage(uint flags, float2 screen)
+{
+    float a = 1.0;
+    uint index = (flags >> 6) & 0x3FF;
+    [loop] for (uint i = 0; i < 4 && index != 0; ++i)
+    {
+        Quad m = quads[quadOffset + index - 1];
+        index = (m.flags >> 6) & 0x3FF;
+        float2 half = m.rect.zw * 0.5;
+        float2 off = screen - m.rect.xy - half;
+        float s = sin(m.rotation), co = cos(m.rotation);
+        float2 p = float2(off.x * co + off.y * s, off.y * co - off.x * s);
+        a *= saturate(0.5 - roundBox(p, half, m.radii));
+        uint kind = (m.flags >> 4) & 0x3;
+        if (kind == 1)
+        {
+            float middle = m.gradient.x + m.gradient.y * 0.5, h = abs(m.gradient.y) * 0.5;
+            float2 dir = float2(sin(middle), -cos(middle)), edge = float2(sin(h), cos(h));
+            float2 q = float2(abs(p.x * dir.y - p.y * dir.x), dot(p, dir)); // across the middle, along it
+            a *= saturate(0.5 - length(q - edge * max(dot(q, edge), 0.0)) * sign(edge.y * q.x - edge.x * q.y));
+        }
+        else if (kind == 2)
+        {
+            float2 uv = lerp(m.uv.xy, m.uv.zw, saturate((p + half) / max(m.rect.zw, 1e-3)));
+            a *= imageAtlas.SampleLevel(linearClamp, uv, 0).a;
+        }
+    }
+    return a;
+}
+
 float4 PSMain(VSOutput input) : SV_Target
 {
     Quad q = quads[input.quad];
@@ -81,6 +114,8 @@ float4 PSMain(VSOutput input) : SV_Target
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
     uint kind = q.flags & 0xF;
+    if (kind == 4) discard; // a mask
+    float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;
     float2 box01 = (input.local + half) / max(q.rect.zw, 1e-3);
     float d = roundBox(input.local, half, q.radii);
@@ -91,7 +126,7 @@ float4 PSMain(VSOutput input) : SV_Target
         float blur = max(q.softness, 0.5);
         float a = 1.0 - smoothstep(-blur, blur, d);
         float4 c = unpack(q.color0);
-        return float4(c.rgb, 1.0) * (c.a * a);
+        return float4(c.rgb, 1.0) * (c.a * a * masked);
     }
     if (kind == 2) // text (SDF, 0.5 = edge)
     {
@@ -104,9 +139,9 @@ float4 PSMain(VSOutput input) : SV_Target
         {
             float o = saturate(inside + 0.5 + q.strokeWidth) - a;
             float4 k = unpack(q.strokeColor);
-            return float4(c.rgb * c.a * a + k.rgb * k.a * o, c.a * a + k.a * o);
+            return float4(c.rgb * c.a * a + k.rgb * k.a * o, c.a * a + k.a * o) * masked;
         }
-        return float4(c.rgb, 1.0) * (c.a * a);
+        return float4(c.rgb, 1.0) * (c.a * a * masked);
     }
 
     float4 fill;
@@ -148,5 +183,5 @@ float4 PSMain(VSOutput input) : SV_Target
     float4 stroke = unpack(q.strokeColor);
     float3 rgb = fill.rgb * fill.a * inner + stroke.rgb * stroke.a * strokeCoverage;
     float alpha = fill.a * inner + stroke.a * strokeCoverage;
-    return float4(rgb, alpha);
+    return float4(rgb, alpha) * masked;
 }

@@ -8,6 +8,10 @@
 // What the runtime asks of the program that uses it (the engine's mealkit/ui/ glue). Files are asset paths ("ui/hud.ui", "fonts/a.ttf").
 namespace mkui {
 
+// What Host::actionInputs answers for an action bound like in the engine's input.bindings (kind Button, Axis, Axis2, Delta, Delta2; empty
+// is Button): the first key of a button, the pair of an axis, W A S D of a move, or the first mouse word; a gamepad's button or stick
+std::string bindingInputs(std::string_view kind, std::string_view keys, std::string_view mouse, std::string_view pad, bool gamepad);
+
 enum class LogLevel : u8 { Info, Warn };
 enum class AtlasKind : u8 { Glyphs, Images }; // glyph SDF (1 byte per pixel), UI images (RGBA 4 bytes)
 inline constexpr u32 kAtlasSize = 2048;       // both atlases are kAtlasSize × kAtlasSize
@@ -21,6 +25,10 @@ public:
     virtual void log(LogLevel level, const std::string& message) = 0;
     // String table text for a key (the key itself if there's no table). The reference stays valid until the next call
     virtual const std::string& text(const std::string& key) = 0;
+    // What is bound to a game action on the device used last, for "<action:confirm>" in texts: "key.E", "mouse.Left", "pad.A", several
+    // with spaces between ("key.W key.A key.S key.D"), empty when nothing is. false if there is no such action. Asked again every
+    // frame, so a text follows the device and the player's bindings
+    virtual bool actionInputs(const std::string& /*action*/, std::string& /*inputs*/) { return false; }
     // PNG/JPEG → RGBA8. false if it can't be decoded
     virtual bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) = 0;
     // Copies pixels into an atlas region (no-op when there's nothing to draw with: layout-only use)

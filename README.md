@@ -6,7 +6,8 @@ Game screen UI runtime, part of the [MealKit](https://github.com/MealKit-Engine/
 
 Screens are text files (`.ui`, `@format ui 1`) that merge in git: a board with frames, text and images, Flex/Grid layout,
 named styles, multi-style text with SDF glyphs, SDF shapes (radii, strokes, gradients, shadows), widgets (buttons, toggles, sliders,
-selects, lists, scroll, text inputs), keyboard/gamepad focus, themes, components and world-space UI. Values are bound one
+selects, long lists, scroll, text inputs, tooltips, drag and drop), keyboard/gamepad focus and button prompts, safe areas and layouts per
+screen shape, keyframe animations, themes, components and world-space UI. Values are bound one
 way to view models through a `Binder` the host implements; input widgets write back and fire actions.
 
 The library includes no engine header. The host implements `mkui::Host` (files, log, string table, image decoding,
@@ -54,6 +55,20 @@ state, `key`/`content` together, one widget). A style used twice applies once. F
 only build on theme styles. A state line from a style (`on hover fill`) still beats the node's plain `fill` while hovered.
 Styles apply only where they are named, and `id`/`set` lines can't be in one. `set <child> style <name>` works on a `use`.
 
+## Screens, prompts and interaction
+
+| Lines | What they do |
+|---|---|
+| `<action:confirm>` in a text | The key or button bound to that action on the device used last (`Host::actionInputs`; `mkui::bindingInputs` picks it out of a binding). Drawn as a keycap, or as the theme's `prompt <input> <picture or text>` (`prompt pad.A ui/prompts/a.png`) |
+| `safeArea`, `bleed` | The children stay out of `Viewport::safe` (notch, system bars) and `System::setSafeMargin` (TV edges); a `bleed` child goes to the edges all the same |
+| `at portrait\|landscape\|ultrawide\|aspect <op> <n> <property line>` | The line applies while the screen has that shape (width / height; portrait below 1, ultrawide from 2.3). On the board, `at portrait size 1080 1920` changes the reference size |
+| `virtual` | On a `list` in a `scroll` area: only the rows in view are made. Rows must have one size |
+| `tooltip <frame> [key or text]` | Shows that frame beside the node after 0.4 s under the pointer or the focus; `{tooltip}` in it is the text |
+| `drag <group> [field]`, `drop <group> <action>` | Carries a node to a `drop` node of the group (mouse, touch, gamepad). The action has `dragNode`, `dragIndex` and `dragScreen`. Looks: `on dragged`, `on drop` |
+| `sweep <0..1>`, `sweepField <field> [range a b]`, `sweepFrom <degrees> [back]` | How much of the node's shape or picture is drawn around its center: cooldowns, progress rings |
+| `clip round`, `mask <picture>` | Cuts children to the rounded corners; shows the node and its children through a picture's alpha |
+| `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
+
 ## Drawing
 
 Two ways (`mkui/Draw.h`):
@@ -61,6 +76,8 @@ Two ways (`mkui/Draw.h`):
 - **SDF quads** (what MealKit does): one instanced draw of 6 vertices per `mkui::Quad` with the reference shader
   `shaders/mkui_quad.hlsl` (HLSL; DXC also compiles it to SPIR-V). Per-pixel rounded corners, borders, gradients, blurred
   shadows and SDF text.
+  `sweep`, `clip round` and `mask` are entries at the front of the list that draw nothing themselves; bits 6-15 of a quad's flags name
+  its mask (`mkui/Ui.h`). A renderer with an older copy of the shader draws those quads whole.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).
@@ -87,6 +104,11 @@ Engines with their own reflection implement `mkui::Binder` instead (MealKit bind
 
 `mkui/Source.h` edits `.ui` text while keeping comments and order (what an editor uses).
 
+`mkui/AnimationSource.h` does the same for `animate` blocks.
+
+`mkui/Raster.h` draws the quads on the CPU with the math of the reference shader, the same picture on every PC, and `mkui/Check.h` uses it
+to measure text size and contrast and to compare a screen with an earlier picture. For tools, not for games.
+
 ## MkUI Designer
 
 `tool/` builds the **MkUI** program (SDL3 + Dear ImGui), which edits a project's `assets/ui/*.ui` without an engine: the
@@ -99,9 +121,22 @@ files the game reads as they are.
   color, radius, opacity, text content, font size, font and image pickers (`assets/fonts`, `assets/ui`, `assets/textures`)
   and behaviour (button, toggle, slider, list, scroll, text input with their words). `$token` values show as text.
   **Styles** picks the node's styles; the other rows show the value the node ends up with, and editing one writes the node's
-  own line. Style blocks themselves are edited in **Source** (theme styles in `theme.ui` with a text editor).
+  own line. The button at the end of a color row picks a theme color. A screen's own style blocks are edited in **Source**, the
+  theme's in **Theme**.
+- **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
+  in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
+  buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
+- **Cut, Copy, Paste, Duplicate** (Ctrl+X, C, V, D) and **Wrap in frame** (Ctrl+G) work in the tree and the preview. The clipboard holds
+  plain `.ui` text with the file's styles and animations the nodes use, so it pastes into another screen. Copies get new names, and
+  lines naming another copied node (`thumb`, `focusUp`...) follow. In the tree, nodes are dragged to another place or parent; one that gets
+  a free parent stays where it was drawn.
+- **Theme** edits `ui/theme.ui`: colors, numbers, shadows (with layers), styles (the same rows as Properties), gradients, fonts and
+  pictures. The screen follows while a value is dragged. The number at the end of a row is how often it is used: click it for the places
+  (a click opens the screen at that node), to rename it in the theme and every screen at once, or to remove it when nothing
+  uses it. Renaming needs saved files, can't be undone and is refused when a module's screen uses the name. Other open work keeps the
+  theme's unsaved edits; Ctrl+S saves the screen and the theme.
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
-  theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), Shift snaps to 10 units, one drag is one undo step. With
+  theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), smart guides snap to the edges, centers and equal gaps of the nodes beside it and to the parent (Ctrl: off for this drag, **View > Smart guides**: off), Shift snaps to 10 units, one drag is one undo step. With
   **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**; the arrow keys, Enter and Esc or a
   gamepad (D-pad or left stick, A, B) move the focus as in the game. Orange boxes are cut text.
   **View > Show gamepad focus** draws where each direction leads from every widget (from the one under the mouse alone), with the
@@ -109,8 +144,14 @@ files the game reads as they are.
   costs: nodes, quads and CPU time.
   The row above the picture shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
   Pressed, Focus, Disabled or On state without touching it.
+  The resolution list has an ultrawide screen and phones with a notch; what they cover is tinted red (**View > Show covered edges**). A drag
+  or resize changes the `at` line that is active on the chosen screen. **View > Gamepad prompts** shows `<action:name>` as on a gamepad;
+  the bindings come from `assets/input.bindings`.
+- **Timeline** (beside Problems) edits `animate` blocks of the screen: a track per property, keys that are dragged, added with a double
+  click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
+  play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
-  area: the same set as the MealKit editor) and the project's components (`use` nodes) into the selected container or
+  area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
   mouse when its children are free). **Make component** moves a selected frame into `ui/components/<name>.ui` and leaves a `use`;
   **Edit component** opens the file behind a `use`. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
@@ -123,6 +164,15 @@ files the game reads as they are.
   `<project>/art/ui/samples/<screen>.values`, a named set `<screen>.<set>.values` beside it (not shipped); **+** saves the
   values on screen as a new set. **Everything on** shows the made-up defaults, so every part of the screen at once; it is what a
   screen without saved values starts with, and it is read-only once there are sets.
+- **Checks** (a tab beside Preview) shows the screen in every resolution, language and value set at once (ultrawide and phones only for screens
+  with `at` or `safeArea` lines). Marked are texts that are cut or
+  run over the edge, and on a 1920×1080 screen texts under 18 px or with too little contrast (WCAG: 4.5, 3 from 24 px). Contrast is
+  measured against what is drawn under the letters; where the game shows through, the list says between which values it depends on
+  the game. A click on a picture shows that view in the preview, a click on a problem selects the node, right-click **Allow this** when it
+  is meant to be like that. The numbers and what is allowed are in `<project>/art/ui/checks.txt`.
+- **Changed pictures** (in Checks) compares the screens with their approved pictures, `<project>/art/ui/approved/*.png`: which nodes changed,
+  and approved, now and the difference one over the other. **Approve** makes today's picture the approved one. A screen is expected to have one
+  per value set in the game's language on a 1920×1080 screen; right-click any other view to approve that too.
 - **From a running game** (bottom of Values): a game or editor of the same project started with the live connection
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
   bound to this screen, **Follow** keeps copying twice a second. Saved `.ui` files reload in the running game by themselves.
@@ -132,9 +182,15 @@ files the game reads as they are.
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects and files (unsaved edits are asked about first) and opens this one in the editor or another tool. The status bar at the bottom shows unsaved work, problems, the open file, live connections and the selected node.
 
 ```
-MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-4] [--frames N --capture shot.png]
+MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
 MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
+MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
+MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
+MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures
 ```
+
+`--image-check` writes changed pictures and their differences to `<project>/build/ui-check` (`--out <folder>`). A view without an approved
+picture is listed and doesn't fail.
 
 The preview is close to the engine's SDF look but not the same (linear shadow falloff, image brightness not applied, a
 fixed glyph edge). The MealKit editor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
@@ -162,7 +218,7 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 
 ## The XAML-like layer (MealKit ROADMAP "UI 2", built)
 
-Implemented in `src/Document.cpp` and `src/Ui.cpp` (see `tests/UiTests.cpp`): named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`); component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb).
+Implemented in `src/Document.cpp` and `src/Ui.cpp` (see `tests/UiTests.cpp`): named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`); component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb). Later additions are in "Screens, prompts and interaction".
 Own format; no `.xaml` compatibility is promised.
 
 Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), Fluent UI System Icons (MIT), Pretendard (OFL-1.1), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).

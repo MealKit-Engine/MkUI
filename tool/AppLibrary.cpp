@@ -45,20 +45,16 @@ void App::dropNode(SourceNode node, float lx, float ly) {
 }
 
 void App::insertNode(SourceNode node, const Path* parent, const float* pos) {
-    if (m_source.root.children.empty() || !m_sourceError.empty() || m_source.exported) return;
-    // Names unique in the file, the subtree's own names included
-    struct Rename {
-        const Source& source;
-        std::vector<std::string> taken;
-        void run(SourceNode& n) {
-            std::string name = uniqueName(source, n.name);
-            for (int k = 2; std::find(taken.begin(), taken.end(), name) != taken.end(); ++k) name = uniqueName(source, n.name + std::to_string(k));
-            taken.push_back(name);
-            n.name = name;
-            for (SourceNode& c : n.children) run(c);
-        }
-    } rename{m_source, {}};
-    rename.run(node);
+    std::vector<SourceNode> one;
+    one.push_back(std::move(node));
+    insertNodes(std::move(one), parent, pos);
+}
+
+void App::insertNodes(std::vector<SourceNode> nodes, const Path* parent, const float* pos, const std::vector<SourceItem>* pasted) {
+    if (nodes.empty() || m_source.root.children.empty() || !m_sourceError.empty() || m_source.exported) return;
+    const SourceNode* selected = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
+    const bool beside = pasted && selected && writeNodeText(*selected) == writeNodeText(nodes.back()); // copy and paste without selecting another place
+    makeNamesUnique(m_source, nodes);
     Path into;
     u32 at = 0xFFFFFFFFu;
     if (parent) {
@@ -66,19 +62,49 @@ void App::insertNode(SourceNode node, const Path* parent, const float* pos) {
         if (!p) return;
         std::string layout;
         if (pos && !getStyledProperty(*p, "layout", m_doc, m_theme, layout)) // free layout: where it was dropped
-            setProperty(node, "pos", std::to_string(static_cast<int>(std::lround(pos[0]))) + " " + std::to_string(static_cast<int>(std::lround(pos[1]))));
+            setProperty(nodes[0], "pos", wholePair(pos[0], pos[1]));
         into = *parent;
-    } else if (m_hasSelection) {
-        const SourceNode* sel = findNode(m_source, m_selected);
-        if (sel && isContainer(*sel, m_doc, m_theme)) into = m_selected;
+    } else if (selected) {
+        if (m_also.empty() && !beside && isContainer(*selected, m_doc, m_theme)) into = m_selected;
         else if (!m_selected.empty()) {
-            into.assign(m_selected.begin(), m_selected.end() - 1);
-            at = m_selected.back() + 1;
+            const std::vector<Path> all = selectedNodes();
+            const Path& last = all.back();
+            into.assign(last.begin(), last.end() - 1);
+            at = last.back() + 1;
         }
     }
+    std::string value;
+    const SourceNode* target = findNode(m_source, into);
+    if (pasted && target && !getStyledProperty(*target, "layout", m_doc, m_theme, value)) { // moved along until none covers a node that is there
+        const auto place = [&](const SourceNode& n) {
+            const std::vector<float> v = getStyledProperty(n, "pos", m_doc, m_theme, value) ? numbers(value) : std::vector<float>{0.0f, 0.0f};
+            return v.size() == 2 ? v : std::vector<float>{};
+        };
+        std::vector<std::vector<float>> taken, own;
+        for (const SourceNode& c : target->children) taken.push_back(place(c));
+        for (const SourceNode& n : nodes) own.push_back(place(n));
+        float shift = 0.0f;
+        const auto covers = [&] {
+            for (const std::vector<float>& o : own)
+                for (const std::vector<float>& t : taken)
+                    if (!o.empty() && !t.empty() && std::fabs(o[0] + shift - t[0]) < 1.0f && std::fabs(o[1] + shift - t[1]) < 1.0f) return true;
+            return false;
+        };
+        while (covers()) shift += 20.0f;
+        for (size_t i = 0; shift > 0.0f && i < nodes.size(); ++i)
+            if (!own[i].empty()) setProperty(nodes[i], "pos", wholePair(own[i][0] + shift, own[i][1] + shift));
+    }
+    if (pasted && target && getStyledProperty(*target, "layout", m_doc, m_theme, value)) // the layout places them now
+        for (SourceNode& n : nodes)
+            if (!getStyledProperty(n, "absolute", m_doc, m_theme, value)) removeProperty(n, "pos");
     snapshot();
-    m_selected = addNode(m_source, into, at, std::move(node));
-    m_hasSelection = true;
+    if (pasted) addBlocks(m_source, *pasted, &m_theme);
+    std::vector<Path> made;
+    for (SourceNode& n : nodes) {
+        made.push_back(addNode(m_source, into, at, std::move(n)));
+        if (at != 0xFFFFFFFFu) ++at;
+    }
+    selectAll(std::move(made));
     sourceEdited();
 }
 
@@ -110,7 +136,7 @@ bool App::makeComponent(const std::string& name) {
         return false;
     }
     out.close();
-    m_history.push(before);
+    pushUndo(before);
     sourceEdited();
     scanFiles();
     notify(trf("Component %s (save the screen to keep the use)", asset.c_str()));
@@ -196,20 +222,33 @@ void App::drawNameDialog() {
         if (m_nameDialog == 2 && m_hasSelection)
             if (const SourceNode* n = findNode(m_source, m_selected)) std::snprintf(m_nameInput, sizeof m_nameInput, "%s", n->name.c_str());
         if (m_nameDialog != 2) m_nameInput[0] = 0;
+        if (m_nameDialog == 5) std::snprintf(m_nameInput, sizeof m_nameInput, "%s", m_renameFrom.c_str());
     }
     static int kind = 0;
     if (m_nameDialog) kind = m_nameDialog, m_nameDialog = 0;
     if (!ImGui::BeginPopupModal((std::string(tr("Name")) + "###name").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted(kind == 1   ? tr("New screen in assets/ui/ (letters, digits, _ and -)")
                            : kind == 2 ? tr("Component file in assets/ui/components/")
+                           : kind == 4 ? tr("Name in the theme (letters, digits, _ - and .)")
+                           : kind == 5 ? tr("The new name is written in the theme and in every screen that uses it, and those files are saved")
                                        : tr("A situation this screen is seen in, like tagger or paused: starts as a copy of the values shown now"));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText("##name", m_nameInput, sizeof m_nameInput, ImGuiInputTextFlags_EnterReturnsTrue);
-    const bool ok = validName(m_nameInput);
+    bool ok = kind >= 4 ? validThemeName(m_nameInput) : validName(m_nameInput);
+    if (kind >= 4 && ok && themeNameTaken(m_themeEntries, m_nameKind, m_nameInput)) {
+        ok = false;
+        if (kind == 4 || m_renameFrom != m_nameInput) ImGui::TextColored(mkkit::warning(), "%s", tr("The theme has this name already"));
+    }
+    if (kind == 5 && (m_text != m_savedText || themeDirty())) {
+        ok = false;
+        ImGui::TextColored(mkkit::warning(), "%s", tr("Save your edits first (Ctrl+S)"));
+    }
     ImGui::BeginDisabled(!ok);
-    if (mkkit::actionButton(kIconAdd, tr("Create"), {.primary = true, .iconFont = iconFont}) || (enter && ok)) {
+    if (mkkit::actionButton(kind == 5 ? kIconEdit : kIconAdd, kind == 5 ? tr("Rename") : tr("Create"), {.primary = true, .iconFont = iconFont}) || (enter && ok)) {
         if (kind == 1) newScreen(m_nameInput);
         else if (kind == 2) makeComponent(m_nameInput);
+        else if (kind == 4) addTheme(m_nameKind, m_nameInput);
+        else if (kind == 5) renameTheme(m_nameKind, m_renameFrom, m_nameInput);
         else newValueSet(m_nameInput);
         ImGui::CloseCurrentPopup();
     }

@@ -24,6 +24,10 @@ struct Action {
     std::string field;  // input widgets: the changed view model field
     i32 listIndex = -1; // inside a list, which item it is
     bool dragging = false; // dragging a slider with the mouse (fires once more with dragging=false on release)
+    // A "drop" node's action: what was dropped on it (node, listIndex and screen are the drop node's)
+    std::string dragNode;
+    i32 dragIndex = -1;
+    ScreenId dragScreen = kNoScreen;
 };
 
 enum class State : u8; // mkui/Document.h
@@ -40,10 +44,12 @@ struct FrameInput {
     bool enter = false, escape = false;
     bool navigation = false; // ui.* actions below are valid (keyboard/gamepad)
     bool up = false, down = false, left = false, right = false, confirm = false, back = false;
+    bool pick = false; // picks up the focused "drag" node when confirm already does something else on it (it is a button)
 };
 
 struct Viewport {
     f32 x = 0, y = 0, width = 1, height = 1; // pixels
+    f32 safe[4] = {}; // pixels a notch, rounded corners or system bars cover at the top, right, bottom, left ("safeArea" nodes keep out)
 };
 
 // One 2D UI rectangle in back buffer pixels (112 bytes, the engine's render::UiQuad and HLSL UiQuad layout)
@@ -58,7 +64,7 @@ struct Quad {
     // shapes: border colour; glyphs: outline colour (with strokeWidth: screen px outside the edge); images with kQuadLinear:
     // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness)
     u32 strokeColor = 0;
-    u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadLinear/kQuadRadial
+    u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadLinear/kQuadRadial | mask (kQuadMaskShift)
     f32 strokeWidth = 0.0f;
     f32 rotation = 0.0f; // radians, around the box center
     f32 softness = 0.0f; // shadow blur (pixels)
@@ -67,6 +73,16 @@ struct Quad {
 static_assert(sizeof(Quad) == 112, "Quad must match the HLSL layout");
 inline constexpr u32 kQuadShape = 0, kQuadImage = 1, kQuadGlyph = 2, kQuadShadow = 3;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
+// flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
+// of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):
+//   rect, radii, rotation: a rounded box (every mask: nothing shows outside it)
+//   | kMaskSweep: and a sector around the center; gradient[0] = where it starts, gradient[1] = how far it goes, in radians clockwise from the
+//     top (negative: counterclockwise)
+//   | kMaskPicture: and the alpha of the image atlas at uv, over the box
+// Its own bits 6-15 name the mask around it. At most kMaxMaskDepth are followed
+inline constexpr u32 kQuadMask = 4, kMaskSweep = 1u << 4, kMaskPicture = 2u << 4;
+inline constexpr u32 kQuadMaskShift = 6, kMaxMasks = 1023, kMaxMaskDepth = 4;
+inline u32 quadMask(u32 flags) { return (flags >> kQuadMaskShift) & kMaxMasks; }
 // flags bits 16-31: horizontal shear as a signed 16-bit count of 1/10000 (italic text): before rotation, a point at y
 // pixels below the box centre moves x by -shear * y. 0 = none
 inline constexpr f32 kQuadShearUnit = 10000.0f;
@@ -96,6 +112,8 @@ struct NodeBox {
     bool text; // text node (layout comparison is looser by font differences)
     u32 node;  // index in the screen's Document::nodes (list rows repeat their template's index)
     bool overflow = false; // text node: the text is cut (maxLines, ellipsis) or larger than its box (editor warnings)
+    f32 fontSize = 0.0f;   // text node: its smallest letters as shaped (logical units)
+    bool disabled = false; // it or a node around it is a disabled widget
 };
 
 // Where keyboard/gamepad focus can go on a screen, for an editor and tests
@@ -126,6 +144,8 @@ public:
 
     // Rereads the theme, fonts and every open screen and clears the atlases (the host's strings/atlas target changed)
     void reload();
+    // Rereads the theme alone and lays the open screens out with it; the atlases stay (an editor changing a color while it is dragged)
+    void reloadTheme();
 
     ScreenId open(const std::string& uiPath, i32 layer = 0);
     ScreenId openWorld(const std::string& uiPath);
@@ -133,6 +153,7 @@ public:
     bool isOpen(ScreenId screen) const;
     void closeAll();
     void bind(ScreenId screen, Model viewModel); // must live while the screen is open
+    void setSafeMargin(f32 share); // a TV cuts the edges: "safeArea" nodes keep this share of the width and height free on each side (0 to 0.2)
     void setScale(f32 uiScale);
     f32 scale() const;
 
@@ -160,12 +181,16 @@ public:
     void setDraft(ScreenId screen, const std::string* text);
     // Editor preview: this Document node shows this state as if it were real (node < 0: none)
     void setPreviewState(ScreenId screen, i32 node, State state);
+    // Editor timeline: this Document node plays the named animation, stopped at this time (node < 0: none)
+    void setPreviewAnimation(ScreenId screen, i32 node, const std::string& animation, f32 seconds);
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);
     // Editor, tests: every widget focus can stop on now (visible, enabled) and where each direction leads from it
     FocusMap focusMap(ScreenId screen);
     u32 quadCount() const;
+    // Tools: for each quad of the last render, which node drew it, as an index in boxes() of its screen (one screen open)
+    const std::vector<u32>& quadBoxes() const;
     // The text the first node of that name shows after the last layout, bindings resolved (empty when there is none)
     std::string textOf(ScreenId screen, const std::string& nodeName) const;
     bool press(ScreenId screen, const std::string& nodeName);

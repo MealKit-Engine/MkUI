@@ -1,10 +1,13 @@
 #pragma once
 
 #include "PenpotServer.h"
+#include "mkui/AnimationSource.h"
+#include "mkui/Arrange.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Host.h"
 #include "mkui/Source.h"
+#include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
 
@@ -23,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct SDL_Renderer;
@@ -39,11 +43,21 @@ public:
     std::vector<std::filesystem::path> moduleAssets; // where a file that isn't in assets is looked for (the project's source modules)
     std::map<std::string, std::string> strings; // key → text of the chosen language
     std::vector<std::string> warnings;          // log lines since the screen was opened (shown in Problems)
+    std::string themeDraft;                     // the Theme panel's unsaved text, read instead of ui/theme.ui while hasThemeDraft
+    bool hasThemeDraft = false;
     bool quiet = false;                         // drops log lines (the editor's own parse of the text on every edit)
     std::vector<u8> glyphs, images;             // kAtlasSize² (R8) and kAtlasSize² × 4 (RGBA8)
     int dirty[2][4] = {{1 << 30, 1 << 30, -1, -1}, {1 << 30, 1 << 30, -1, -1}}; // changed region per atlas: x0 y0 x1 y1
 
+    bool gamepad = false;                       // which device's inputs <action:name> shows
+    struct Binding {
+        std::string kind, keys, mouse, pad;
+    };
+    std::map<std::string, Binding> bindings;    // the actions of assets/input.bindings
+
     DesignerHost();
+    void loadBindings();
+    bool actionInputs(const std::string& action, std::string& inputs) override;
     bool readFile(const std::string& path, std::string& out) override;
     u64 fileTime(const std::string& path) override;
     std::vector<std::string> listFiles(const std::string& folder, const char* extension) override;
@@ -52,6 +66,10 @@ public:
     bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) override;
     void uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) override;
     bool loadStrings(const std::string& language); // false if the file is missing (keys are shown)
+    std::filesystem::path assetFile(const std::string& path) const;
+
+private:
+    bool readStrings(const std::filesystem::path& file);
 };
 
 // The picture an image bound to a field shows until its value is set (DesignerHost draws it): not a file, so nothing is reported missing
@@ -60,6 +78,9 @@ inline constexpr const char* kPlaceholderImage = "placeholder";
 // MkUI --focus-check: every screen of the project (or the one in only) with its preview values, without a window (tool/AppValues.cpp).
 // "FOCUS ok|FAIL|off <file>: ..." per screen with widgets and value set, exit code 1 when a gamepad can't get to a widget or back
 int focusCheck(const std::string& project, const std::string& only);
+
+// MkUI --theme-check: names the project's screens use that ui/theme.ui doesn't have (exit code 1), and theme entries nothing uses
+int themeCheck(const std::string& project); // tool/AppTheme.cpp
 
 class App {
 public:
@@ -105,7 +126,8 @@ private:
     void checkExternalChange();
     void textChanged();  // m_text was edited: parse it again, give it to the preview
     void sourceEdited(); // m_source was edited: write it into m_text
-    void snapshot();
+    void snapshot();     // an undo step back to the screen and theme as they are now
+    void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText}); } // before: the screen's text
     void undo(bool redo);
     bool guardUnsaved(int next); // true if there's nothing to lose; otherwise asks and remembers what to do next
 
@@ -118,6 +140,82 @@ private:
     void drawStatusBar();
     bool canEditNode() const; // a node other than the board is selected and the source can be edited
     void deleteNode();
+
+    // Selection (tool/AppEdit.cpp): m_selected, and m_also when there are several
+    void select(Path path);
+    void selectAll(std::vector<Path> paths); // the last one is the one Properties shows
+    void toggleSelect(const Path& path);     // Shift or Ctrl + click
+    void clearSelection() { m_hasSelection = false, m_also.clear(); }
+    bool isSelected(const Path& path) const;
+    std::vector<Path> selectedNodes() const; // in file order, without the board and without nodes inside another selected one
+    void copyNodes();
+    void pasteNodes();
+    void duplicateSelection();
+    void wrapSelection();
+    void arrange(int what);        // 0-5 AlignTo, 6 distribute across, 7 distribute down
+    int movableCount() const;      // selected nodes that have a place of their own (not put there by a layout)
+    void drawArrange();            // the same as a row of buttons
+    bool canMoveTo(const Path& parent) const;
+    void moveSelection(const Path& parent, u32 at); // Tree drag: before the child that is number at now
+    int docNode(const Path& path) const;            // index in m_doc.nodes (the component's root for a use), -1 if unknown
+    bool boxOf(const Path& path, NodeBox& out) const; // where the preview draws it (the first one: list rows repeat)
+    bool designPos(const Path& path, float pos[2]) const; // its own position; false when a layout or a $token places it
+
+    // Theme panel (tool/AppTheme.cpp)
+    struct ThemeUse {
+        std::string file; // "ui/menu.ui"
+        u32 line = 0;
+        std::string text;
+        bool module = false; // a source module's screen: listed, never changed
+    };
+    bool themeDirty() const { return m_themeText != m_themeSaved; }
+    void loadThemeFile();
+    void themeEdited(); // m_themeText changed: read it again and show the screen with it
+    bool saveTheme();
+    bool saveScreen();
+    void refreshUses();
+    void drawTheme();
+    bool drawThemeUses(const ThemeEntry& e); // the count at the end of a row and its menu; true when it changed the theme
+    void drawThemeStyle(const ThemeEntry& e); // the settings of the picked style
+    void askThemeName(int dialog, ThemeKind kind, const std::string& from = {});
+    void changeTheme(std::string before);    // one undo step per drag or typed value, then themeEdited
+    void addTheme(ThemeKind kind, const std::string& name);
+    bool renameTheme(ThemeKind kind, const std::string& from, const std::string& to);
+    void goTo(const std::string& file, u32 line);
+    void refreshAssets(); // m_imageFiles, m_fontFiles
+    // A color as the file writes it: "#RRGGBB[AA]" in a color field, "$name" as the theme's color; the button at the end picks one
+    bool colorValue(const char* id, std::string& value);
+    // Checks panel (tool/AppCheck.cpp)
+    struct ChecksPanel;
+    void drawChecks();
+    void drawCheckRules();
+    void drawCheckCards();
+    void drawCheckIssues();
+    void drawCheckPictures();
+    void drawCompare();
+    void showCheckView(int card);              // the preview in that resolution and language with those values
+    void approvePictures(std::vector<int> cards); // as the screens look now
+    void closeChecks();                        // stops the work, frees the pictures
+    bool dockBeside(const char* panel) const;  // before Begin of a panel a saved layout doesn't have yet
+    void setGameLanguage(const std::string& language);
+    std::shared_ptr<ChecksPanel> m_checks;
+    // Timeline panel (tool/AppTimeline.cpp)
+    void drawTimeline(double dt);
+    bool timelineTracks(AnimationBlock& block); // the ruler and the rows of keys; true when it changed the block
+    bool timelineKey(AnimationBlock& block);    // the picked key's settings
+    void timelineWrite(const AnimationBlock& block); // into the screen or the theme; one undo step per drag or typed value
+    int timelineNode(const std::string& name) const; // index in m_doc.nodes: the selected node, else the first that plays it; -1
+    void timelinePlay(const std::string& name);      // the "play" line of the selected node
+    struct {
+        std::string name; // the animation shown
+        bool theme = false;
+        f32 time = 0.0f;
+        bool playing = false, held = false; // held: the preview shows this time instead of running
+        std::string property; // of the picked key
+        f32 keyTime = 0.0f;
+        bool picked = false, dragging = false;
+        char fresh[48] = {};
+    } m_timeline;
     mkkit::Shell m_shell;
     bool m_treeFocused = false, m_previewHovered = false; // where Delete and F act
     const char* m_treeCommand = nullptr; // picked in a tree row's right-click menu
@@ -135,8 +233,12 @@ private:
     // parent null: into the selected container, else after the selection, else at the end of the board.
     // parent given: last child of it, at pos (logical, inside parent) when its children are free
     void insertNode(SourceNode node, const Path* parent = nullptr, const float* pos = nullptr);
+    // pasted: the copied blocks; a copy of the selected node goes beside it, and nothing lands exactly on another node
+    void insertNodes(std::vector<SourceNode> nodes, const Path* parent, const float* pos, const std::vector<SourceItem>* pasted = nullptr);
     void dropNode(SourceNode node, float lx, float ly); // library item dropped on the preview at board point lx, ly
-    bool drawInspector(SourceNode& node);               // true if it changed node
+    // true if it changed node. style: node stands for this theme style (no place, text or behaviour of its own)
+    bool drawInspector(SourceNode& node, const ThemeEntry* style = nullptr);
+    void spreadEdits(const SourceNode& was); // what drawInspector just changed on the first node, on the other selected ones
     bool makeComponent(const std::string& name);
     bool newScreen(const std::string& name);
     void drawTreeNode(const SourceNode& node, Path& path);
@@ -158,11 +260,17 @@ private:
     void layoutDocks(unsigned dockspace);
 
     void renderPreview(int width, int height);
+    void drawList();     // m_list into the current target
+    void drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index); // quads under a picture mask, drawn by the CPU
+    // The "at" line that gives a node its value for this property on the preview's screen shape; nullptr without one
+    SourceItem* atLine(SourceNode& node, const char* key, std::string* value = nullptr, std::string* head = nullptr) const;
+    void setPlaced(SourceNode& node, const char* key, const std::string& value); // into that line, else the node's own
     void uploadAtlases();
     int pickNode(float x, float y) const; // Document node under a logical point, -1 if none
     bool selectedBox(NodeBox& out) const;  // drawn box of the selected source node (the first one: list rows repeat)
     void startDrag(int kind, int handle, float mx, float my);
-    void applyDrag(float dx, float dy, bool fine); // logical units since the drag started
+    void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
+    void drawGuides(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Texture* m_target = nullptr;
@@ -175,7 +283,14 @@ private:
     std::unique_ptr<System> m_ui;
     ScreenId m_screen{};
     FocusMap m_focusMap; // of the open screen, this frame
-    bool m_showFocus = false;
+    bool m_showFocus = false, m_showSafe = true;
+    struct MaskedRun { // cached: a picture is only drawn again when its quads changed
+        SDL_Texture* texture = nullptr;
+        u64 stamp = 0;
+        int x = 0, y = 0, w = 0, h = 0;
+    };
+    std::vector<MaskedRun> m_maskedRuns;
+    u64 m_atlasStamp = 0; // counts atlas uploads
     float m_uiMs = 0.0f; // smoothed time of the runtime's update and render
     DrawList m_list;
     ValueModel m_model; // fake view model built from m_fields and m_values
@@ -215,17 +330,60 @@ private:
     Theme m_theme;            // the project's, as read with m_doc (its styles show in the properties)
     std::vector<Path> m_docPaths;
     Path m_selected;
+    std::vector<Path> m_also; // the other selected nodes; empty without a selection
+    struct Edit { // one change drawInspector made
+        std::string key, value;
+        bool removed = false;
+    };
+    std::vector<Edit> m_edits;
+    int m_arrangePick = -1; // the button of drawArrange pressed this frame
+    struct { // a row of the Tree the dragged nodes were let go on
+        Path parent;
+        u32 at = 0;
+        bool set = false;
+    } m_treeDrop;
+    Path m_pressed;            // pressed inside a selection of several: a click without a drag selects it alone
+    bool m_hasPressed = false;
     bool m_hasSelection = false;
     char m_newProperty[128] = {};
     bool m_inspectorActive = false;                      // an inspector edit is under way (its undo step is pushed)
     std::vector<std::string> m_imageFiles, m_fontFiles; // pickers: assets/ui + assets/textures pictures, assets/fonts
     double m_assetListTime = -10.0;
-    int m_nameDialog = 0; // 1 new screen, 2 make component, 3 new value set (popup asking for a name)
+    int m_nameDialog = 0; // 1 new screen, 2 make component, 3 new value set, 4 new theme entry, 5 rename a theme entry (popup asking for a name)
     char m_nameInput[64] = {};
     char m_fileSearch[128] = {}; // Files panel filter (Ctrl+F)
     bool m_focusFileSearch = false;
 
-    mkkit::History<std::string> m_history; // snapshots of the source text
+    struct Snapshot {
+        std::string text, theme;
+        bool operator==(const Snapshot&) const = default;
+    };
+    mkkit::History<Snapshot> m_history; // of the open screen and the theme together
+
+    std::string m_themeText, m_themeSaved; // ui/theme.ui as edited, as on disk
+    bool m_hasTheme = false;               // the file exists (or was just made here)
+    std::filesystem::file_time_type m_themeTime{};
+    bool m_themeExternal = false;          // changed on disk while there are edits
+    std::vector<ThemeEntry> m_themeEntries;
+    std::vector<std::string> m_themeErrors;
+    int m_themeTab = 0;                    // Colors, Numbers, Shadows, Styles, Other
+    char m_themeSearch[64] = {};
+    std::string m_themeStyle;              // the style being edited
+    bool m_themeStyleText = false;         // shown with the text settings
+    char m_newStyleLine[128] = {};
+    ThemeKind m_nameKind = ThemeKind::Color; // name dialogs 4 (new entry) and 5 (rename)
+    std::string m_renameFrom;
+    struct UseFile {
+        std::filesystem::file_time_type time{};
+        std::string text;
+        std::vector<ThemeRef> refs;
+        bool module = false;
+    };
+    std::map<std::string, UseFile> m_useFiles;
+    std::map<std::pair<ThemeKind, std::string>, std::vector<ThemeUse>> m_uses;
+    bool m_usesDirty = true;
+    double m_usesTime = -10.0;
+    u32 m_goToLine = 0; // select what is on this line once the file asked for is open
     std::string m_lastSnapshot;
     bool m_textActive = false;
 
@@ -234,7 +392,16 @@ private:
     State m_state = State::Normal; // the state m_stateNode is shown in
     int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels
-    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan
+    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan, 4 select what is inside a rectangle
+    struct DragItem {
+        Path path;
+        float x, y; // its position when the drag began
+    };
+    std::vector<DragItem> m_dragItems;
+    Box m_dragBox, m_dragParent;   // drawn, when the drag began: around the dragged nodes, and their parent
+    std::vector<Box> m_dragOthers; // the nodes beside them
+    bool m_guides = true;
+    Snap m_snap;                   // the guides the drag is on now
     int m_handle = 0;        // resize: 1 left 2 right 4 top 8 bottom
     bool m_dragArmed = false; // a move starts only after the mouse went a few pixels
     float m_dragStart[2] = {}, m_startPos[2] = {}, m_startSize[2] = {};

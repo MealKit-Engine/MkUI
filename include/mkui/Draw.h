@@ -41,7 +41,8 @@ struct DrawList {
     void clear() { vertices.clear(), indices.clear(), commands.clear(); } // keeps capacity: a steady frame allocates nothing
 };
 
-// Replaces out with the triangles of the quads (in order; consecutive quads with the same texture and clip share a command)
+// Replaces out with the triangles of the quads (in order; consecutive quads with the same texture and clip share a command).
+// Rounded and sweep masks cut the triangles (a hard edge); a picture mask only cuts to its box
 void tessellate(const Quad* quads, size_t count, DrawList& out);
 inline void tessellate(const std::vector<Quad>& quads, DrawList& out) { tessellate(quads.data(), quads.size(), out); }
 

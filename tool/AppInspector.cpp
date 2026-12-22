@@ -5,17 +5,35 @@
 namespace mkui::tool {
 
 // Returns true if node changed (the caller writes it back into the text once)
-bool App::drawInspector(SourceNode& node) {
+bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     bool changed = false;
     std::string value;
-    auto set = [&](const char* key, const std::string& v) { setProperty(node, key, v), changed = true; };
-    auto unset = [&](const char* key) { changed |= removeProperty(node, key); };
+    m_edits.clear();
+    auto set = [&](const char* key, const std::string& v) { setProperty(node, key, v), m_edits.push_back({key, v, false}), changed = true; };
+    auto unset = [&](const char* key) {
+        if (!removeProperty(node, key)) return;
+        m_edits.push_back({key, "", true});
+        changed = true;
+    };
+    // With several nodes selected the rows show the first one's values; a row the others differ in is marked
+    std::vector<const SourceNode*> others;
+    if (!style)
+        for (const Path& p : m_also)
+            if (const SourceNode* o = findNode(m_source, p)) others.push_back(o);
+    auto label = [&](const char* text, const char* key) {
+        std::string own, other;
+        const bool has = getStyledProperty(node, key, m_doc, m_theme, own);
+        const bool differs = std::any_of(others.begin(), others.end(), [&](const SourceNode* o) {
+            return getStyledProperty(*o, key, m_doc, m_theme, other) != has || (has && other != own);
+        });
+        return form::label(differs ? (std::string("* ") + text).c_str() : text, differs ? tr("The selected nodes differ here. A new value goes to all of them") : nullptr);
+    };
     // What the node ends up with (its styles under its own lines). set and unset only touch its own lines
     auto get = [&](const SourceNode& n, const char* key, std::string& v) { return getStyledProperty(n, key, m_doc, m_theme, v); };
-    auto combo = [&](const char* label, const char* key, const char* const* options, size_t count) {
+    auto combo = [&](const char* name, const char* key, const char* const* options, size_t count) {
         std::string v;
         const bool has = get(node, key, v);
-        form::label(label);
+        label(name, key);
         if (ImGui::BeginCombo((std::string("##") + key).c_str(), has ? v.c_str() : tr("(default)"))) {
             if (ImGui::Selectable(tr("(default)"), !has) && has) unset(key);
             for (size_t i = 0; i < count; ++i)
@@ -23,11 +41,11 @@ bool App::drawInspector(SourceNode& node) {
             ImGui::EndCombo();
         }
     };
-    auto number = [&](const char* label, const char* key, float fallback, float speed, float lo, float hi, const char* format) {
+    auto number = [&](const char* name, const char* key, float fallback, float speed, float lo, float hi, const char* format) {
         std::string v;
         const bool has = get(node, key, v);
         std::vector<float> n = has ? numbers(v) : std::vector<float>{fallback};
-        form::label(label);
+        label(name, key);
         if (n.size() != 1) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s %s", key, v.c_str()); // a $token or a binding word
@@ -36,25 +54,27 @@ bool App::drawInspector(SourceNode& node) {
         if (ImGui::DragFloat((std::string("##") + key).c_str(), &n[0], speed, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) set(key, num(n[0]));
     };
     NodeBox drawn{};
-    const bool hasBox = selectedBox(drawn);
+    const bool hasBox = !style && selectedBox(drawn);
     std::string parentLayout;
     bool placedByLayout = false;
-    if (!m_selected.empty()) {
+    if (!style && !m_selected.empty()) {
         const Path up(m_selected.begin(), m_selected.end() - 1);
         if (const SourceNode* p = findNode(m_source, up)) placedByLayout = get(*p, "layout", parentLayout);
     }
 
     // ---- Layout: position, size modes, anchors
-    form::section(tr("Layout"));
-    if (placedByLayout) ImGui::TextDisabled(tr("Placed by the parent's layout (%s)"), words(parentLayout).empty() ? "" : words(parentLayout)[0].c_str());
+    if (!style || node.kind == "frame" || get(node, "size", value)) form::section(tr("Layout"));
+    if (!style && node.kind != "board") drawArrange();
+    if (style) {
+    } else if (placedByLayout) ImGui::TextDisabled(tr("Placed by the parent's layout (%s)"), words(parentLayout).empty() ? "" : words(parentLayout)[0].c_str());
     else if (node.kind != "board") {
         std::vector<float> pos = get(node, "pos", value) ? numbers(value) : std::vector<float>{0.0f, 0.0f};
         if (pos.size() == 2) {
-            form::label(tr("Position"));
+            label(tr("Position"), "pos");
             if (ImGui::DragFloat2("##pos", pos.data(), 1.0f, 0.0f, 0.0f, "%.0f")) set("pos", num(std::round(pos[0])) + " " + num(std::round(pos[1])));
         }
     }
-    if (node.kind != "board" && (node.kind != "use" || get(node, "size", value))) {
+    if (node.kind != "board" && ((node.kind != "use" && !style) || get(node, "size", value))) {
         std::vector<std::string> parts = get(node, "size", value) ? words(value) : std::vector<std::string>{};
         const bool text = node.kind == "text";
         if (parts.size() != 2)
@@ -66,7 +86,7 @@ bool App::drawInspector(SourceNode& node) {
             ImGui::PushID(axis);
             std::string& p = parts[static_cast<size_t>(axis)];
             const int mode = p == "hug" ? 1 : p == "fill" ? 2 : 0;
-            const float full = form::label(axis == 0 ? tr("Width") : tr("Height"));
+            const float full = label(axis == 0 ? tr("Width") : tr("Height"), "size");
             ImGui::SetNextItemWidth(mode == 0 ? full * 0.5f : full);
             if (ImGui::BeginCombo("##mode", modes[mode])) {
                 for (int m = 0; m < 3; ++m) {
@@ -93,7 +113,7 @@ bool App::drawInspector(SourceNode& node) {
         }
         if (sizeChanged) set("size", parts[0] + " " + parts[1]);
     }
-    if (!placedByLayout && node.kind != "board") {
+    if (!style && !placedByLayout && node.kind != "board") {
         // Anchor: 3x3 grid (which edge or center it stays attached to), with stretch/scale per axis beside it
         std::vector<std::string> c = get(node, "constraints", value) ? words(value) : std::vector<std::string>{};
         if (c.size() != 2) c = {"left", "top"};
@@ -104,7 +124,7 @@ bool App::drawInspector(SourceNode& node) {
         const char* hs[] = {"left", "center", "right"};
         const char* vs[] = {"top", "center", "bottom"};
         const float s = ImGui::GetFrameHeight() * 0.8f;
-        form::label(tr("Anchor"));
+        label(tr("Anchor"), "constraints");
         const ImVec2 start = ImGui::GetCursorScreenPos();
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) {
@@ -147,7 +167,7 @@ bool App::drawInspector(SourceNode& node) {
         const bool hasLayout = get(node, "layout", layout);
         const std::vector<std::string> parts = words(layout);
         const std::string kind = parts.empty() ? std::string() : parts[0];
-        form::label(tr("Children"));
+        label(tr("Children"), "layout");
         if (ImGui::BeginCombo("##children", hasLayout ? kind.c_str() : tr("free (pos)"))) {
             if (ImGui::Selectable(tr("free (pos)"), !hasLayout) && hasLayout) unset("layout");
             for (const char* k : {"row", "column", "grid"})
@@ -175,11 +195,18 @@ bool App::drawInspector(SourceNode& node) {
             combo(tr("Align"), "align", kAlign, std::size(kAlign));
             number(tr("Gap"), "gap", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         }
+        bool safe = get(node, "safeArea", value);
+        form::label("");
+        if (checkbox(tr("Keep out of covered edges"), &safe)) {
+            if (safe) set("safeArea", "");
+            else unset("safeArea");
+        }
+        ImGui::SetItemTooltip("%s", tr("The children stay inside the part of the screen a notch, system bars or a TV's edge doesn't cover"));
         std::string pad;
         std::vector<float> p = get(node, "padding", pad) ? numbers(pad) : std::vector<float>{0.0f};
         if (p.size() == 2) p = {p[0], p[1], p[0], p[1]};
         if (p.size() == 1) p = {p[0], p[0], p[0], p[0]};
-        form::label(tr("Padding"));
+        label(tr("Padding"), "padding");
         if (p.size() == 4) {
             if (ImGui::DragFloat4("##padding", p.data(), 0.5f, 0.0f, 10000.0f, "%.0f")) {
                 const bool same = p[0] == p[1] && p[1] == p[2] && p[2] == p[3];
@@ -196,7 +223,7 @@ bool App::drawInspector(SourceNode& node) {
     std::vector<std::string> styleNames; // what the node can name: the file's, then the theme's others
     for (const std::vector<Style>* list : {&m_doc.styles, &m_theme.styles})
         for (const Style& s : *list)
-            if (std::find(styleNames.begin(), styleNames.end(), s.name) == styleNames.end()) styleNames.push_back(s.name);
+            if (!(style && (list == &m_doc.styles || s.name == style->name)) && std::find(styleNames.begin(), styleNames.end(), s.name) == styleNames.end()) styleNames.push_back(s.name);
     std::vector<std::string> used; // from every "style" line of the node
     for (const SourceItem& item : node.items) {
         const std::vector<std::string> w = words(item.line);
@@ -208,7 +235,7 @@ bool App::drawInspector(SourceNode& node) {
     if (!styleNames.empty()) {
         std::string joined;
         for (const std::string& n : used) joined += (joined.empty() ? "" : " ") + n;
-        form::label(tr("Styles"));
+        label(tr("Styles"), "style");
         if (ImGui::BeginCombo("##styles", used.empty() ? tr("(none)") : joined.c_str(), ImGuiComboFlags_HeightLarge)) {
             for (const std::string& n : styleNames) {
                 const auto at = std::find(used.begin(), used.end(), n);
@@ -228,38 +255,39 @@ bool App::drawInspector(SourceNode& node) {
     }
     for (const char* key : {"fill", "color"}) {
         if (!get(node, key, value)) continue;
-        const char* label = key == std::string("fill") ? tr("Fill") : tr("Text color");
-        float rgba[4];
-        form::label(label);
-        if (parseHex(value, rgba)) {
-            if (colorEdit((std::string("##") + key).c_str(), rgba, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreviewHalf))
-                set(key, hex(rgba, value.size() == 9 || rgba[3] < 1.0f));
-        } else {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%s", value.c_str()); // $token
-        }
+        label(key == std::string("fill") ? tr("Fill") : tr("Text color"), key);
+        if (colorValue((std::string("##") + key).c_str(), value)) set(key, value);
     }
     if (node.kind != "board" && node.kind != "use") {
         if (!get(node, "fill", value) && node.kind == "frame") {
-            form::label(tr("Fill"));
+            label(tr("Fill"), "fill");
             if (ImGui::Button(tr("Add fill"))) set("fill", "#FFFFFF33");
         }
         if (node.kind == "frame" || node.kind == "image") number(tr("Corner radius"), "radius", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         number(tr("Opacity"), "opacity", 1.0f, 0.01f, 0.0f, 1.0f, "%.2f");
+        if (node.kind == "frame" || node.kind == "image") {
+            number(tr("Sweep"), "sweep", 1.0f, 0.005f, 0.0f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("%s", tr("How much of the shape or picture is drawn, clockwise from the top (cooldown rings). \"sweepField <field>\" takes it from the view model"));
+        }
+        if (node.kind == "frame" && (get(node, "clip", value) || get(node, "radius", value))) {
+            bool round = get(node, "clip", value) && value == "round";
+            form::label("");
+            if (checkbox(tr("Cut the children to the corners"), &round)) {
+                if (round) set("clip", "round");
+                else unset("clip");
+            }
+        }
     }
 
     // ---- Pickers: the project's fonts and pictures, read again every few seconds
     if ((node.kind == "text" || node.kind == "image") && m_time - m_assetListTime > 5.0) {
-        m_assetListTime = m_time;
-        m_imageFiles.clear();
-        m_fontFiles.clear();
-        for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg"}, true, m_imageFiles);
-        listAssets(m_host.assets / "fonts", "", {".ttf", ".otf"}, false, m_fontFiles);
+        refreshAssets();
     }
     if (node.kind == "text") {
         form::section(tr("Text"));
         std::string content;
-        if (get(node, "content", content)) {
+        if (style || !others.empty()) { // the words are each node's own
+        } else if (get(node, "content", content)) {
             ImGui::SetNextItemWidth(-1);
             if (inputLine("##content", content)) set("content", content);
             ImGui::SetItemTooltip(tr("{field} inserts a view model value"));
@@ -267,7 +295,7 @@ bool App::drawInspector(SourceNode& node) {
         number(tr("Font size"), "fontSize", 24.0f, 0.25f, 1.0f, 1000.0f, "%.0f");
         std::string font;
         const bool hasFont = get(node, "font", font);
-        form::label(tr("Font"));
+        label(tr("Font"), "font");
         if (ImGui::BeginCombo("##font", hasFont ? font.c_str() : tr("(default)"))) {
             if (ImGui::Selectable(tr("(default)"), !hasFont) && hasFont) unset("font");
             if (m_fontFiles.empty()) ImGui::TextDisabled(tr("No .ttf or .otf in assets/fonts"));
@@ -277,7 +305,7 @@ bool App::drawInspector(SourceNode& node) {
         }
         combo(tr("Text align"), "textAlign", kTextAlign, std::size(kTextAlign));
         if (!get(node, "color", value)) {
-            form::label(tr("Text color"));
+            label(tr("Text color"), "color");
             if (ImGui::Button(tr("Set text color"))) set("color", "#FFFFFF");
         }
     }
@@ -285,7 +313,7 @@ bool App::drawInspector(SourceNode& node) {
         form::section(tr("Image"));
         std::string src;
         const bool has = get(node, "src", src);
-        form::label(tr("Image file"));
+        label(tr("Image file"), "src");
         if (ImGui::BeginCombo("##src", has ? src.c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) {
             if (m_imageFiles.empty()) ImGui::TextDisabled(tr("No pictures in assets/ui or assets/textures yet"));
             for (const std::string& f : m_imageFiles)
@@ -296,7 +324,34 @@ bool App::drawInspector(SourceNode& node) {
     }
 
     // ---- Behaviour: what the node does when the player uses it
-    if (node.kind != "board" && node.kind != "use") {
+    const auto wordsRow = [&](const char* name, const char* key, std::initializer_list<const char*> hints, const char* tip) {
+        std::string line;
+        std::vector<std::string> w = get(node, key, line) ? words(line) : std::vector<std::string>{};
+        while (w.size() > hints.size()) { // the last one takes the rest of the line (a tooltip's text)
+            w[w.size() - 2] += " " + w.back();
+            w.pop_back();
+        }
+        w.resize(hints.size());
+        const float full = label(name, key), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        bool edited = false;
+        size_t i = 0;
+        for (const char* hint : hints) {
+            if (i) ImGui::SameLine(0, gap);
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::SetNextItemWidth((full - gap * static_cast<float>(hints.size() - 1)) / static_cast<float>(hints.size()));
+            edited |= ImGui::InputTextWithHint((std::string("##") + key).c_str(), hint, w[i].data(), w[i].capacity() + 1, ImGuiInputTextFlags_CallbackResize, stringCallback, &w[i]);
+            ImGui::SetItemTooltip("%s", tip);
+            ImGui::PopID();
+            ++i;
+        }
+        if (!edited) return;
+        std::string out;
+        for (size_t n = 0; n < w.size(); ++n) // the last one keeps a space typed at its end, or the next word could never start
+            if (const std::string s = n + 1 == w.size() ? w[n] : trim(w[n]); !trim(s).empty()) out += (out.empty() ? "" : " ") + s;
+        if (trim(w[0]).empty()) unset(key);
+        else set(key, out);
+    };
+    if (!style && others.empty() && node.kind != "board" && node.kind != "use") {
         struct Kind {
             const char* key;
             const char* label;
@@ -354,9 +409,99 @@ bool App::drawInspector(SourceNode& node) {
                 for (const std::string& s : w) out += (out.empty() ? "" : " ") + (s.empty() ? std::string("-") : s);
                 set(kinds[current].key, out);
             }
+            if (key == "list") {
+                bool lazy = get(node, "virtual", line);
+                form::label("");
+                if (checkbox(tr("Long list (makes only the rows in view)"), &lazy)) {
+                    if (lazy) set("virtual", "");
+                    else unset("virtual");
+                }
+                ImGui::SetItemTooltip("%s", tr("Inside a scroll area, with rows of one size: hundreds of rows cost as much as the ones on the screen"));
+            }
+        }
+        wordsRow(tr("Tooltip"), "tooltip", {tr("Frame"), tr("Text or key")},
+                 tr("The frame that shows after pointing at this node for a moment, and what {tooltip} in it says"));
+        wordsRow(tr("Drag"), "drag", {tr("Group"), tr("Field (optional)")}, tr("The player can carry this node to nodes that take its group, while the bool field is on"));
+        wordsRow(tr("Drop"), "drop", {tr("Group"), tr("Action")}, tr("Takes nodes of this group and sends the action, with what was dropped (dragNode, dragIndex)"));
+        bool bleed = get(node, "bleed", line);
+        if (!placedByLayout) {
+            form::label("");
+            if (checkbox(tr("Goes under covered edges"), &bleed)) {
+                if (bleed) set("bleed", "");
+                else unset("bleed");
+            }
+            ImGui::SetItemTooltip("%s", tr("For a background inside a frame that keeps out of covered edges"));
         }
     }
     return changed;
+}
+
+void App::refreshAssets() {
+    m_assetListTime = m_time;
+    m_imageFiles.clear();
+    m_fontFiles.clear();
+    for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg"}, true, m_imageFiles);
+    listAssets(m_host.assets / "fonts", "", {".ttf", ".otf"}, false, m_fontFiles);
+}
+
+// Only what was changed goes over: of a pair like "pos 10 20" the one number that is new, of the styles the one that was put on
+// or taken off. A node the property means nothing to (a font size on a frame) is left alone
+void App::spreadEdits(const SourceNode& was) {
+    const auto valueOf = [this](const SourceNode& n, const std::string& key) {
+        std::string v;
+        getStyledProperty(n, key, m_doc, m_theme, v);
+        return words(v);
+    };
+    const auto isOneOf = [](const std::string& key, std::initializer_list<const char*> keys) {
+        return std::any_of(keys.begin(), keys.end(), [&](const char* k) { return key == k; });
+    };
+    for (const Path& p : m_also) {
+        SourceNode* n = findNode(m_source, p);
+        if (!n) continue;
+        const int d = docNode(p);
+        const bool placed = d > 0 && !m_doc.nodes[static_cast<size_t>(d)].absolute &&
+                            m_doc.nodes[static_cast<size_t>(m_doc.nodes[static_cast<size_t>(d)].parent)].layout != LayoutKind::None;
+        for (const Edit& e : m_edits) {
+            const bool sameKind = n->kind == was.kind;
+            bool takes = sameKind || isOneOf(e.key, {"pos", "size", "constraints"}) || (n->kind != "use" && isOneOf(e.key, {"opacity", "style"})) ||
+                         (isOneOf(e.key, {"fill", "radius"}) && isOneOf(n->kind, {"frame", "image"}));
+            if (placed && isOneOf(e.key, {"pos", "constraints"})) takes = false;
+            if (!takes) continue;
+            if (e.removed && e.key != "style") {
+                removeProperty(*n, e.key);
+                continue;
+            }
+            const std::vector<std::string> before = valueOf(was, e.key), now = words(e.value);
+            std::vector<std::string> own = valueOf(*n, e.key);
+            if (e.key == "style") {
+                std::erase_if(own, [&](const std::string& s) {
+                    return std::find(before.begin(), before.end(), s) != before.end() && std::find(now.begin(), now.end(), s) == now.end();
+                });
+                for (const std::string& s : now)
+                    if (std::find(before.begin(), before.end(), s) == before.end() && std::find(own.begin(), own.end(), s) == own.end()) own.push_back(s);
+            } else if (isOneOf(e.key, {"pos", "size", "constraints"}) && now.size() == 2) {
+                if (own.size() != 2) { // no line: what it stands for
+                    NodeBox b{};
+                    if (e.key == "pos") own = {"0", "0"};
+                    else if (e.key == "constraints") own = {"left", "top"};
+                    else if (n->kind == "text") own = {"hug", "hug"};
+                    else own = boxOf(p, b) ? words(wholePair(b.w, b.h)) : now;
+                }
+                std::vector<std::string> old = before; // the first node's row showed the same defaults
+                if (NodeBox b{}; old.size() != 2) {
+                    if (e.key == "pos") old = {"0", "0"};
+                    else if (e.key == "constraints") old = {"left", "top"};
+                    else old = was.kind == "text" ? words("hug hug") : selectedBox(b) ? words(wholePair(b.w, b.h)) : words("- -");
+                }
+                for (size_t i = 0; i < 2; ++i)
+                    if (now[i] != old[i]) own[i] = now[i];
+            } else own = now;
+            std::string line;
+            for (const std::string& w : own) line += (line.empty() ? "" : " ") + w;
+            if (line.empty()) removeProperty(*n, e.key);
+            else setProperty(*n, e.key, line);
+        }
+    }
 }
 
 void App::drawProperties() {
@@ -376,28 +521,37 @@ void App::drawProperties() {
         const bool changed = inputLine(label, value);
         if (ImGui::IsItemActivated()) m_lastSnapshot = before;
         if (changed) sourceEdited();
-        if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) {
-            m_history.push(m_lastSnapshot);
-        }
+        if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) pushUndo(m_lastSnapshot);
         return changed;
     };
-    form::label(n->kind.c_str());
-    field("##name", n->name);
-    n = findNode(m_source, m_selected);
+    if (m_also.empty()) {
+        form::label(n->kind.c_str());
+        field("##name", n->name);
+        n = findNode(m_source, m_selected);
+    } else {
+        ImGui::TextUnformatted(trf("%d nodes selected", static_cast<int>(m_also.size() + 1)).c_str());
+        ImGui::TextDisabled("%s", trf("Showing the values of %s", n->name.c_str()).c_str());
+    }
     if (n) {
         const std::string before = m_text;
+        const SourceNode was = m_also.empty() ? SourceNode{} : *n;
         if (drawInspector(*n)) {
+            if (!m_also.empty()) spreadEdits(was);
             if (!m_inspectorActive) { // one undo step per drag or pick
-                m_history.push(before);
+                pushUndo(before);
                 m_inspectorActive = true;
             }
             sourceEdited();
             n = findNode(m_source, m_selected);
         }
+        if (const int what = std::exchange(m_arrangePick, -1); what >= 0) { // not inside drawInspector: it holds the node
+            arrange(what);
+            n = findNode(m_source, m_selected);
+        }
         if (!ImGui::IsAnyItemActive()) m_inspectorActive = false;
     }
-    form::section(tr("All lines"));
-    if (!n) {
+    if (n && m_also.empty()) form::section(tr("All lines"));
+    if (!n || !m_also.empty()) {
         ImGui::EndDisabled();
         ImGui::End();
         return;
@@ -459,9 +613,7 @@ void App::drawText() {
     const std::string before = m_text;
     if (inputMultiline("##text", m_text, ImVec2(-1, -1), ImGuiInputTextFlags_AllowTabInput)) textChanged();
     if (ImGui::IsItemActivated()) m_lastSnapshot = before;
-    if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) {
-        m_history.push(m_lastSnapshot);
-    }
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_lastSnapshot != m_text) pushUndo(m_lastSnapshot);
     ImGui::End();
 }
 
@@ -472,6 +624,7 @@ void App::drawProblems() {
     if (!m_sourceError.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", m_sourceError.c_str());
     if (m_screen != kNoScreen)
         for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
+    for (const std::string& e : m_themeErrors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
     for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
     for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
     if (!m_actions.empty()) {
@@ -490,15 +643,20 @@ void App::drawUnsavedDialog() {
         else if (action == 2) openFile(std::string(m_pendingFile));
         else if (action == 3) openProject(std::string(m_pendingProject));
     };
-    switch (mkkit::unsavedDialog({"assets/" + m_file}, iconFont)) {
+    const bool screenOnly = m_pendingAction == 2; // the theme's edits stay open with the next screen
+    std::vector<std::string> files;
+    if (m_text != m_savedText) files.push_back("assets/" + m_file);
+    if (!screenOnly && themeDirty()) files.push_back(std::string("assets/") + kThemeFile);
+    switch (mkkit::unsavedDialog(files, iconFont)) {
     case mkkit::UnsavedAnswer::Save:
-        if (save()) proceed(); // else the notice says why, and the question stays
+        if (screenOnly ? saveScreen() : save()) proceed(); // else the notice says why, and the question stays
         break;
     case mkkit::UnsavedAnswer::Discard:
         m_savedText = m_text; // drop the edits
+        if (!screenOnly) m_themeSaved = m_themeText;
         proceed();
         break;
-    case mkkit::UnsavedAnswer::Cancel: m_pendingAction = 0; break;
+    case mkkit::UnsavedAnswer::Cancel: m_pendingAction = 0, m_goToLine = 0; break;
     case mkkit::UnsavedAnswer::None: break;
     }
 }

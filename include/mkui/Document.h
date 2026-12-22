@@ -23,6 +23,7 @@
 //         font Pretendard-Medium
 //         fontSize 36
 //         color #FFFFFF
+//                                  <action:confirm> in the text: the key or gamepad button bound to that action, on the device used last
 //         span 1 color $accent   ← style of numbered tag <1>…</1>
 //                                  <img:ui/icons/burn.png> in the text: that picture inline, one em tall (width by its aspect), wrapping like a syllable
 //       end
@@ -67,7 +68,8 @@ enum class TextTransform : u8 { None, Upper, Lower };
 // Show: a node's look when it appears (the screen opens, "visible" turns on), blending to the normal look. Hide: its look when it goes
 // (the screen closes, "visible" turns off), which the node or screen keeps drawing until the blend is done
 // When0..3: the conditions of the node's "when" lines, in the order they first appear (kMaxWhen of them)
-enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, When0, When1, When2, When3, Count };
+// Dragged: a "drag" node while it is being carried. Drop: a "drop" node the carried one would go to
+enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Dragged, Drop, When0, When1, When2, When3, Count };
 inline constexpr u32 kMaxWhen = 4;
 
 // "when {field} [== != < <= > >=] <value> <property line>": the line applies while the view model field holds. A field alone asks
@@ -128,13 +130,24 @@ struct TransitionRule {
 f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 
 // "animate <name>" ... "end" (in theme.ui or above a file's board): properties that run between two values over time. A node plays
-// one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it)
-enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint };
+// one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it). A property has either a line "<property> <from> <to>"
+// or keys, "key <seconds> <property> <value> [easing]": the easing is how the value gets to that key from the one before (the animation's
+// when none is given), and it stays at the last key. x, y (logical units) and scale (about the centre) move the node with everything in it,
+// rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
+enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep };
+inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep"};
+inline constexpr bool isColorProp(AnimProp p) { return p == AnimProp::Fill || p == AnimProp::Color || p == AnimProp::Tint; }
 enum class AnimLoop : u8 { Once, Repeat, PingPong };
+struct AnimKey {
+    f32 time = 0, value = 0;
+    ColorValue color;
+    Ease ease = Ease::Linear; // from the key before to this one
+};
 struct AnimTrack {
     AnimProp prop = AnimProp::Opacity;
-    f32 from = 0, to = 0;     // numbers (opacity, brightness, radius)
+    f32 from = 0, to = 0;     // numbers
     ColorValue c0, c1;        // colors (fill, color, tint)
+    std::vector<AnimKey> keys; // by time; when there are any, from/to and c0/c1 don't count
 };
 struct Animation {
     std::string name;
@@ -145,6 +158,13 @@ struct Animation {
 };
 // 0..1 along the animation after t seconds: the loop shape, then the easing
 f32 animationPhase(const Animation& a, f32 t);
+// A property after t seconds: the number, or the two colors and how far it is between them
+struct AnimValue {
+    f32 number = 0, mix = 0;
+    const ColorValue* c0 = nullptr;
+    const ColorValue* c1 = nullptr;
+};
+AnimValue animationValue(const Animation& a, const AnimTrack& track, f32 t);
 
 // "widthRatio <field> range <min> <max>" and "opacityField <field> range <min> <max>": the field's value is mapped from that range
 // to 0..1 (cut at both ends) before use
@@ -159,6 +179,15 @@ struct StateOverride {
     std::vector<std::string> lines; // property lines to override in this state (fill, stroke, radius, shadow, opacity, brightness, color, tint)
     std::string play;               // "play <name>" among the lines ("none" is the empty name)
     bool hasPlay = false;
+};
+
+// "at <portrait|landscape|ultrawide|aspect <op> <number>> <property line>": the line applies while the screen has that shape
+// (width / height). portrait: below 1, landscape: 1 and up, ultrawide: from 2.3
+struct AtRule {
+    Cmp cmp = Cmp::Lt;
+    f32 aspect = 1.0f;
+    std::vector<std::string> lines;
+    bool holds(f32 screenAspect) const;
 };
 
 struct TextStyle {
@@ -205,6 +234,17 @@ struct Node {
     Constraint ch = Constraint::Start, cv = Constraint::Start;
     f32 rotation = 0.0f; // degrees
     bool hidden = false, clip = false;
+    bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
+    std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
+    bool safeArea = false;   // children are laid out inside what the screen shows safely (notch, TV edge); the node itself still fills
+    bool bleed = false;      // a child of a safeArea node (outside its layout) that goes to the edges all the same: a background
+    std::vector<AtRule> ats; // see applyAtRules
+    // How much of the node's own shape or picture is drawn, as a share of a turn: cooldowns, progress rings. Children stay whole
+    f32 sweep = 1.0f;
+    f32 sweepFrom = 0.0f;    // degrees clockwise from the top
+    bool sweepBack = false;  // counterclockwise
+    std::string sweepField;
+    FieldRange sweepRange;
 
     LayoutKind layout = LayoutKind::None;
     bool column = false, reverse = false, wrap = false;
@@ -288,6 +328,10 @@ struct Node {
     std::string placeholderKey;       // text input: string table key shown dimmed when empty
     u32 maxLength = 64;               // text input: max character count
     bool scrollHorizontal = false;
+    bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
+    std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused
+    std::string dragGroup, dragField; // "drag <group> [field]": can be carried to a "drop" node of the group (while the field holds)
+    std::string dropGroup, dropAction; // "drop <group> <action>"
     bool slot = false;        // "slot": in a component, where the children written inside a "use" block go
     bool thumb = false;       // "thumb [widget name]": this node is the thumb of a slider or of a scroll area's bar
     std::string thumbOf;      // that widget's node name (empty: the nearest ancestor that is a slider or scroll area)
@@ -318,6 +362,7 @@ struct Document {
     std::vector<Style> styles; // this file's own (not a component's, not the theme's)
     std::vector<Param> params; // this file's own "param" lines
     std::vector<Animation> animations; // this file's own, then those of the components it uses that it does not name itself
+    bool hasAt = false; // some node has "at" lines
     std::vector<std::string> errors;
 };
 
@@ -336,7 +381,14 @@ struct MapEntry {
     std::string name, value, result; // "map <name> <value> <result>": a text "{field:map <name>}" shows the strings key (or text) of the value
 };
 
+// "prompt <input> <picture or text>": how "<action:name>" in a text shows an input (Host::actionInputs), "prompt pad.A ui/prompts/a.png".
+// Without a line the input's name is drawn as a keycap
+struct Prompt {
+    std::string input, value;
+};
+
 struct Theme {
+    std::vector<Prompt> prompts;
     std::vector<std::pair<std::string, u32>> colors;
     std::vector<MapEntry> maps;
     std::vector<std::pair<std::string, f32>> numbers;
@@ -361,5 +413,8 @@ std::vector<std::string> expandStyles(const std::vector<std::string>& lines, con
 
 // Applies one property line to a node (state overrides use this function too). false for unknown properties
 bool applyProperty(Node& node, const std::string& line, const Theme* theme, std::string* error = nullptr);
+
+// The node as its "at" lines make it on a screen of this shape (width / height)
+Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme);
 
 } // namespace mkui

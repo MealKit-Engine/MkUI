@@ -69,6 +69,34 @@ bool wrapNode(Source& source, const SourcePath& path, SourceNode frame, SourcePa
 // Moves a node under newParent at position at (after the move). Refused into its own subtree or for the board. Returns the new path
 bool moveNode(Source& source, const SourcePath& path, const SourcePath& newParent, u32 at, SourcePath* moved = nullptr);
 
+// Several nodes at once. topPaths: in file order, each once, without the board and without nodes inside another one of the list;
+// the functions below do this to their paths themselves, and give theirs back in that order
+std::vector<SourcePath> topPaths(std::vector<SourcePath> paths);
+bool removeNodes(Source& source, const std::vector<SourcePath>& paths);
+// Under newParent, in file order, before the child that is number at now (at its end: the number of children). Refused when newParent
+// is one of them or inside one. moved: their new paths
+bool moveNodes(Source& source, const std::vector<SourcePath>& paths, const SourcePath& newParent, u32 at, std::vector<SourcePath>* moved = nullptr);
+// A copy of each, after the last one with the same parent. made: the copies' paths
+bool duplicateNodes(Source& source, const std::vector<SourcePath>& paths, std::vector<SourcePath>* made = nullptr);
+// Puts frame where the first one is and all of them inside. They must have the same parent. wrapped: the frame's path
+bool wrapNodes(Source& source, const std::vector<SourcePath>& paths, SourceNode frame, SourcePath* wrapped = nullptr);
+// Renames the nodes (with their subtrees) so no name is in the file yet: button, button2, button3. Lines among them that name one
+// of them (thumb, focusUp ...) follow
+void makeNamesUnique(const Source& source, std::vector<SourceNode>& nodes);
+
+// Nodes as clipboard text: the file's own style and animate blocks they use, then the nodes
+struct CopiedNodes {
+    std::vector<SourceItem> blocks; // "style"/"animate" ... "end" lines
+    std::vector<SourceNode> nodes;
+};
+std::string writeCopied(const Source& source, const std::vector<SourcePath>& paths);
+bool parseCopied(const std::string& text, CopiedNodes& out); // false if the text isn't only blocks and at least one node
+// Adds the blocks above the board, except names the file or the theme has already
+void addBlocks(Source& source, const std::vector<SourceItem>& blocks, const Theme* theme);
+
+// The node a line of the text (from 1) belongs to. false outside the board
+bool nodeAtLine(const std::string& text, u32 line, SourcePath& out);
+
 // Turns the frame at path into a component: `component` becomes a file "board <name> <w> <h>" holding the frame's lines and
 // children, and the frame becomes "use <frame name> <componentPath>" that keeps only the lines saying where it sits
 // (isPlacementLine), which override the board's on the use. w, h: the frame's drawn size (the board size). Comments go with

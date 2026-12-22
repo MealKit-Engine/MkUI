@@ -53,6 +53,47 @@ u32 transformCp(u32 cp, TextTransform t) {
 
 } // namespace
 
+namespace {
+
+// A keycap: its text between two empty glyphs that hold the room at the sides, at least as wide as it is tall
+void shapeCap(const u32* text, size_t count, u16 runIndex, Atlas& atlas, Shaped& out) {
+    const TextRun around = out.runs[runIndex];
+    TextRun inner = around;
+    inner.size = around.size * kCapTextSize;
+    inner.letterSpacing = 0.0f;
+    inner.underline = inner.strike = false;
+    const FontMetrics& fm = atlas.metrics(around.font);
+    inner.raise = (fm.ascent - fm.descent) * (around.size - inner.size) * 0.5f; // centered in the em box, like an inline picture
+    out.runs.push_back(inner);
+    const u16 innerRun = static_cast<u16>(out.runs.size() - 1);
+    const size_t first = out.glyphs.size();
+    ShapedGlyph side;
+    side.cp = kObjectReplacement;
+    side.run = runIndex;
+    side.font = around.font;
+    out.glyphs.push_back(side);
+    f32 width = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        ShapedGlyph g;
+        g.cp = text[i];
+        g.run = innerRun;
+        g.font = inner.font;
+        g.glyph = atlas.glyph(g.font, g.cp);
+        g.advance = g.glyph.advance * inner.size;
+        g.cap = kCapInside;
+        width += g.advance;
+        out.glyphs.push_back(g);
+    }
+    side.cap = kCapInside;
+    out.glyphs.push_back(side);
+    const f32 pad = std::max(around.size * 0.24f, (around.size - width) * 0.5f) + around.size * kCapMargin;
+    out.glyphs[first].cap = static_cast<u16>(out.glyphs.size() - first);
+    out.glyphs[first].advance = pad;
+    out.glyphs.back().advance = pad + around.letterSpacing;
+}
+
+} // namespace
+
 // Resolves tags (<1>…</1>) into styles and decides font/size/width per glyph
 void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size) {
     out.runs.clear(); // clear keeps capacity: reshaping changed text allocates nothing once warm
@@ -105,6 +146,15 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                 continue;
             }
         }
+        if (cp == '<' && i + 5 < cps.size() && cps[i + 1] == 'c' && cps[i + 2] == 'a' && cps[i + 3] == 'p' && cps[i + 4] == ':') {
+            size_t j = i + 5;
+            while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
+            if (j < cps.size() && cps[j] == '>' && j > i + 5 && j - i < 64) {
+                shapeCap(&cps[i + 5], j - i - 5, stack[depth - 1], atlas, out);
+                i = j;
+                continue;
+            }
+        }
         if (cp == '<') { // <n> or </n>
             size_t j = i + 1;
             const bool closing = j < cps.size() && cps[j] == '/';
@@ -144,7 +194,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
             g.advance = g.glyph.advance * r.size + r.letterSpacing;
             if (!out.glyphs.empty()) {
                 const ShapedGlyph& prev = out.glyphs.back();
-                if (prev.font == g.font && prev.run == g.run && prev.cp != '\n' && prev.image < 0)
+                if (prev.font == g.font && prev.run == g.run && prev.cp != '\n' && prev.image < 0 && !prev.cap)
                     out.glyphs.back().advance += atlas.kerning(g.font, prev.cp, g.cp) * r.size;
             }
         }
@@ -184,10 +234,11 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
     u32 lineStart = 0, lastBreak = 0;
     f32 x = 0.0f;
     auto canBreakAfter = [&](u32 i) {
+        if (i + 1 < count && s.glyphs[i + 1].cap == kCapInside) return false; // a keycap stays whole
         if (s.glyphs[i].cp == ' ') return true;
         if (d.wrapMode != WrapMode::Syllable) return false;
         // Inline pictures break like a syllable: on either side
-        auto wide = [&](u32 k) { return s.glyphs[k].image >= 0 || isWide(s.glyphs[k].cp); };
+        auto wide = [&](u32 k) { return s.glyphs[k].image >= 0 || s.glyphs[k].cap || isWide(s.glyphs[k].cp); };
         return wide(i) || (i + 1 < count && wide(i + 1));
     };
     auto pushLine = [&](u32 begin, u32 end) {
@@ -207,6 +258,11 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
         }
         if (wrap && x + g.advance > wrapWidth + 0.01f && i > lineStart && g.cp != ' ') {
             u32 cut = lastBreak > lineStart ? lastBreak : i;
+            while (cut > lineStart && s.glyphs[cut].cap == kCapInside) --cut;
+            if (cut == lineStart) { // a keycap wider than the line runs over it
+                x += g.advance;
+                continue;
+            }
             pushLine(lineStart, cut);
             while (cut < count && s.glyphs[cut].cp == ' ') ++cut; // leading spaces of the next line are dropped
             lineStart = lastBreak = cut;
@@ -249,6 +305,7 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
         f32 w = 0.0f;
         for (u32 i = last.begin; i < end; ++i) w += s.glyphs[i].advance;
         while (end > last.begin && w + dots.advance > limit) w -= s.glyphs[--end].advance;
+        while (end > last.begin && end < s.glyphs.size() && s.glyphs[end].cap == kCapInside) w -= s.glyphs[--end].advance; // no half keycap
         s.glyphs.resize(end); // later glyphs are dropped (the following lines were already cut)
         s.glyphs.push_back(dots);
         last.end = static_cast<u32>(s.glyphs.size());

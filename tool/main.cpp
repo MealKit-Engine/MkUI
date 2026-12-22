@@ -1,8 +1,10 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
 //   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang ko|en]
 //         [--command <name>] [--palette <text>] [--frames N --capture <png>]
+//   MkUI --focus-check|--theme-check --project <project folder>
+//   MkUI [--layout-check] [--text-check] [--image-check [--approve] [--out <folder>]] --project <project folder> [--file ui/menu.ui]
 #include "App.h"
-
+#include "Checks.h"
 
 #include <mkkit/SdlApp.h>
 
@@ -20,7 +22,8 @@ namespace {
 
 int main(int argc, char** argv) {
     std::string project, file, show, values;
-    bool follow = false, focusCheck = false;
+    bool follow = false, focusCheck = false, themeCheck = false;
+    mkui::tool::CheckOptions checks;
     float zoom = 1.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     int resolution = 0;
@@ -32,6 +35,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--values") == 0 && i + 1 < argc) values = argv[++i];
         else if (std::strcmp(argv[i], "--follow") == 0) follow = true;
         else if (std::strcmp(argv[i], "--focus-check") == 0) focusCheck = true;
+        else if (std::strcmp(argv[i], "--theme-check") == 0) themeCheck = true;
+        else if (std::strcmp(argv[i], "--layout-check") == 0) checks.layout = true;
+        else if (std::strcmp(argv[i], "--text-check") == 0) checks.text = true;
+        else if (std::strcmp(argv[i], "--image-check") == 0) checks.image = true;
+        else if (std::strcmp(argv[i], "--approve") == 0) checks.image = checks.approve = true;
+        else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) checks.out = argv[++i];
         else if (std::strcmp(argv[i], "--zoom") == 0 && i + 1 < argc) zoom = std::strtof(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--resolution") == 0 && i + 1 < argc) resolution = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--version") == 0) {
@@ -39,12 +48,20 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
-    if (focusCheck) {
+    if (focusCheck || themeCheck) {
         if (project.empty()) {
-            std::printf("--focus-check needs --project <folder>\n");
+            std::printf("%s needs --project <folder>\n", focusCheck ? "--focus-check" : "--theme-check");
             return 1;
         }
-        return mkui::tool::focusCheck(project, file);
+        return focusCheck ? mkui::tool::focusCheck(project, file) : mkui::tool::themeCheck(project);
+    }
+    if (checks.layout || checks.text || checks.image) {
+        if (project.empty()) {
+            std::printf("--layout-check, --text-check and --image-check need --project <folder>\n");
+            return 1;
+        }
+        checks.only = file;
+        return mkui::tool::screenChecks(project, checks);
     }
     mkui::tool::App app;
     mkkit::SdlAppHooks hooks;

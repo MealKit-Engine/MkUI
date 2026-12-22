@@ -47,6 +47,8 @@ inline constexpr const char* kIconData = "\xEF\x9D\x9D";      // table Values
 inline constexpr const char* kIconCode = "\xEF\x8B\xAF";      // code Source
 inline constexpr const char* kIconWarning = "\xEF\xA1\xA9";   // warning Problems
 inline constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
+inline constexpr const char* kIconChecks = "\xEE\x8D\xA1";    // clipboard_task_list_ltr Checks
+inline constexpr const char* kIconTimeline = "\xEE\xB6\x83";  // timeline Timeline
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark. Same as MkRender tool/App.cpp
@@ -76,10 +78,14 @@ inline std::string trim(std::string s) {
 struct Resolution {
     const char* name;
     int w, h;
+    float safe[4] = {};  // what the device covers at the top, right, bottom, left
+    bool shape = false;  // checked only for screens that say something about the screen's shape ("at", "safeArea")
 };
 inline constexpr Resolution kResolutions[] = {
     {"1920 x 1080", 1920, 1080}, {"1280 x 720", 1280, 720}, {"2560 x 1440", 2560, 1440},
     {"1280 x 800 (16:10)", 1280, 800}, {"1080 x 1920 (portrait)", 1080, 1920},
+    {"3440 x 1440 (ultrawide)", 3440, 1440, {}, true}, {"2400 x 1080 (phone)", 2400, 1080, {0, 100, 50, 100}, true},
+    {"1080 x 2400 (phone, portrait)", 1080, 2400, {110, 0, 60, 0}, true},
 };
 
 // Glyph SDF value → alpha. The engine's shader sharpens by the drawn size (sdfScale); a fixed ramp around 0.5 is enough here
@@ -90,6 +96,20 @@ inline constexpr const char* kIconRemove = "\xEE\xAF\x90";  // subtract remove f
 inline constexpr const char* kIconRefresh = "\xEF\x84\xBD"; // arrow_clockwise
 inline constexpr const char* kIconCopy = "\xEF\x8C\xAB";    // copy
 inline constexpr const char* kIconEdit = "\xEF\x8F\x9D";    // edit
+
+inline constexpr const char* kIconPlay = "\xEF\x98\x85";    // play
+inline constexpr const char* kIconStop = "\xEF\x9C\xAA";    // stop
+inline constexpr const char* kIconDelete = "\xEF\x8D\x8C";  // delete
+inline constexpr const char* kIconOptions = "\xEF\x96\x87"; // options
+inline constexpr const char* kIconTheme = "\xEF\x96\x92";    // paint_brush Theme, pick a theme color
+inline constexpr const char* kIconAlignLeft = "\xEE\x80\xB3";   // align_left
+inline constexpr const char* kIconAlignCenter = "\xEE\x80\xA5"; // align_center_horizontal
+inline constexpr const char* kIconAlignRight = "\xEE\x80\xB9";  // align_right
+inline constexpr const char* kIconAlignTop = "\xEE\x81\x8A";    // align_top
+inline constexpr const char* kIconAlignMiddle = "\xEE\x80\xAB"; // align_center_vertical
+inline constexpr const char* kIconAlignBottom = "\xEE\x80\x9F"; // align_bottom
+inline constexpr const char* kIconSpaceAcross = "\xEE\x81\x82"; // align_space_evenly_horizontal
+inline constexpr const char* kIconSpaceDown = "\xEE\x81\x83";   // align_space_evenly_vertical
 
 inline int stringCallback(ImGuiInputTextCallbackData* data) {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
@@ -160,6 +180,19 @@ inline const Widget kWidgets[] = {
     {trn("List"), trn("Repeats its first child for every element of a list field"),
      "frame list\n  size 420 hug\n  layout column\n  gap 6\n  list items\n  frame row\n    size fill 48\n    layout row\n    align center\n"
      "    padding 0 14\n    radius 8\n    fill #FFFFFF0A\n    text rowName\n      content {name}\n      fontSize 22\n      color #FFFFFF\n    end\n  end\nend\n"},
+    {trn("Cooldown ring"), trn("A ring that closes with a float field from 0 to 1"),
+     "frame cooldown\n  size 96 96\n  radius 48\n  fill #00000066\n  frame ring\n    size 96 96\n    radius 48\n    stroke 8 #FFFFFF\n    sweepField cooldown\n  end\nend\n"},
+    {trn("Round picture"), trn("A picture cut to a circle (portrait, minimap)"),
+     "frame portrait\n  size 128 128\n  radius 64\n  clip round\n  fill #00000055\n  image portraitImage\n    size fill fill\n  end\nend\n"},
+    {trn("Item slots"), trn("A row of slots; what is in one can be dragged to another. Game code moves the item when the action arrives"),
+     "frame slots\n  size hug hug\n  layout row\n  gap 10\n  list slots\n  frame slot\n    size 84 84\n    radius 10\n    fill #00000066\n    stroke 2 #FFFFFF33\n"
+     "    drag item full\n    drop item moveItem\n    on dragged opacity 0.4\n    on drop stroke 3 #FFFFFF\n    image slotIcon\n      size fill fill\n      src {icon}\n"
+     "      visible full\n    end\n  end\nend\n"},
+    {trn("Tooltip"), trn("A box that shows by the mouse. Name it in a node's Tooltip setting"),
+     "frame tooltip\n  size hug hug\n  layout column\n  padding 8 14\n  radius 6\n  fill #101114F2\n  text tooltipText\n    content {tooltip}\n    fontSize 20\n"
+     "    color #FFFFFF\n  end\nend\n"},
+    {trn("Key prompt"), trn("The key or button of an input action, for the device in use"),
+     "text prompt\n  content <action:ui.confirm> Confirm\n  fontSize 26\n  color #FFFFFF\nend\n"},
     {trn("Scroll area"), trn("Clips its content and scrolls it with the wheel or the gamepad"),
      "frame scrollBox\n  size 420 300\n  frame scrollArea\n    size 420 300\n    scroll\n    frame content\n      size fill hug\n      layout column\n      gap 8\n    end\n  end\n"
      "  frame scrollBar\n    pos 412 0\n    size 8 300\n    radius 4\n    fill #FFFFFF14\n    frame scrollThumb\n      size 8 40\n      radius 4\n      fill #FFFFFF66\n      thumb scrollArea\n    end\n  end\nend\n"},
@@ -216,6 +249,8 @@ inline std::string hex(const float rgba[4], bool alpha) {
 inline bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags, bool* finished = nullptr) {
     return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
 }
+
+inline std::string wholePair(float x, float y) { return std::to_string(std::lround(x)) + " " + std::to_string(std::lround(y)); }
 
 // The game's languages: assets/strings/<language>.txt without editor.<language>.txt (the names of the game's fields in the editor)
 inline std::vector<std::string> gameLanguages(DesignerHost& host) {

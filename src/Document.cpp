@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 namespace mkui {
@@ -173,8 +175,8 @@ bool parsePaint(const std::vector<std::string>& t, const Theme* theme, Paint& ou
 }
 
 bool parseState(const std::string& s, State& out) {
-    static const char* names[] = {"normal", "hover", "pressed", "focus", "disabled", "checked", "show", "hide"};
-    for (int i = 0; i < 8; ++i) // the "when" slots have no name
+    static const char* names[] = {"normal", "hover", "pressed", "focus", "disabled", "checked", "show", "hide", "dragged", "drop"};
+    for (int i = 0; i < 10; ++i) // the "when" slots have no name
         if (s == names[i]) {
             out = static_cast<State>(i);
             return true;
@@ -196,6 +198,17 @@ bool parseCmp(const std::string& s, Cmp* out = nullptr) {
     return false;
 }
 
+// "at portrait ...", "at aspect >= 2 ...": gives how many words the condition takes with "at" (0: none that is valid)
+size_t parseAt(const std::vector<std::string>& t, AtRule& out) {
+    if (t.size() < 2) return 0;
+    out.aspect = 1.0f;
+    if (t[1] == "portrait") return out.cmp = Cmp::Lt, 2;
+    if (t[1] == "landscape") return out.cmp = Cmp::Ge, 2;
+    if (t[1] == "ultrawide") return out.cmp = Cmp::Ge, out.aspect = 2.3f, 2;
+    if (t[1] != "aspect" || t.size() < 4 || !parseCmp(t[2], &out.cmp) || !parseNumber(t[3], nullptr, out.aspect) || out.aspect <= 0.0f) return 0;
+    return 4;
+}
+
 // Lines of the same property replace each other from one style layer to the next
 std::string mergeKey(const std::string& line) {
     const std::vector<std::string> t = split(line);
@@ -203,6 +216,10 @@ std::string mergeKey(const std::string& line) {
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
     if (k == "span" && t.size() > 1) return "span " + t[1];
+    if (k == "at") {
+        AtRule rule;
+        if (const size_t at = parseAt(t, rule)) return line.substr(0, line.size() - rest(line, at).size()) + mergeKey(rest(line, at));
+    }
     if (k == "when" && t.size() > 2) { // the same condition and property replace each other
         const size_t at = t.size() > 4 && parseCmp(t[2]) ? 4 : 2;
         std::string key = "when " + t[1] + " " + (at == 4 ? t[2] + " " + t[3] : std::string());
@@ -266,6 +283,19 @@ struct StyleExpander {
     }
 };
 
+bool parseEase(const std::string& s, Ease& out) {
+    static const char* names[] = {"linear", "easeIn", "easeOut", "easeInOut"};
+    for (int i = 0; i < 4; ++i)
+        if (s == names[i]) return out = static_cast<Ease>(i), true;
+    return false;
+}
+
+bool parseProp(const std::string& s, AnimProp& out) {
+    for (size_t i = 0; i < std::size(kAnimPropNames); ++i)
+        if (s == kAnimPropNames[i]) return out = static_cast<AnimProp>(i), true;
+    return false;
+}
+
 // Collects the "animate <name>" ... "end" blocks of one file
 struct AnimBlock {
     bool open = false, keep = false;
@@ -287,6 +317,8 @@ struct AnimBlock {
             if (other.name == name) return error(line, "animation '" + name + "' is defined twice"), void();
         Animation a;
         a.name = name;
+        bool timed = false;                          // has a duration line; without one it ends with its last key
+        std::vector<std::pair<AnimProp, f32>> bare; // keys without an easing
         for (const auto& [lineNo, text] : body) {
             const std::vector<std::string> t = split(text);
             const std::string& k = t[0];
@@ -295,36 +327,65 @@ struct AnimBlock {
             f32 value = 0;
             if (k == "duration") {
                 if (args != 1 || !parseNumber(t[1], theme, value) || value <= 0.0f) error(lineNo, "duration <seconds> above 0");
-                else a.duration = value;
+                else a.duration = value, timed = true;
             } else if (k == "easing") {
-                if (args == 1 && t[1] == "linear") a.ease = Ease::Linear;
-                else if (args == 1 && t[1] == "easeIn") a.ease = Ease::EaseIn;
-                else if (args == 1 && t[1] == "easeOut") a.ease = Ease::EaseOut;
-                else if (args == 1 && t[1] == "easeInOut") a.ease = Ease::EaseInOut;
-                else error(lineNo, "easing linear|easeIn|easeOut|easeInOut");
+                if (args != 1 || !parseEase(t[1], a.ease)) error(lineNo, "easing linear|easeIn|easeOut|easeInOut");
             } else if (k == "loop") {
                 if (args == 1 && t[1] == "once") a.loop = AnimLoop::Once;
                 else if (args == 1 && t[1] == "loop") a.loop = AnimLoop::Repeat;
                 else if (args == 1 && t[1] == "pingpong") a.loop = AnimLoop::PingPong;
                 else error(lineNo, "loop once|loop|pingpong");
-            } else if (k == "opacity" || k == "brightness" || k == "radius") {
-                track.prop = k == "opacity" ? AnimProp::Opacity : k == "brightness" ? AnimProp::Brightness : AnimProp::Radius;
-                if (args != 2 || !parseNumber(t[1], theme, track.from) || !parseNumber(t[2], theme, track.to)) {
-                    error(lineNo, "bad '" + k + "': " + k + " <from> <to>");
+            } else if (k == "key") {
+                AnimKey key;
+                AnimProp prop;
+                Ease ease = Ease::Linear;
+                const bool eased = args == 4 && parseEase(t[4], ease);
+                if ((args != 3 && !eased) || !parseNumber(t[1], theme, key.time) || key.time < 0.0f || !parseProp(t[2], prop) ||
+                    !(isColorProp(prop) ? parseColor(t[3], key.color) : parseNumber(t[3], theme, key.value))) {
+                    error(lineNo, "key <seconds> <property> <value> [linear|easeIn|easeOut|easeInOut]");
                     continue;
                 }
-                addTrack(a, track);
-            } else if (k == "fill" || k == "color" || k == "tint") {
-                track.prop = k == "fill" ? AnimProp::Fill : k == "color" ? AnimProp::Color : AnimProp::Tint;
-                if (args != 2 || !parseColor(t[1], track.c0) || !parseColor(t[2], track.c1)) {
-                    error(lineNo, "bad '" + k + "': " + k + " <from color> <to color>");
+                key.ease = ease;
+                AnimTrack* to = nullptr;
+                for (AnimTrack& old : a.tracks)
+                    if (old.prop == prop) to = &old;
+                if (to && to->keys.empty()) {
+                    error(lineNo, "'" + t[2] + "' has keys and a line of its own: use one of them");
                     continue;
                 }
-                addTrack(a, track);
+                if (!to) {
+                    track.prop = prop;
+                    a.tracks.push_back(track);
+                    to = &a.tracks.back();
+                }
+                // By time; of keys at the same time the later line is what the value goes on from (a jump)
+                auto at = std::upper_bound(to->keys.begin(), to->keys.end(), key.time, [](f32 time, const AnimKey& other) { return time < other.time; });
+                if (!eased) bare.emplace_back(prop, key.time);
+                to->keys.insert(at, key);
+            } else if (parseProp(k, track.prop)) {
+                const bool color = isColorProp(track.prop);
+                if (args != 2 || !(color ? parseColor(t[1], track.c0) && parseColor(t[2], track.c1)
+                                         : parseNumber(t[1], theme, track.from) && parseNumber(t[2], theme, track.to))) {
+                    error(lineNo, "bad '" + k + "': " + k + (color ? " <from color> <to color>" : " <from> <to>"));
+                    continue;
+                }
+                bool keyed = false;
+                for (const AnimTrack& old : a.tracks) keyed |= old.prop == track.prop && !old.keys.empty();
+                if (keyed) error(lineNo, "'" + k + "' has keys and a line of its own: use one of them");
+                else addTrack(a, track);
             } else {
-                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, duration, easing, loop)");
+                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, x, y, scale, rotation, sweep, key, duration, easing, loop)");
             }
         }
+        f32 last = 0.0f;
+        for (AnimTrack& track : a.tracks)
+            for (AnimKey& key : track.keys) {
+                last = std::max(last, key.time);
+                for (const auto& [prop, time] : bare)
+                    if (prop == track.prop && time == key.time) key.ease = a.ease; // the animation's own
+            }
+        if (!timed && last > 0.0f) a.duration = last;
+        else if (last > a.duration + 1e-4f) error(line, "animation '" + name + "' has a key after its duration");
         if (a.tracks.empty()) return error(line, "animation '" + name + "' animates nothing"), void();
         out.push_back(std::move(a));
     }
@@ -476,6 +537,12 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
             if (repeated) report(lineNo, "map '" + t[1] + "' lists " + t[2] + " twice");
             else out.maps.push_back({t[1], t[2], rest(line, 3)});
             continue;
+        } else if (t.size() >= 3 && t[0] == "prompt") {
+            bool repeated = false;
+            for (const Prompt& p : out.prompts) repeated |= p.input == t[1];
+            if (repeated) report(lineNo, "prompt " + t[1] + " is listed twice");
+            else out.prompts.push_back({t[1], rest(line, 2)});
+            continue;
         } else if (t.size() >= 3 && (t[0] == "paint" || t[0] == "shadow" || t[0] == "font" || t[0] == "image")) {
             Resource r{t[0], t[1], std::vector<std::string>(t.begin() + 2, t.end())};
             bool repeated = false;
@@ -490,7 +557,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         } else {
             ok = false;
         }
-        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\", \"map <name> <value> <result>\" or \"style <name>\"");
+        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\", \"map <name> <value> <result>\", \"prompt <input> <picture or text>\" or \"style <name>\"");
     }
     if (block.open) report(block.line, "style without end");
     if (anim.open) report(anim.line, "animate without end");
@@ -513,13 +580,14 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
-    "absolute", "align", "alignContent", "alignSelf", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
-    "constraints", "content", "disabled", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
+    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
+    "constraints", "content", "disabled", "drag", "drop", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
-    "margin", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "scaleField", "scroll", "select", "shadow", "size", "skew",
-    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "textAlign", "textInput", "thumb", "tint", "toggle",
-    "transform", "transition", "underline", "verticalAlign", "visible", "when", "widthRatio", "wrap"};
+    "margin", "mask", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
+    "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "safeArea", "scaleField", "scroll", "select", "shadow", "size", "skew",
+    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
+    "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip",
+    "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
 
 size_t editDistance(const std::string& a, const std::string& b) {
     std::vector<size_t> row(b.size() + 1);
@@ -550,7 +618,8 @@ std::string closestProperty(const std::string& word) {
     return best;
 }
 
-f32 animationPhase(const Animation& a, f32 t) {
+namespace {
+f32 loopPosition(const Animation& a, f32 t) { // 0..1 before the easing
     const f32 d = std::max(a.duration, 0.0001f);
     f32 p = 0.0f;
     switch (a.loop) {
@@ -562,7 +631,55 @@ f32 animationPhase(const Animation& a, f32 t) {
         break;
     }
     }
-    return easeProgress(p, 1.0f, 0.0f, a.ease);
+    return p;
+}
+} // namespace
+
+f32 animationPhase(const Animation& a, f32 t) { return easeProgress(loopPosition(a, t), 1.0f, 0.0f, a.ease); }
+
+AnimValue animationValue(const Animation& a, const AnimTrack& track, f32 t) {
+    AnimValue out;
+    if (track.keys.empty()) {
+        out.mix = animationPhase(a, t);
+        out.number = track.from + (track.to - track.from) * out.mix;
+        out.c0 = &track.c0, out.c1 = &track.c1;
+        return out;
+    }
+    const f32 at = loopPosition(a, t) * a.duration;
+    size_t next = 0;
+    while (next < track.keys.size() && track.keys[next].time <= at) ++next;
+    const AnimKey& to = track.keys[std::min(next, track.keys.size() - 1)];
+    const AnimKey& from = next ? track.keys[next - 1] : to; // before the first key: its value
+    if (next && next < track.keys.size()) out.mix = easeProgress((at - from.time) / std::max(to.time - from.time, 1e-6f), 1.0f, 0.0f, to.ease);
+    out.number = from.value + (to.value - from.value) * out.mix;
+    out.c0 = &from.color, out.c1 = &to.color;
+    return out;
+}
+
+bool AtRule::holds(f32 v) const {
+    switch (cmp) {
+    case Cmp::Eq: return std::fabs(v - aspect) < 0.005f;
+    case Cmp::Ne: return std::fabs(v - aspect) >= 0.005f;
+    case Cmp::Lt: return v < aspect;
+    case Cmp::Le: return v <= aspect;
+    case Cmp::Gt: return v > aspect;
+    default: return v >= aspect;
+    }
+}
+
+Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme) {
+    Node n = base;
+    for (const AtRule& rule : base.ats) {
+        if (!rule.holds(screenAspect)) continue;
+        bool shadows = false;
+        for (const std::string& line : rule.lines) {
+            const std::string word = split(line)[0];
+            if (word == "layout") n.reverse = n.wrap = false; // the whole line replaces the node's own
+            if (word == "shadow" && !std::exchange(shadows, true)) n.visual.shadows.clear();
+            applyProperty(n, line, theme); // checked when it was read
+        }
+    }
+    return n;
 }
 
 f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease) {
@@ -624,7 +741,38 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "opacity") return num(1, v.opacity) || fail("0 to 1");
     if (k == "brightness") return num(1, v.brightness) || fail("-1 to 1");
     if (k == "hidden") return n.hidden = true;
-    if (k == "clip") return n.clip = true;
+    if (k == "clip") {
+        if (args > 1 || (args == 1 && t[1] != "round")) return fail("clip [round]");
+        n.clip = true;
+        n.clipRound = args == 1;
+        return true;
+    }
+    if (k == "mask") return args == 1 ? (n.mask = t[1] == "none" ? std::string() : t[1], true) : fail("mask <assets path of a picture> | mask none");
+    if (k == "safeArea") return args == 0 ? (n.safeArea = true) : fail("safeArea takes no arguments");
+    if (k == "bleed") return args == 0 ? (n.bleed = true) : fail("bleed takes no arguments");
+    if (k == "sweep") return (args == 1 && num(1, n.sweep)) || fail("sweep <0 to 1>");
+    if (k == "sweepFrom") {
+        if (args < 1 || args > 2 || !num(1, n.sweepFrom) || (args == 2 && t[2] != "back")) return fail("sweepFrom <degrees from the top> [back]");
+        n.sweepBack = args == 2;
+        return true;
+    }
+    if (k == "at") {
+        AtRule rule;
+        const size_t at = parseAt(t, rule);
+        if (!at || at >= t.size()) return fail("at <portrait|landscape|ultrawide|aspect <op> <number>> <property line>");
+        const std::string inner = rest(line, at);
+        const std::string& word = t[at];
+        if (word == "at" || word == "style" || word == "id" || word == "set") return fail("an at line holds a property line, not a style, id or another at");
+        Node probe;
+        probe.kind = n.kind;
+        std::string innerError;
+        if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
+        for (AtRule& other : n.ats)
+            if (other.cmp == rule.cmp && other.aspect == rule.aspect) return other.lines.push_back(inner), true;
+        rule.lines.push_back(inner);
+        n.ats.push_back(std::move(rule));
+        return true;
+    }
     if (k == "layout" && args >= 1 && t[1] == "grid") {
         n.layout = LayoutKind::Grid;
         if (args == 2 && (t[2] == "row" || t[2] == "column")) n.gridColumnFlow = t[2] == "column";
@@ -816,6 +964,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return fail(usage);
     };
     if (k == "widthRatio") return rangedField(n.widthRatioField, n.widthRatioRange, "widthRatio <field> [range <min> <max>]");
+    if (k == "sweepField") return rangedField(n.sweepField, n.sweepRange, "sweepField <field> [range <min> <max>]");
     if (k == "colorField") return args == 1 ? (n.colorField = t[1], true) : fail("colorField <field>");
     if (k == "scaleField") return args == 1 ? (n.scaleField = t[1], true) : fail("scaleField <field>");
     if (k == "offsetField") return args == 2 ? (n.offsetXField = t[1], n.offsetYField = t[2], true) : fail("offsetField <x field> <y field>");
@@ -902,6 +1051,25 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.field = t[1];
         return true;
     }
+    if (k == "virtual") return args == 0 ? (n.virtualRows = true) : fail("virtual takes no arguments");
+    if (k == "tooltip") {
+        if (args < 1) return fail("tooltip <frame name> [strings key or text] | tooltip none");
+        n.tooltip = t[1] == "none" ? std::string() : t[1];
+        n.tooltipKey = rest(line, 2);
+        return true;
+    }
+    if (k == "drag") {
+        if (args < 1 || args > 2) return fail("drag <group> [field]");
+        n.dragGroup = t[1];
+        n.dragField = args == 2 ? t[2] : std::string();
+        return true;
+    }
+    if (k == "drop") {
+        if (args != 2) return fail("drop <group> <action>");
+        n.dropGroup = t[1];
+        n.dropAction = t[2];
+        return true;
+    }
     if (k == "slot") {
         if (args != 0) return fail("slot takes no arguments");
         n.slot = true;
@@ -951,7 +1119,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (at >= t.size()) return fail(usage);
         const std::string inner = rest(line, at);
         const std::string word = split(inner)[0];
-        if (word == "on" || word == "when" || word == "style" || word == "id" || word == "set") return fail("a when line holds a property line, not a state, style or id");
+        if (word == "on" || word == "when" || word == "style" || word == "id" || word == "set" || word == "at") return fail("a when line holds a property line, not a state, style or id");
         Node probe;
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
@@ -1021,8 +1189,9 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "style") return fail("a style is named on a node's own line (or in another style), not in a state");
     if (k == "on") {
         StateOverride o;
-        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|show|hide> <property> ...");
+        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|show|hide|dragged|drop> <property> ...");
         const std::string inner = rest(line, 2);
+        if (t[2] == "at") return fail("write it the other way round: at <shape> on <state> <property>");
         Node probe; // checks in advance whether this line is valid
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
@@ -1066,7 +1235,7 @@ struct Parser {
     std::vector<i32> stack;
     u32 includeDepth = 0;
     const ParamArgs* args = nullptr; // what the "use" that loads this file gave (null: opened by itself)
-    std::vector<Param> params;       // declared so far: their @names are replaced in the lines after them
+    std::vector<Param> params{};     // declared so far: their @names are replaced in the lines after them
     // The property lines of each open node (parallel to stack): applied when it closes, as its styles go under all of them
     struct Pending {
         std::vector<std::pair<u32, std::string>> lines;
@@ -1404,6 +1573,7 @@ bool parseNested(const std::string& text, const std::string& assetPath, Document
     const bool ok = p.parse(text);
     if (out.nodes.empty()) out.errors.push_back(assetPath + ": no board");
     computeEnds(out);
+    for (const Node& n : out.nodes) out.hasAt |= !n.ats.empty();
     return ok && !out.nodes.empty();
 }
 
