@@ -261,7 +261,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     if (node.kind != "board" && node.kind != "use") {
         if (!get(node, "fill", value) && node.kind == "frame") {
             label(tr("Fill"), "fill");
-            if (ImGui::Button(tr("Add fill"))) set("fill", "#FFFFFF33");
+            if (iconButton(kIconAdd, tr("Add fill"))) set("fill", "#FFFFFF33");
         }
         if (node.kind == "frame" || node.kind == "image") number(tr("Corner radius"), "radius", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         number(tr("Opacity"), "opacity", 1.0f, 0.01f, 0.0f, 1.0f, "%.2f");
@@ -510,7 +510,7 @@ void App::drawProperties() {
     ImGui::Begin(panelTitle(kIconInspector, "Properties").c_str(), open);
     SourceNode* n = m_hasSelection && m_sourceError.empty() ? findNode(m_source, m_selected) : nullptr;
     if (!n) {
-        mkkit::emptyState(m_sourceError.empty() ? tr("Select a node in the tree or the preview") : tr("Fix the source first"));
+        if (!m_file.empty()) mkkit::emptyState(m_sourceError.empty() ? tr("Select a node in the tree or the preview") : tr("Fix the source first"));
         ImGui::End();
         return;
     }
@@ -601,7 +601,6 @@ void App::drawText() {
     if (!open) return;
     ImGui::Begin(panelTitle(kIconCode, "Source").c_str(), open);
     if (m_file.empty()) {
-        mkkit::emptyState(tr("Open a file"));
         ImGui::End();
         return;
     }

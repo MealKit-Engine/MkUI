@@ -109,7 +109,7 @@ public:
 
 private:
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
-    bool iconButton(const char* glyph, const char* name, bool small = false);
+    bool iconButton(const char* glyph, const char* name, bool small = false, const char* about = nullptr, bool active = false); // about: what it does, or why it is off
     // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
     // Panel tab title "glyph  Name###Name" (engine docs/TOOL_DESIGN.md section 1 "Panel tabs"): the id after ### stays the same in every
@@ -119,6 +119,7 @@ private:
 
     bool openProject(const std::string& dir);
     void startPenpot(); // Penpot plugin import server for the open project
+    std::vector<std::string> screenFiles() const; // the .ui files of the project, sorted
     void scanFiles();
     bool openFile(const std::string& uiPath); // "ui/menu.ui"
     bool save();
@@ -226,6 +227,7 @@ private:
     void drawPreview(double dt);
     void drawFocusMap(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
     int stateNode() const;
+    void drawPreviewBar();
     void drawStates();
     void drawTree();
     void drawLibrary();
@@ -383,6 +385,7 @@ private:
     std::map<std::pair<ThemeKind, std::string>, std::vector<ThemeUse>> m_uses;
     bool m_usesDirty = true;
     double m_usesTime = -10.0;
+    double m_filesTime = 0.0; // when the project's folder was last looked through
     u32 m_goToLine = 0; // select what is on this line once the file asked for is open
     std::string m_lastSnapshot;
     bool m_textActive = false;

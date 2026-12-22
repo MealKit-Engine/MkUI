@@ -330,7 +330,6 @@ void App::drawValues() {
     if (!open) return;
     ImGui::Begin(panelTitle(kIconData, "Values").c_str(), open);
     if (m_file.empty()) {
-        mkkit::emptyState(tr("Open a file"));
         ImGui::End();
         return;
     }

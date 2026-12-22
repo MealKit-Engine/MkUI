@@ -319,18 +319,24 @@ void App::startPenpot() {
     }
 }
 
-void App::scanFiles() {
-    m_files.clear();
-    m_host.loadBindings();
+std::vector<std::string> App::screenFiles() const {
+    std::vector<std::string> found;
     std::error_code ec;
     const std::filesystem::path ui = m_host.assets / "ui";
     for (auto it = std::filesystem::recursive_directory_iterator(ui, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file() || it->path().extension() != ".ui") continue;
         std::string rel = utf8Of(std::filesystem::relative(it->path(), m_host.assets, ec));
         std::replace(rel.begin(), rel.end(), '\\', '/');
-        if (rel != kThemeFile) m_files.push_back(rel);
+        if (rel != kThemeFile) found.push_back(rel);
     }
-    std::sort(m_files.begin(), m_files.end());
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+void App::scanFiles() {
+    m_host.loadBindings();
+    m_files = screenFiles();
+    m_filesTime = m_time;
     m_usesTime = -10.0; // look for uses in them again
 }
 
@@ -494,6 +500,10 @@ void App::frame(double dt) {
         if (guardUnsaved(1)) m_quitConfirmed = true;
     }
     checkExternalChange();
+    if (!m_host.assets.empty() && m_time - m_filesTime > 2.0) { // screens other apps added or removed show by themselves
+        m_filesTime = m_time;
+        if (screenFiles() != m_files) scanFiles();
+    }
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
@@ -577,6 +587,12 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
+        {.name = trn("Copy the Penpot plugin address"), .enabled = [this] { return m_penpot.running(); },
+         .run = [this] {
+             ImGui::SetClipboardText(m_penpot.pluginUrl().c_str());
+             notify(tr("Copied the Penpot plugin address: in Penpot, Plugins > Install, paste it"));
+         },
+         .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
@@ -686,6 +702,9 @@ void App::drawMenu() {
         c.menuItem("Save");
         c.menuItem("Reload from disk");
         c.menuItem("Refresh");
+        c.menuItem("Copy the Penpot plugin address"); // set up once per Penpot account: no button for it
+        if (m_penpot.running())
+            ImGui::SetItemTooltip(tr("Copies %s\nIn Penpot: Plugins > Install. Exports from the MealKit plugin are written into this project"), m_penpot.pluginUrl().c_str());
         ImGui::Separator();
         c.menuItem("Quit");
         ImGui::EndMenu();
@@ -726,21 +745,6 @@ void App::drawMenu() {
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
         ImGui::EndMenu();
-    }
-    if (!m_project.empty()) {
-        ImGui::SetNextItemWidth(170.0f * ImGui::GetStyle().FontScaleDpi);
-        ImGui::Combo("##res", &m_resolution, [](void*, int i) { return kResolutions[i].name; }, nullptr,
-                     static_cast<int>(std::size(kResolutions)));
-        if (!m_languages.empty()) {
-            ImGui::SetNextItemWidth(90.0f * ImGui::GetStyle().FontScaleDpi);
-            if (ImGui::BeginCombo("##lang", m_language.c_str())) {
-                for (const std::string& l : m_languages)
-                    if (ImGui::Selectable(l.c_str(), l == m_language)) setGameLanguage(l);
-                ImGui::EndCombo();
-            }
-        }
-        checkbox(tr("Interact"), &m_interact);
-        ImGui::SetItemTooltip("%s", tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"));
     }
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
@@ -821,8 +825,8 @@ void App::drawStatusBar() {
                      {std::move(live), std::move(cost), {.text = selection}});
 }
 
-bool App::iconButton(const char* glyph, const char* name, bool small) {
-    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small});
+bool App::iconButton(const char* glyph, const char* name, bool small, const char* about, bool active) {
+    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small, .detail = about, .active = active});
     // Every icon action has a second way in: a right-click item with its name (TOOL_DESIGN section 1)
     bool picked = false;
     if (ImGui::BeginPopupContextItem()) {
@@ -838,15 +842,6 @@ void App::drawFiles() {
     ImGui::Begin(panelTitle(kIconFolder, "Files").c_str(), open);
     if (iconButton(kIconAdd, tr("New screen"), true)) m_nameDialog = 1;
     ImGui::SameLine();
-    if (iconButton(kIconRefresh, tr("Refresh"), true)) scanFiles();
-    if (m_penpot.running()) {
-        ImGui::SameLine();
-        if (iconButton(kIconCopy, tr("Copy the Penpot plugin address"), true)) {
-            ImGui::SetClipboardText(m_penpot.pluginUrl().c_str());
-            notify(tr("Copied the Penpot plugin address: in Penpot, Plugins > Install, paste it"));
-        }
-        ImGui::SetItemTooltip(tr("Copies %s\nIn Penpot: Plugins > Install. Exports from the MealKit plugin are written into this project"), m_penpot.pluginUrl().c_str());
-    }
     // Screens and components by name (fuzzy, like the other suite lists)
     const auto matches = [this](const std::string& f) { return !m_fileSearch[0] || mkkit::fuzzyScore(f.substr(3), m_fileSearch) > 0; };
     const int shown = static_cast<int>(std::count_if(m_files.begin(), m_files.end(), matches));
@@ -924,10 +919,10 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
         }
         ImGui::EndPopup();
     }
-    if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row
-        const ImVec2 kindSize = ImGui::CalcTextSize(node.kind.c_str());
-        ImGui::GetWindowDrawList()->AddText(ImVec2(rowMax.x - kindSize.x - ImGui::GetStyle().FramePadding.x, rowMin.y + ImGui::GetStyle().FramePadding.y),
-                                            ImGui::GetColorU32(ImGuiCol_TextDisabled), node.kind.c_str());
+    if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row, where the name leaves room
+        const float x = rowMax.x - ImGui::CalcTextSize(node.kind.c_str()).x - ImGui::GetStyle().FramePadding.x;
+        const float nameEnd = rowMin.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(node.name.c_str()).x;
+        if (x > nameEnd + ImGui::GetStyle().ItemSpacing.x) ImGui::GetWindowDrawList()->AddText(ImVec2(x, rowMin.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), node.kind.c_str());
     }
     if (open) {
         for (u32 i = 0; i < node.children.size(); ++i) {
@@ -947,7 +942,7 @@ void App::drawTree() {
     if (!open) return;
     ImGui::Begin(panelTitle(kIconTree, "Tree").c_str(), open);
     m_treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (m_file.empty()) mkkit::emptyState(tr("Open a file"));
+    if (m_file.empty()) {} // the preview says what to do, once
     else if (m_source.root.children.empty()) ImGui::TextDisabled(tr("No board"));
     else {
         const bool editable = m_sourceError.empty() && !m_source.exported;
@@ -956,11 +951,6 @@ void App::drawTree() {
         const bool one = m_also.empty();
         ImGui::BeginDisabled(!sel || m_selected.empty());
         if (iconButton(kIconRemove, tr("Delete node"), true)) deleteNode();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!sel || !one || sel->kind != "frame" || m_selected.empty());
-        if (ImGui::SmallButton(tr("Make component"))) m_nameDialog = 2;
-        ImGui::SetItemTooltip(tr("Moves this frame into ui/components/<name>.ui and leaves a \"use\" here"));
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         if (sel && one && sel->kind == "use" && sel->args.rfind("ui/", 0) == 0) {

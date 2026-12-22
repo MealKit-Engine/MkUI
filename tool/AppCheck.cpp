@@ -494,11 +494,11 @@ void App::drawCheckPictures() {
         if (c.approval != Approval::Changed && c.approval != Approval::Missing) continue;
         ImGui::PushID(static_cast<int>(i));
         ImGui::BeginDisabled(p.running);
-        if (ImGui::Button(tr("Approve"))) approve = static_cast<int>(i);
+        if (iconButton(kIconAccept, tr("Approve"), false, p.running ? tr("Wait for the checks to end") : tr("The screen looks as it should: later changes are compared with this picture"))) approve = static_cast<int>(i);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(c.approval != Approval::Changed);
-        if (ImGui::Button(tr("Compare"))) p.compare = static_cast<int>(i), p.compareAsked = true;
+        if (iconButton(kIconCompare, tr("Compare"), false, c.approval == Approval::Changed ? tr("The approved picture, the one now and what differs") : tr("There is no approved picture to compare with"))) p.compare = static_cast<int>(i), p.compareAsked = true;
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();

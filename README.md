@@ -142,7 +142,7 @@ files the game reads as they are.
   **View > Show gamepad focus** draws where each direction leads from every widget (from the one under the mouse alone), with the
   widgets a gamepad can't get to or can't leave in red; those are also listed in **Problems**. The status bar shows what the screen
   costs: nodes, quads and CPU time.
-  The row above the picture shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
+  The first row above the picture picks the resolution, the game language and the value set, and turns **Interact** on. The second (hidden while it is on) shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
   Pressed, Focus, Disabled or On state without touching it.
   The resolution list has an ultrawide screen and phones with a notch; what they cover is tinted red (**View > Show covered edges**). A drag
   or resize changes the `at` line that is active on the chosen screen. **View > Gamepad prompts** shows `<action:name>` as on a gamepad;

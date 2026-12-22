@@ -97,6 +97,9 @@ inline constexpr const char* kIconRefresh = "\xEF\x84\xBD"; // arrow_clockwise
 inline constexpr const char* kIconCopy = "\xEF\x8C\xAB";    // copy
 inline constexpr const char* kIconEdit = "\xEF\x8F\x9D";    // edit
 
+inline constexpr const char* kIconAccept = "\xEF\x8A\x94";  // checkmark approve
+inline constexpr const char* kIconCompare = "\xEE\xAD\xA0"; // split_vertical two pictures against each other
+inline constexpr const char* kIconInteract = "\xEE\x91\x85"; // cursor_click the mouse plays the screen
 inline constexpr const char* kIconPlay = "\xEF\x98\x85";    // play
 inline constexpr const char* kIconStop = "\xEF\x9C\xAA";    // stop
 inline constexpr const char* kIconDelete = "\xEF\x8D\x8C";  // delete

@@ -305,6 +305,32 @@ int App::stateNode() const {
 }
 
 // The row above the picture: the state the selected button, toggle or slider is shown in
+// How the screen is shown: its size, the language, the values, and whether the mouse plays it or edits it
+void App::drawPreviewBar() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float dpi = style.FontScaleDpi, pad = style.WindowPadding.x;
+    ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + pad, ImGui::GetCursorPosY() + pad * 0.5f));
+    ImGui::BeginGroup(); // a second line starts where the first one does
+    const float check = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(150.0f * dpi);
+    ImGui::Combo("##res", &m_resolution, [](void*, int i) { return kResolutions[i].name; }, nullptr, static_cast<int>(std::size(kResolutions)));
+    if (!m_languages.empty()) {
+        form::sameLineIfFits(70.0f * dpi);
+        ImGui::SetNextItemWidth(70.0f * dpi);
+        if (ImGui::BeginCombo("##lang", m_language.c_str())) {
+            for (const std::string& l : m_languages)
+                if (ImGui::Selectable(l.c_str(), l == m_language)) setGameLanguage(l);
+            ImGui::EndCombo();
+        }
+    }
+    form::sameLineIfFits(150.0f * dpi);
+    ImGui::SetNextItemWidth(150.0f * dpi);
+    valueSetCombo("##previewset");
+    form::sameLineIfFits(check + pad);
+    if (iconButton(kIconInteract, tr("Interact"), false, tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"), m_interact)) m_interact = !m_interact;
+    ImGui::EndGroup();
+}
+
 void App::drawStates() {
     struct Choice {
         State state;
@@ -333,15 +359,7 @@ void App::drawStates() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    // At the right end the situation the screen is shown in; the text between is cut when the panel is narrow
-    const float setWidth = 150.0f * ImGui::GetStyle().FontScaleDpi, setX = ImGui::GetWindowWidth() - setWidth - pad * 2.0f;
-    const ImVec2 clip = ImGui::GetWindowPos();
-    ImGui::PushClipRect(clip, ImVec2(clip.x + setX - ImGui::GetStyle().ItemSpacing.x, clip.y + ImGui::GetWindowHeight()), true);
-    ImGui::TextDisabled("%s", d ? d->name.c_str() : tr("Select a button, toggle or slider to see its states"));
-    ImGui::PopClipRect();
-    ImGui::SameLine(setX);
-    ImGui::SetNextItemWidth(setWidth);
-    valueSetCombo("##previewset");
+    form::fitText(d ? d->name.c_str() : tr("Select a button, toggle or slider to see its states"), ImGui::GetContentRegionAvail().x - pad * 2.0f, ImGuiCol_TextDisabled);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad - ImGui::GetStyle().ItemSpacing.y);
     m_ui->setPreviewState(m_screen, node, m_state);
 }
@@ -394,12 +412,14 @@ void App::drawPreview(double dt) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's then
     ImGui::PopStyleVar();
+    drawPreviewBar();
     if (m_screen == kNoScreen) {
         mkkit::emptyState(tr("Pick a .ui file on the left"));
         ImGui::End();
         return;
     }
-    drawStates();
+    if (!m_interact) drawStates();
+    else m_ui->setPreviewState(m_screen, -1, State::Normal); // the mouse makes the states itself
     const Resolution& res = kResolutions[m_resolution];
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -595,7 +615,7 @@ void App::drawPreview(double dt) {
                               : hoverHandle == 4 || hoverHandle == 8 ? ImGuiMouseCursor_ResizeNS
                               : hoverHandle == (1 | 4) || hoverHandle == (2 | 8) ? ImGuiMouseCursor_ResizeNWSE
                                                                                  : ImGuiMouseCursor_ResizeNESW);
-    const std::string zoom = trf("%d%%   wheel zoom, middle drag pan, F fit, Shift snaps to 10, Ctrl no guides", static_cast<int>(std::lround(fit * 100.0f)));
+    const std::string zoom = mkkit::format("%d%%", static_cast<int>(std::lround(fit * 100.0f))); // the mouse and keys are in the shortcuts list (F1)
     draw->AddText(ImVec2(cursor.x + 8, cursor.y + avail.y - ImGui::GetTextLineHeight() - 6), IM_COL32(200, 200, 200, 150), zoom.c_str());
     ImGui::End();
 }
