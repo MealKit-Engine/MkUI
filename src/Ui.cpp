@@ -2449,8 +2449,11 @@ struct System::Impl {
         if (!resolve(s, n, d.field, v)) return false;
         value = std::clamp(value, static_cast<f64>(d.sliderMin), static_cast<f64>(d.sliderMax));
         if (d.sliderStep > 0) value = d.sliderMin + std::round((value - d.sliderMin) / d.sliderStep) * d.sliderStep;
-        if (std::fabs(numberOf(v) - value) < 1e-9) return false;
+        // Compared as the field stores it: a float (or whole number) field can't hold most steps exactly, and a held slider
+        // would fire every frame
+        const f64 before = numberOf(v);
         writeNumber(v, value);
+        if (numberOf(v) == before) return false;
         emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
         return true;
     }

@@ -690,6 +690,40 @@ void testBindingConversions() {
     check(bad("widthRatio hp range 1") && bad("widthRatio hp range 5 5") && bad("opacityField hp scale 0 1") && bad("opacityField hp range a b"), "range: bad lines are reported");
 }
 
+// A held slider fires only when its value changes: most steps aren't exact in a float field
+void testSliderHeld() {
+    MemoryHost host;
+    host.files["ui/s.ui"] = "@format ui 1\nboard s 400 300\n  frame vol\n    pos 0 0\n    size 200 20\n    slider volume 0 1 0.05 slide\n  end\nend\n";
+    mkui::ValueModel vm;
+    vm.set("volume", 1.0f);
+    mkui::System ui(host, mkui::valueBinder());
+    mkui::Viewport viewport{0, 0, 400, 300};
+    const mkui::ScreenId screen = ui.open("ui/s.ui");
+    ui.bind(screen, vm.model());
+    mkui::FrameInput input;
+    ui.update(input, viewport, 0.0);
+    ui.render();
+    input.mouse = true;
+    input.mouseY = 10.0f;
+    int moves = 0, held = 0, released = 0;
+    for (int step = 0; step <= 20; ++step) {
+        input.mouseX = static_cast<float>(step) * 10.0f;
+        for (int frame = 0; frame < 5; ++frame) {
+            input.mousePressed = step == 0 && frame == 0;
+            input.mouseDown = input.mouseMoved = true;
+            ui.update(input, viewport, 0.016);
+            for (const mkui::Action& a : ui.actions()) (frame == 0 ? moves : held) += a.name == "slide" && a.dragging ? 1 : 0;
+            ui.render();
+        }
+    }
+    input.mouseDown = false;
+    ui.update(input, viewport, 0.016);
+    for (const mkui::Action& a : ui.actions()) released += a.name == "slide" && !a.dragging ? 1 : 0;
+    check(moves >= 20 && moves <= 21, "slider: one action for each step it moves to");
+    check(held == 0, "slider: nothing while it is held still");
+    check(released == 1, "slider: one action when let go");
+}
+
 void testThumbs() {
     MemoryHost host;
     host.files["ui/t.ui"] = "@format ui 1\nboard t 400 300\n"
@@ -1951,6 +1985,7 @@ int main() {
     testSkew();
     testBindingConversions();
     testParams();
+    testSliderHeld();
     testThumbs();
     testSlots();
     testAnimate();
