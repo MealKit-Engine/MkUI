@@ -67,6 +67,7 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `drag <group> [field]`, `drop <group> <action>` | Carries a node to a `drop` node of the group (mouse, touch, gamepad). The action has `dragNode`, `dragIndex` and `dragScreen`. Looks: `on dragged`, `on drop` |
 | `sweep <0..1>`, `sweepField <field> [range a b]`, `sweepFrom <degrees> [back]` | How much of the node's shape or picture is drawn around its center: cooldowns, progress rings |
 | `clip round`, `mask <picture>` | Cuts children to the rounded corners; shows the node and its children through a picture's alpha |
+| `blend invert` | The node's own shape, picture or text turns what is behind it to its negative: white all of it, black nothing, by its opacity. `blend normal` undoes a style's |
 | `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
 
 ## Drawing
@@ -78,6 +79,7 @@ Two ways (`mkui/Draw.h`):
   shadows and SDF text.
   `sweep`, `clip round` and `mask` are entries at the front of the list that draw nothing themselves; bits 6-15 of a quad's flags name
   its mask (`mkui/Ui.h`). A renderer with an older copy of the shader draws those quads whole.
+  `blend invert` is bit 3 of the flags: draw each run of such quads with the color blend OneMinusDstColor / OneMinusSrcColor.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).

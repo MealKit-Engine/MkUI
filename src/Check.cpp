@@ -73,7 +73,7 @@ std::vector<TextFinding> checkTexts(const std::vector<NodeBox>& boxes, const std
     for (size_t i = 0; i < quads.size(); ++i) {
         const Quad& q = quads[i];
         const size_t box = i < quadBoxes.size() ? quadBoxes[i] : boxes.size();
-        if ((q.flags & 0xF) == kQuadGlyph && box < boxes.size() && boxes[box].text && (q.color0 >> 24) > 4) {
+        if ((q.flags & kQuadKinds) == kQuadGlyph && box < boxes.size() && boxes[box].text && (q.color0 >> 24) > 4) {
             // The letter without the empty edge its atlas picture has, and what a clipping parent leaves of it
             const f32 pad = q.rect[3] > 0.0f ? static_cast<f32>(kSdfPadding) * boxes[box].fontSize * info.scale / kBakePixels : 0.0f;
             const f32 x0 = std::max(q.rect[0] + pad, q.clip[0]), y0 = std::max(q.rect[1] + pad, q.clip[1]);

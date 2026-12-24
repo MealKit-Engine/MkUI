@@ -1,6 +1,7 @@
 // MkUI reference shader for mkui::Quad (mkui/Ui.h), the same math as the MealKit engine's UI pass.
 // One instance = one Quad, 6 vertices via SV_VertexID (no vertex buffer): draw(6, quadCount). No depth, no culling.
-// Blend: premultiplied alpha (One, OneMinusSrcAlpha). Colors are sRGB bytes used as is (write to a non-sRGB view).
+// Blend: premultiplied alpha (One, OneMinusSrcAlpha). Quads with flags bit 3 (kQuadInvert, "blend invert") want another color blend,
+// (OneMinusDstColor, OneMinusSrcColor): draw each run of them by itself. Colors are sRGB bytes used as is (write to a non-sRGB view).
 // Compile: dxc -T vs_6_0 -E VSMain / -T ps_6_0 -E PSMain (add -spirv for Vulkan; bindings below carry [[vk::binding]]).
 // The host binds the Quad array, the two atlases (mkui::AtlasKind, kAtlasSize square) and a linear clamp sampler.
 
@@ -14,7 +15,7 @@ struct Quad // 112 bytes
     uint color0;     // fill (gradient start), RGBA8 straight alpha
     uint color1;     // gradient end / image brightness
     uint strokeColor;
-    uint flags;      // 0-3 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask,
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 3 invert, 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask,
                      // 16-31 horizontal shear (signed, 1/10000; x -= shear * y before rotation)
     float strokeWidth;
     float rotation;  // radians (around the box center)
@@ -113,7 +114,7 @@ float4 PSMain(VSOutput input) : SV_Target
     float2 screen = input.position.xy;
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
-    uint kind = q.flags & 0xF;
+    uint kind = q.flags & 0x7;
     if (kind == 4) discard; // a mask
     float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;

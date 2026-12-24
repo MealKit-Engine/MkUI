@@ -236,6 +236,7 @@ struct Node {
     bool hidden = false, clip = false;
     bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
     std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
+    bool invert = false;     // "blend invert": the node's own shape, picture or text turns what is behind it to its negative (white: all of it)
     bool safeArea = false;   // children are laid out inside what the screen shows safely (notch, TV edge); the node itself still fills
     bool bleed = false;      // a child of a safeArea node (outside its layout) that goes to the edges all the same: a background
     std::vector<AtRule> ats; // see applyAtRules

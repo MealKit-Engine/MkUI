@@ -48,7 +48,7 @@ struct Shader {
     Color c0, c1, stroke;
 
     Shader(const Quad& quad, const AtlasPixels& a)
-        : q(quad), atlases(a), kind(quad.flags & 0xF), paint((quad.flags >> 4) & 3), hx(quad.rect[2] * 0.5f), hy(quad.rect[3] * 0.5f),
+        : q(quad), atlases(a), kind(quad.flags & kQuadKinds), paint((quad.flags >> 4) & 3), hx(quad.rect[2] * 0.5f), hy(quad.rect[3] * 0.5f),
           c0(unpack(quad.color0)), c1(unpack(quad.color1)), stroke(unpack(quad.strokeColor)) {}
 
     f32 distance(f32 x, f32 y) const {
@@ -180,9 +180,15 @@ struct Area {
 
 u8 toByte(f32 v) { return static_cast<u8>(std::clamp(v, 0.0f, 255.0f) + 0.5f); }
 
-void blend(u8* p, const Color& c) {
+void blend(u8* p, const Color& c, bool invert) {
     if (c.a <= 0.0f) return;
     const f32 keep = 1.0f - c.a;
+    if (invert) {
+        const f32 from[3] = {c.r, c.g, c.b};
+        for (int i = 0; i < 3; ++i) p[i] = toByte(from[i] * (255.0f - static_cast<f32>(p[i])) + static_cast<f32>(p[i]) * (1.0f - from[i]));
+        p[3] = toByte(c.a * 255.0f + static_cast<f32>(p[3]) * keep);
+        return;
+    }
     p[0] = toByte(c.r * 255.0f + static_cast<f32>(p[0]) * keep);
     p[1] = toByte(c.g * 255.0f + static_cast<f32>(p[1]) * keep);
     p[2] = toByte(c.b * 255.0f + static_cast<f32>(p[2]) * keep);
@@ -211,10 +217,11 @@ void flatten(Canvas& canvas, u32 behind) {
 }
 
 void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const std::vector<Quad>* quads) {
-    if ((q.flags & 0xF) == kQuadMask) return;
+    if ((q.flags & kQuadKinds) == kQuadMask) return;
     const Area area(q, canvas);
     if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
     const Shader shader(q, atlases);
+    const bool invert = (q.flags & kQuadInvert) != 0;
     const Masks masks(q, atlases, quads);
     // The even inside of a plain filled box is one color: most of a screen's pixels
     int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
@@ -231,7 +238,7 @@ void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const s
         for (int x = area.x0; x < area.x1; ++x) {
             if (even && x == ix0) {
                 if (solid.a > 0.0f)
-                    for (; x < ix1; ++x) blend(row + static_cast<size_t>(x) * 4, solid);
+                    for (; x < ix1; ++x) blend(row + static_cast<size_t>(x) * 4, solid, invert);
                 x = ix1;
                 if (x >= area.x1) break;
             }
@@ -243,7 +250,7 @@ void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const s
                 const f32 m = masks.at(static_cast<f32>(x) + 0.5f, static_cast<f32>(y) + 0.5f);
                 c = {c.r * m, c.g * m, c.b * m, c.a * m};
             }
-            blend(row + static_cast<size_t>(x) * 4, c);
+            blend(row + static_cast<size_t>(x) * 4, c, invert);
         }
     }
 }

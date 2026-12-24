@@ -1866,6 +1866,32 @@ void testMasks() {
     check(std::fabs(area - 7500) < 10, "and in triangles");
 }
 
+void testBlendInvert() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame back\n    size 200 100\n    fill #FF4000\n  end\n  frame flash\n    size 100 100\n    fill #FFFFFF\n    blend invert\n    shadow 500 0 4 0 #000000\n"
+           "    frame child\n      size 10 10\n      fill #00FF00\n    end\n  end\n  frame half\n    pos 100 0\n    size 50 100\n    fill #FFFFFF\n    opacity 0.5\n    radius 4\n    blend invert\n  end\nend\n");
+    const std::vector<mkui::Quad> quads = b.ui.render();
+    int inverted = 0;
+    for (const mkui::Quad& q : quads) inverted += (q.flags & mkui::kQuadInvert) != 0;
+    check(quads.size() == 5 && inverted == 2, "blend invert: the node's own shape, not its shadow or children");
+    mkui::Canvas c;
+    c.clear(1000, 500);
+    mkui::drawQuads(quads, {nullptr, nullptr}, c);
+    const auto is = [&](unsigned x, unsigned y, int r, int g, int bl) {
+        const mkui::u8* p = c.at(x, y);
+        return std::abs(p[0] - r) <= 1 && std::abs(p[1] - g) <= 1 && std::abs(p[2] - bl) <= 1 && p[3] == 255;
+    };
+    check(is(50, 50, 0, 191, 255) && is(5, 5, 0, 255, 0) && is(125, 50, 128, 128, 128) && is(180, 50, 255, 64, 0), "blend invert: the negative, by the opacity");
+    mkui::DrawList list;
+    mkui::tessellate(quads, list);
+    int commands = 0;
+    for (const mkui::DrawCommand& command : list.commands) commands += command.invert;
+    check(commands == 2, "blend invert: commands of its own");
+    Bench bad;
+    bad.open("@format ui 1\nboard t 10 10\n  frame a\n    blend screen\n  end\nend\n");
+    check(!bad.ui.info(bad.screen).errors.empty(), "blend: an unknown mode is reported");
+}
+
 void testKeyframes() {
     MemoryHost host;
     mkui::Document doc;
@@ -1958,6 +1984,7 @@ int main() {
     testTooltip();
     testDragDrop();
     testMasks();
+    testBlendInvert();
     testKeyframes();
     testAnimationSource();
     testRaster();

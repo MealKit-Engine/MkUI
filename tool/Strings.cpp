@@ -354,6 +354,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"The key or button of an input action, for the device in use", "입력 액션의 키나 버튼을 쓰고 있는 기기에 맞게 보여줘요"},
     {"How much of the shape or picture is drawn, clockwise from the top (cooldown rings). \"sweepField <field>\" takes it from the view model", "모양이나 그림을 위에서부터 시계 방향으로 얼마나 그릴지 (쿨다운 고리). \"sweepField <필드>\"는 뷰 모델에서 가져와요"},
     {"Cut the children to the corners", "자식을 둥근 모서리대로 자르기"},
+    {"Invert what is behind", "뒤에 있는 것의 색 반전"},
+    {"White turns everything behind it to its negative, black changes nothing", "흰색이면 뒤에 있는 것이 모두 반전되고, 검은색이면 그대로입니다"},
     {"Keep out of covered edges", "가려지는 가장자리 피하기"},
     {"The children stay inside the part of the screen a notch, system bars or a TV's edge doesn't cover", "노치, 시스템 막대, TV 가장자리에 가려지지 않는 곳에 자식을 놓아요"},
     {"Long list (makes only the rows in view)", "긴 목록 (보이는 줄만 만듦)"},

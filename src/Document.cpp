@@ -580,7 +580,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
-    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
+    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
     "margin", "mask", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
@@ -748,6 +748,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "mask") return args == 1 ? (n.mask = t[1] == "none" ? std::string() : t[1], true) : fail("mask <assets path of a picture> | mask none");
+    if (k == "blend") return args == 1 && (t[1] == "normal" || t[1] == "invert") ? (n.invert = t[1] == "invert", true) : fail("blend normal|invert");
     if (k == "safeArea") return args == 0 ? (n.safeArea = true) : fail("safeArea takes no arguments");
     if (k == "bleed") return args == 0 ? (n.bleed = true) : fail("bleed takes no arguments");
     if (k == "sweep") return (args == 1 && num(1, n.sweep)) || fail("sweep <0 to 1>");

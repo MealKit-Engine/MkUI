@@ -2255,6 +2255,9 @@ struct System::Impl {
             }
             for (size_t i = firstQuad; i < quads.size(); ++i) quads[i].flags |= own << kQuadMaskShift;
         }
+        if (d.invert)
+            for (size_t i = firstQuad; i < quads.size(); ++i)
+                if ((quads[i].flags & kQuadKinds) != kQuadShadow) quads[i].flags |= kQuadInvert;
         // Focus indicator (when moving with gamepad/keyboard)
         const bool previewFocus = s.previewNode == static_cast<i32>(n.src) && s.previewState == State::Focus;
         if (((index == s.focus && (focusVisible || focusAlways)) || previewFocus) && !ghost && (d.widget != WidgetKind::None || !d.dragGroup.empty() || !d.dropGroup.empty()) &&

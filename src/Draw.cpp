@@ -71,7 +71,7 @@ struct Builder {
 
     Color fillAt(f32 lx, f32 ly) const {
         const Color c0 = unpack(q.color0);
-        const u32 kind = q.flags & 0xF;
+        const u32 kind = q.flags & kQuadKinds;
         const u32 paint = (q.flags >> 4) & 0x3;
         const bool imageGradient = kind == kQuadImage && paint == 1; // tint from color0 to strokeColor (gradientField)
         if ((kind != kQuadShape && !imageGradient) || paint == 0) return c0;
@@ -137,7 +137,7 @@ struct Builder {
     }
 
     void build() {
-        const u32 kind = q.flags & 0xF;
+        const u32 kind = q.flags & kQuadKinds;
         if (kind == kQuadGlyph) {
             const u32 c = q.color0;
             const u32 v0 = vertex(-halfW, -halfH, c), v1 = vertex(halfW, -halfH, c), v2 = vertex(halfW, halfH, c), v3 = vertex(-halfW, halfH, c);
@@ -246,9 +246,10 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
     for (size_t i = 0; i < count; ++i) {
         const Quad& q = quads[i];
         if (q.rect[2] <= 0.0f || q.rect[3] <= 0.0f) continue;
-        const u32 kind = q.flags & 0xF;
+        const u32 kind = q.flags & kQuadKinds;
         if (kind == kQuadMask) continue;
         const DrawTexture texture = kind == kQuadGlyph ? DrawTexture::Glyphs : kind == kQuadImage ? DrawTexture::Images : DrawTexture::None;
+        const bool invert = (q.flags & kQuadInvert) != 0;
         const u32 firstIndex = static_cast<u32>(out.indices.size());
         Builder(q, out, texture != DrawTexture::None).build();
         u32 mask = quadMask(q.flags);
@@ -260,13 +261,14 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         if (added == 0) continue;
         if (!out.commands.empty()) {
             DrawCommand& last = out.commands.back();
-            if (last.texture == texture && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
+            if (last.texture == texture && last.invert == invert && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
                 last.indexCount += added;
                 continue;
             }
         }
         DrawCommand cmd;
         cmd.texture = texture;
+        cmd.invert = invert;
         cmd.firstIndex = firstIndex;
         cmd.indexCount = added;
         std::memcpy(cmd.clip, q.clip, sizeof(cmd.clip));

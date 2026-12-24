@@ -41,7 +41,7 @@ void App::renderPreview(int width, int height) {
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     // Triangles know boxes, corners and sweeps; what is under a picture mask is drawn by the CPU, in its place between the others
     const auto pictured = [&](const Quad& q) {
-        u32 n = (q.flags & 0xF) == kQuadMask ? 0 : quadMask(q.flags);
+        u32 n = (q.flags & kQuadKinds) == kQuadMask ? 0 : quadMask(q.flags);
         for (u32 depth = 0; n && n <= quads.size() && depth < kMaxMaskDepth; ++depth) {
             if ((quads[n - 1].flags & (3u << 4)) == kMaskPicture) return true;
             n = quadMask(quads[n - 1].flags);
@@ -52,7 +52,7 @@ void App::renderPreview(int width, int height) {
         tessellate(quads, m_list);
         drawList();
     } else {
-        const size_t masks = static_cast<size_t>(std::find_if(quads.begin(), quads.end(), [](const Quad& q) { return (q.flags & 0xF) != kQuadMask; }) - quads.begin());
+        const size_t masks = static_cast<size_t>(std::find_if(quads.begin(), quads.end(), [](const Quad& q) { return (q.flags & kQuadKinds) != kQuadMask; }) - quads.begin());
         size_t run = 0;
         std::vector<Quad> part;
         for (size_t i = masks; i < quads.size();) {
@@ -93,13 +93,13 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
     x1 = std::ceil(std::min(x1, static_cast<float>(m_targetW))), y1 = std::ceil(std::min(y1, static_cast<float>(m_targetH)));
     if (x1 <= x0 || y1 <= y0) return;
     for (const Quad& q : quads)
-        if ((q.flags & 0xF) == kQuadMask) mix(q);
+        if ((q.flags & kQuadKinds) == kQuadMask) mix(q);
     if (m_maskedRuns.size() <= index) m_maskedRuns.resize(index + 1);
     MaskedRun& r = m_maskedRuns[index];
     if (!r.texture || r.stamp != stamp) {
         std::vector<Quad> part;
         for (size_t i = 0; i < last; ++i) {
-            if (i < first && (quads[i].flags & 0xF) != kQuadMask) continue;
+            if (i < first && (quads[i].flags & kQuadKinds) != kQuadMask) continue;
             Quad q = quads[i];
             q.rect[0] -= x0, q.rect[1] -= y0, q.clip[0] -= x0, q.clip[1] -= y0, q.clip[2] -= x0, q.clip[3] -= y0;
             part.push_back(q);
@@ -137,9 +137,22 @@ void App::drawList() {
         if (x1 <= x0 || y1 <= y0) continue;
         const SDL_Rect clip{static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(std::ceil(x1 - x0)), static_cast<int>(std::ceil(y1 - y0))};
         SDL_SetRenderClipRect(m_renderer, &clip);
+        // "blend invert": SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. Only for plain
+        // shapes: a picture or text would need premultiplied atlases, and is drawn like any other here
+        const bool invert = c.invert && c.texture == DrawTexture::None;
+        if (invert) {
+            for (u32 i = c.firstIndex; i < c.firstIndex + c.indexCount; ++i) {
+                const u32 color = m_list.vertices[m_list.indices[i]].color;
+                const float alpha = (color >> 24) / 255.0f;
+                verts[m_list.indices[i]].color = SDL_FColor{(color & 0xFF) / 255.0f * alpha, ((color >> 8) & 0xFF) / 255.0f * alpha, ((color >> 16) & 0xFF) / 255.0f * alpha, alpha};
+            }
+            SDL_SetRenderDrawBlendMode(m_renderer, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR, SDL_BLENDOPERATION_ADD,
+                                                                              SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
+        }
         SDL_Texture* tex = c.texture == DrawTexture::Glyphs ? m_glyphTexture : c.texture == DrawTexture::Images ? m_imageTexture : nullptr;
         SDL_RenderGeometry(m_renderer, tex, verts.data(), static_cast<int>(verts.size()), reinterpret_cast<const int*>(&m_list.indices[c.firstIndex]),
                            static_cast<int>(c.indexCount));
+        if (invert) SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     }
 }
 

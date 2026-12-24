@@ -269,6 +269,15 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             number(tr("Sweep"), "sweep", 1.0f, 0.005f, 0.0f, 1.0f, "%.2f");
             ImGui::SetItemTooltip("%s", tr("How much of the shape or picture is drawn, clockwise from the top (cooldown rings). \"sweepField <field>\" takes it from the view model"));
         }
+        if (node.kind != "slot") {
+            bool invert = get(node, "blend", value) && value == "invert";
+            form::label("");
+            if (checkbox(tr("Invert what is behind"), &invert)) {
+                if (invert) set("blend", "invert");
+                else unset("blend");
+            }
+            ImGui::SetItemTooltip("%s", tr("White turns everything behind it to its negative, black changes nothing"));
+        }
         if (node.kind == "frame" && (get(node, "clip", value) || get(node, "radius", value))) {
             bool round = get(node, "clip", value) && value == "round";
             form::label("");

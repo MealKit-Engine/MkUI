@@ -64,7 +64,7 @@ struct Quad {
     // shapes: border colour; glyphs: outline colour (with strokeWidth: screen px outside the edge); images with kQuadLinear:
     // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness)
     u32 strokeColor = 0;
-    u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadLinear/kQuadRadial | mask (kQuadMaskShift)
+    u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadInvert | kQuadLinear/kQuadRadial | mask (kQuadMaskShift)
     f32 strokeWidth = 0.0f;
     f32 rotation = 0.0f; // radians, around the box center
     f32 softness = 0.0f; // shadow blur (pixels)
@@ -72,6 +72,10 @@ struct Quad {
 };
 static_assert(sizeof(Quad) == 112, "Quad must match the HLSL layout");
 inline constexpr u32 kQuadShape = 0, kQuadImage = 1, kQuadGlyph = 2, kQuadShadow = 3;
+inline constexpr u32 kQuadKinds = 0x7; // the bits of flags that say which
+// "blend invert": the quad turns what is behind it to its negative instead of covering it. Same shader output, another blend:
+// source factor 1 - destination color, destination factor 1 - source color (alpha as always). A renderer that doesn't know it covers
+inline constexpr u32 kQuadInvert = 1u << 3;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 // flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
 // of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):

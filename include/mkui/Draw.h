@@ -31,6 +31,7 @@ static_assert(sizeof(DrawVertex) == 20, "DrawVertex is 20 bytes");
 struct DrawCommand {
     DrawTexture texture = DrawTexture::None;
     u32 firstIndex = 0, indexCount = 0;
+    bool invert = false; // kQuadInvert: blend OneMinusDstColor / OneMinusSrcColor with premultiplied colors (or draw it like the others)
     f32 clip[4] = {}; // scissor x0, y0, x1, y1 in pixels (may be far outside the screen: clamp it)
 };
 
@@ -41,7 +42,7 @@ struct DrawList {
     void clear() { vertices.clear(), indices.clear(), commands.clear(); } // keeps capacity: a steady frame allocates nothing
 };
 
-// Replaces out with the triangles of the quads (in order; consecutive quads with the same texture and clip share a command).
+// Replaces out with the triangles of the quads (in order; consecutive quads with the same texture, blend and clip share a command).
 // Rounded and sweep masks cut the triangles (a hard edge); a picture mask only cuts to its box
 void tessellate(const Quad* quads, size_t count, DrawList& out);
 inline void tessellate(const std::vector<Quad>& quads, DrawList& out) { tessellate(quads.data(), quads.size(), out); }
