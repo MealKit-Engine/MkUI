@@ -100,7 +100,7 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
             }
         for (const std::string* f : {&n.visibleField, &n.disabledField, &n.dragField}) addField(fields, *f, list, ValueKind::Bool);
         for (const std::string* f : {&n.widthRatioField, &n.scaleField, &n.offsetXField, &n.offsetYField, &n.opacityField, &n.brightnessField,
-                                     &n.fontSizeField, &n.sweepField})
+                                     &n.fontSizeField, &n.sweepField, &n.turnField})
             addField(fields, *f, list, ValueKind::Float);
         addField(fields, n.colorField, list, ValueKind::Color);
         addField(fields, n.imageField, list, ValueKind::String, true);
@@ -413,7 +413,7 @@ void App::drawValues() {
                 if (ImGui::BeginCombo(label, shown, ImGuiComboFlags_HeightLarge)) {
                     if (ImGui::IsWindowAppearing()) {
                         m_imageFiles.clear();
-                        for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg"}, true, m_imageFiles);
+                        for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg", ".svg"}, true, m_imageFiles);
                     }
                     const auto choice = [&](const char* text, const std::string& value) {
                         if (ImGui::Selectable(text, v == value)) v = value, changed = commit = true;

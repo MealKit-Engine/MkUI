@@ -177,7 +177,8 @@ void clipToMask(const Quad& mask, DrawList& out, size_t firstIndex) {
         b.ring(0.0f);
         const auto at = [&](u32 i, f32& x, f32& y) {
             const f32 lx = b.ringX[i % b.ringCount], ly = b.ringY[i % b.ringCount];
-            x = cx + lx * b.cosR - ly * b.sinR, y = cy + lx * b.sinR + ly * b.cosR;
+            const f32 px = lx - b.shear * ly;
+            x = cx + px * b.cosR - ly * b.sinR, y = cy + px * b.sinR + ly * b.cosR;
         };
         for (u32 i = 0; i < b.ringCount; ++i) {
             f32 ax, ay, bx, by;
@@ -247,9 +248,9 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         const Quad& q = quads[i];
         if (q.rect[2] <= 0.0f || q.rect[3] <= 0.0f) continue;
         const u32 kind = q.flags & kQuadKinds;
-        if (kind == kQuadMask) continue;
+        if (kind == kQuadMask || kind == kQuadBackdrop) continue;
         const DrawTexture texture = kind == kQuadGlyph ? DrawTexture::Glyphs : kind == kQuadImage ? DrawTexture::Images : DrawTexture::None;
-        const bool invert = (q.flags & kQuadInvert) != 0;
+        const BlendMode blend = quadBlend(q.flags);
         const u32 firstIndex = static_cast<u32>(out.indices.size());
         Builder(q, out, texture != DrawTexture::None).build();
         u32 mask = quadMask(q.flags);
@@ -261,14 +262,15 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         if (added == 0) continue;
         if (!out.commands.empty()) {
             DrawCommand& last = out.commands.back();
-            if (last.texture == texture && last.invert == invert && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
+            if (last.texture == texture && last.blend == blend && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
                 last.indexCount += added;
                 continue;
             }
         }
         DrawCommand cmd;
         cmd.texture = texture;
-        cmd.invert = invert;
+        cmd.blend = blend;
+        cmd.invert = blend == BlendMode::Invert;
         cmd.firstIndex = firstIndex;
         cmd.indexCount = added;
         std::memcpy(cmd.clip, q.clip, sizeof(cmd.clip));

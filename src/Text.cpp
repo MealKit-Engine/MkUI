@@ -138,7 +138,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                 const TextRun& r = out.runs[g.run];
                 g.font = r.font;
                 g.image = static_cast<i32>(out.images.size());
-                const ImageInfo img = atlas.image(path); // a missing picture takes no room (Ui reports it when drawing)
+                const ImageInfo img = atlas.picture(path, 0.0f, 0.0f); // a missing picture takes no room (Ui reports it when drawing)
                 if (img.valid && img.height > 0)
                     g.advance = r.size * static_cast<f32>(img.width) / static_cast<f32>(img.height) + r.letterSpacing;
                 out.images.push_back(std::move(path));

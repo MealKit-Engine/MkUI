@@ -137,22 +137,36 @@ void App::drawList() {
         if (x1 <= x0 || y1 <= y0) continue;
         const SDL_Rect clip{static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(std::ceil(x1 - x0)), static_cast<int>(std::ceil(y1 - y0))};
         SDL_SetRenderClipRect(m_renderer, &clip);
-        // "blend invert": SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. Only for plain
-        // shapes: a picture or text would need premultiplied atlases, and is drawn like any other here
-        const bool invert = c.invert && c.texture == DrawTexture::None;
-        if (invert) {
+        // SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. A picture's or a text's texels don't:
+        // see-through parts of those come out a little off here
+        const bool premultiplied = c.blend == BlendMode::Invert || c.blend == BlendMode::Screen || c.blend == BlendMode::Multiply;
+        if (premultiplied) {
             for (u32 i = c.firstIndex; i < c.firstIndex + c.indexCount; ++i) {
                 const u32 color = m_list.vertices[m_list.indices[i]].color;
                 const float alpha = (color >> 24) / 255.0f;
                 verts[m_list.indices[i]].color = SDL_FColor{(color & 0xFF) / 255.0f * alpha, ((color >> 8) & 0xFF) / 255.0f * alpha, ((color >> 16) & 0xFF) / 255.0f * alpha, alpha};
             }
-            SDL_SetRenderDrawBlendMode(m_renderer, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR, SDL_BLENDOPERATION_ADD,
-                                                                              SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
         }
+        const auto factors = [](SDL_BlendFactor from, SDL_BlendFactor to) {
+            return SDL_ComposeCustomBlendMode(from, to, SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
+        };
+        const SDL_BlendMode mode = c.blend == BlendMode::Invert     ? factors(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR)
+                                   : c.blend == BlendMode::Add      ? SDL_BLENDMODE_ADD
+                                   : c.blend == BlendMode::Multiply ? factors(SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA)
+                                   : c.blend == BlendMode::Screen   ? factors(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE)
+                                                                    : SDL_BLENDMODE_BLEND;
         SDL_Texture* tex = c.texture == DrawTexture::Glyphs ? m_glyphTexture : c.texture == DrawTexture::Images ? m_imageTexture : nullptr;
+        SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+        if (c.blend != BlendMode::Normal) {
+            if (tex) SDL_GetTextureBlendMode(tex, &was), SDL_SetTextureBlendMode(tex, mode);
+            else SDL_SetRenderDrawBlendMode(m_renderer, mode);
+        }
         SDL_RenderGeometry(m_renderer, tex, verts.data(), static_cast<int>(verts.size()), reinterpret_cast<const int*>(&m_list.indices[c.firstIndex]),
                            static_cast<int>(c.indexCount));
-        if (invert) SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+        if (c.blend != BlendMode::Normal) {
+            if (tex) SDL_SetTextureBlendMode(tex, was);
+            else SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+        }
     }
 }
 

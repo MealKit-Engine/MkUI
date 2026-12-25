@@ -67,7 +67,7 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `drag <group> [field]`, `drop <group> <action>` | Carries a node to a `drop` node of the group (mouse, touch, gamepad). The action has `dragNode`, `dragIndex` and `dragScreen`. Looks: `on dragged`, `on drop` |
 | `sweep <0..1>`, `sweepField <field> [range a b]`, `sweepFrom <degrees> [back]` | How much of the node's shape or picture is drawn around its center: cooldowns, progress rings |
 | `clip round`, `mask <picture>` | Cuts children to the rounded corners; shows the node and its children through a picture's alpha |
-| `blend invert` | The node's own shape, picture or text turns what is behind it to its negative: white all of it, black nothing, by its opacity. `blend normal` undoes a style's |
+| `blend invert\|add\|multiply\|screen` | How the node's own shape, picture or text goes over what is behind it. `invert`: white turns it to its negative, black does nothing. `blend normal` undoes a style's |
 | `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
 
 **Typing.** `textInput <field> [action]` has a caret, a selection (Shift, the mouse, double and triple click), clipboard
@@ -116,6 +116,31 @@ pressing the bar beside it goes a page further. The wheel moves the area around 
 
 `System::toast(path, seconds, model)` shows a screen for some seconds, one after the other.
 
+**Drawing.** Gradients of many colors, shapes and vector pictures are drawn once into the image atlas at the size they are shown in.
+
+| Lines | What they do |
+|---|---|
+| `fill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ...`, `radial <x> <y> <rx> <ry> ...`, `conic <x> <y> <start> ...` | Any number of colors, each with its place (0 to 1) or spread evenly |
+| `shape ellipse\|polygon <corners> [rounding]\|star <points> [inner] [rounding]\|ring <thickness> [start] [sweep]\|path <w> <h> <SVG path data>` | What the frame's fill, stroke and shadows follow instead of its box. A path is stretched from w × h to the box |
+| `src ui/icon.svg` | An SVG file: paths, shapes, strokes, gradients, groups and classes. No text, filters, masks or `use` (a warning says so). `currentColor` is white, for `tint` |
+| `strokeAlign inside\|center\|outside`, `dash <drawn> <left out> [<speed>]`, `strokeCap butt\|round\|square`, `strokeJoin miter\|round\|bevel` | The line of `stroke`. A speed makes the dashes of a box run around it |
+| `innerShadow <dx> <dy> <blur> <spread> <color>`, `glow <size> <color>` | Shadow inside the edge; a glow around it |
+| `shadow` and `glow` on a text | Behind its letters. They reach as far as the glyph atlas knows the edge: about 0.15 of the font size |
+| `fit fill\|contain\|cover`, `tile [<w> <h>]`, `tileSpeed <x> <y>` | How a picture fills its box; repeated, and scrolling by itself |
+| `backdropBlur <radius>` | Blurs what is behind the box, in a renderer that draws `kQuadBackdrop` |
+
+**Transforms.** They move the node with everything in it about its `pivot <x> <y>` (0 to 1, the middle by default) and leave the layout as it is.
+All but `pivot` work in `on <state>` lines and blend with `transition transform <seconds>`: `on hover zoom 1.05`.
+
+| Lines | What they do |
+|---|---|
+| `turn <degrees>`, `turnField <field>` | Turns it (`rotation` turns only the node's own shape or picture) |
+| `zoom <times> [<times down>]`, `shift <x> <y>`, `skew <degrees>` | `skew` on a text slants only its letters |
+| `tilt <around x> <around y>`, `backHidden` | Turns it over, without perspective. A card: two sides with `backHidden`, the back with `tilt 0 180`, and an animation of `tiltY` |
+
+A click lands where the node's own lines put it; what states and animations do to it only shows. In `animate` they are `turn`, `zoomX`, `zoomY`,
+`skew`, `tiltX` and `tiltY`.
+
 **Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
 `Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
 `spring(<swings>)` or `steps(<count>)` (no spaces inside).
@@ -153,6 +178,9 @@ Two ways (`mkui/Draw.h`):
   `sweep`, `clip round` and `mask` are entries at the front of the list that draw nothing themselves; bits 6-15 of a quad's flags name
   its mask (`mkui/Ui.h`). A renderer with an older copy of the shader draws those quads whole.
   `blend invert` is bit 3 of the flags: draw each run of such quads with the color blend OneMinusDstColor / OneMinusSrcColor.
+  Bits 16-17 are the other blends: 1 add (One, One), 2 multiply (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One).
+  A quad of kind 5 (`kQuadBackdrop`) asks for the pixels behind it blurred by `softness`; the shader draws nothing for it.
+  A renderer that knows none of these draws the quads normally and leaves the blur out.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).

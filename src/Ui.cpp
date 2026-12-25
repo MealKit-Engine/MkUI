@@ -3,6 +3,7 @@
 #include "mkui/Atlas.h"
 #include "mkui/Document.h"
 #include "mkui/Text.h"
+#include "mkui/Vector.h"
 
 #include <algorithm>
 #include <array>
@@ -212,6 +213,7 @@ struct RNode {
         std::vector<Count> counts;
     } motion;
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
+    f32 turnBy = 0.0f;    // "turnField", as last drawn
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
 };
 
@@ -302,6 +304,7 @@ struct Screen {
     std::vector<RNode> nodes;
     std::vector<u32> listCounts; // re-expanded when list counts change
     bool rebuild = true;
+    bool bends = false; // some node is turned, slanted or zoomed by its own lines: points go through toLocal
     std::vector<std::string> bindingErrors;
     i32 focus = -1, hover = -1, pressed = -1;
     i32 editing = -1; // text input node being typed into
@@ -468,7 +471,89 @@ struct Look {
     // Animations only
     f32 moveX = 0.0f, moveY = 0.0f, scale = 1.0f, turn = 0.0f;
     f32 sweep = 1.0f;
+    // A fill of more colors than a quad holds (else null), and the one it is turning into, drawn over it
+    const Paint* paint = nullptr;
+    const Paint* over = nullptr;
+    f32 overMix = 0.0f;
+    const std::vector<Shadow>* inner = nullptr;
+    StrokeSide side = StrokeSide::Inside;
+    f32 dash[2] = {}, dashSpeed = 0.0f, blur = 0.0f;
+    f32 spin = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // Visual: turn, zoom, shift, lean, tilt
+
+    void solid(u32 color) { fill = PaintKind::Solid, fill0 = color, fill1 = 0, paint = over = nullptr; }
 };
+
+// x' = m[0] x + m[2] y, y' = m[1] x + m[3] y: zoomed, tilted, slanted, then turned. false: it changes nothing
+bool linearOf(f32 turn, f32 lean, f32 tiltX, f32 tiltY, f32 zoomX, f32 zoomY, f32 m[4]) {
+    const bool changes = turn != 0.0f || lean != 0.0f || tiltX != 0.0f || tiltY != 0.0f || zoomX != zoomY;
+    constexpr f32 kRad = 3.14159265358979f / 180.0f;
+    const f32 co = std::cos(turn * kRad), si = std::sin(turn * kRad), slant = std::tan(lean * kRad);
+    const f32 sx = zoomX * std::cos(tiltY * kRad), sy = zoomY * std::cos(tiltX * kRad); // seen from far away: no perspective
+    m[0] = co * sx, m[1] = si * sx, m[2] = (-co * slant - si) * sy, m[3] = (-si * slant + co) * sy;
+    return changes;
+}
+
+// Puts a quad through a linear map about (px, py). Any such map is a stretch, a shear and a turn, which a quad has
+void bend(Quad& q, const f32 m[4], f32 px, f32 py) {
+    const f32 cx = q.rect[0] + q.rect[2] * 0.5f - px, cy = q.rect[1] + q.rect[3] * 0.5f - py;
+    const f32 co = std::cos(q.rotation), si = std::sin(q.rotation), slant = quadShear(q.flags);
+    const f32 ax = m[0] * co + m[2] * si, ay = m[1] * co + m[3] * si; // where its own x axis goes, and its y axis
+    const f32 rx = -slant * co - si, ry = -slant * si + co, bx = m[0] * rx + m[2] * ry, by = m[1] * rx + m[3] * ry;
+    const f32 sx = std::sqrt(ax * ax + ay * ay), ux = ax / std::max(sx, 1e-9f), uy = ay / std::max(sx, 1e-9f);
+    f32 across = bx * ux + by * uy, down = by * ux - bx * uy;
+    if (sx < 1e-5f || std::fabs(down) < 1e-5f) { // seen from the side
+        q.clip[0] = q.clip[1] = q.clip[2] = q.clip[3] = 0.0f;
+        q.rect[2] = q.rect[3] = 0.0f;
+        return;
+    }
+    const u32 kind = q.flags & kQuadKinds;
+    if (down < 0.0f) { // mirrored: upside down in its own box
+        across = -across, down = -down;
+        std::swap(q.uv[1], q.uv[3]);
+        std::swap(q.radii[0], q.radii[3]);
+        std::swap(q.radii[1], q.radii[2]);
+        if (kind == kQuadMask) {
+            if ((q.flags & (3u << 4)) == kMaskSweep) q.gradient[0] = 3.14159265358979f - q.gradient[0], q.gradient[1] = -q.gradient[1];
+        } else {
+            q.gradient[1] = 1.0f - q.gradient[1];
+            if (((q.flags >> 4) & 3u) == 1u) q.gradient[3] = 1.0f - q.gradient[3];
+        }
+    }
+    const f32 w = q.rect[2] * sx, h = q.rect[3] * down, scale = std::sqrt(sx * down);
+    q.rect[0] = px + m[0] * cx + m[2] * cy - w * 0.5f, q.rect[1] = py + m[1] * cx + m[3] * cy - h * 0.5f;
+    q.rect[2] = w, q.rect[3] = h;
+    q.rotation = std::atan2(uy, ux);
+    q.flags = (q.flags & ~kQuadShearMask) | quadShearBits(-across / down);
+    for (f32& r : q.radii) r *= scale;
+    q.strokeWidth *= scale, q.softness *= scale, q.sdfScale *= scale;
+}
+
+bool samePaint(const Paint& a, const Paint& b) {
+    if (a.kind != b.kind || a.stops.size() != b.stops.size() || std::memcmp(a.p, b.p, sizeof(a.p)) != 0) return false;
+    for (size_t i = 0; i < a.stops.size(); ++i)
+        if (a.stops[i].at != b.stops[i].at || a.stops[i].color.rgba != b.stops[i].color.rgba) return false;
+    return a.c0.rgba == b.c0.rgba && a.c1.rgba == b.c1.rgba;
+}
+
+VectorPaint vectorPaint(const Paint& p) { // colors are resolved
+    VectorPaint out;
+    out.kind = p.kind == PaintKind::Solid    ? VectorPaintKind::Solid
+               : p.kind == PaintKind::Linear ? VectorPaintKind::Linear
+               : p.kind == PaintKind::Radial ? VectorPaintKind::Radial
+               : p.kind == PaintKind::Conic  ? VectorPaintKind::Conic
+                                             : VectorPaintKind::None;
+    out.color = p.c0.rgba;
+    std::memcpy(out.p, p.p, sizeof(out.p));
+    if (p.stops.empty()) out.stops = {{0.0f, p.c0.rgba}, {1.0f, p.c1.rgba}};
+    for (const PaintStop& s : p.stops) out.stops.push_back({s.at, s.color.rgba});
+    return out;
+}
+u64 paintKey(const Paint& p, u64 seed) {
+    seed = hashBytes(&p.kind, sizeof(p.kind), hashBytes(p.p, sizeof(p.p), seed));
+    seed = hashBytes(&p.c0.rgba, 4, hashBytes(&p.c1.rgba, 4, seed));
+    for (const PaintStop& s : p.stops) seed = hashBytes(&s.at, 4, hashBytes(&s.color.rgba, 4, seed));
+    return seed;
+}
 
 const Animation* findAnimation(const std::vector<Animation>& own, const std::vector<Animation>& theme, const std::string& name) {
     for (const Animation& a : own)
@@ -495,11 +580,7 @@ void applyAnimation(Look& v, const Animation& a, f32 t, const Theme& theme) {
         case AnimProp::Radius:
             for (f32& r : v.radii) r = number;
             break;
-        case AnimProp::Fill:
-            v.fill = PaintKind::Solid;
-            v.fill0 = color;
-            v.fill1 = 0;
-            break;
+        case AnimProp::Fill: v.solid(color); break;
         case AnimProp::Color: v.textColor = color; break;
         case AnimProp::Tint: v.tint = color; break;
         case AnimProp::X: v.moveX = number; break;
@@ -507,6 +588,12 @@ void applyAnimation(Look& v, const Animation& a, f32 t, const Theme& theme) {
         case AnimProp::Scale: v.scale = std::max(0.0f, number); break;
         case AnimProp::Rotation: v.turn = number; break;
         case AnimProp::Sweep: v.sweep = number; break;
+        case AnimProp::Turn: v.spin = number; break;
+        case AnimProp::ZoomX: v.zoom[0] = number; break;
+        case AnimProp::ZoomY: v.zoom[1] = number; break;
+        case AnimProp::Skew: v.lean = std::clamp(number, -80.0f, 80.0f); break;
+        case AnimProp::TiltX: v.tilt[0] = number; break;
+        case AnimProp::TiltY: v.tilt[1] = number; break;
         }
     }
 }
@@ -546,6 +633,12 @@ TransitionRule ruleOf(const Node& d, u32 prop) {
     return r;
 }
 
+bool movesPoints(const Node& d) {
+    const Visual& v = d.visual;
+    return v.turn != 0.0f || !d.turnField.empty() || (v.lean != 0.0f && d.kind != NodeKind::Text) || v.tilt[0] != 0.0f || v.tilt[1] != 0.0f || v.zoom[0] != 1.0f || v.zoom[1] != 1.0f ||
+           v.shift[0] != 0.0f || v.shift[1] != 0.0f;
+}
+
 Look lookOf(const Visual& v) {
     Look l;
     l.fill = v.fill.kind;
@@ -560,14 +653,32 @@ Look lookOf(const Visual& v) {
     l.textColor = v.textColor.rgba;
     l.tint = v.tint.rgba;
     l.shadows = &v.shadows;
+    if (!v.fill.stops.empty()) l.paint = &v.fill;
+    l.inner = &v.innerShadows;
+    l.side = v.strokeSide;
+    std::memcpy(l.dash, v.dash, sizeof(l.dash));
+    l.dashSpeed = v.dashSpeed, l.blur = v.backdropBlur;
+    l.spin = v.turn, l.lean = v.lean;
+    std::memcpy(l.zoom, v.zoom, sizeof(l.zoom));
+    std::memcpy(l.shift, v.shift, sizeof(l.shift));
+    std::memcpy(l.tilt, v.tilt, sizeof(l.tilt));
     return l;
 }
 
-// mask: bit p blends the property kTransitionPropNames[p] (fill, stroke, radius, shadow, opacity, brightness, color, tint)
-void lerpLook(Look& a, const Visual& b, f32 t, u32 mask = 0xFFu) {
+// mask: bit p blends the property kTransitionPropNames[p] (fill, stroke, radius, shadow, opacity, brightness, color, tint, transform)
+void lerpLook(Look& a, const Visual& b, f32 t, u32 mask = (1u << kTransitionProps) - 1u) {
     if (t <= 0.0f) return;
     if ((mask & 1u) && (b.fill.kind != PaintKind::None || a.fill != PaintKind::None)) {
-        if (a.fill == b.fill.kind) {
+        if (a.paint || !b.fill.stops.empty()) { // colors of a picture can't blend: the new one appears over the old one
+            if (const Paint* from = a.over ? a.over : a.paint; !from || !samePaint(*from, b.fill)) {
+                if (t < 1.0f) a.over = &b.fill, a.overMix = t;
+                else {
+                    a.fill = b.fill.kind, a.fill0 = b.fill.c0.rgba, a.fill1 = b.fill.c1.rgba;
+                    std::memcpy(a.gradient, b.fill.p, sizeof(a.gradient));
+                    a.paint = b.fill.stops.empty() ? nullptr : &b.fill, a.over = nullptr;
+                }
+            }
+        } else if (a.fill == b.fill.kind) {
             a.fill0 = lerpColor(a.fill0, b.fill.c0.rgba, t);
             a.fill1 = lerpColor(a.fill1, b.fill.c1.rgba, t);
         } else if (t >= 0.5f) {
@@ -580,6 +691,7 @@ void lerpLook(Look& a, const Visual& b, f32 t, u32 mask = 0xFFu) {
     if (mask & 2u) {
         a.strokeWidth += (b.strokeWidth - a.strokeWidth) * t;
         a.strokeColor = lerpColor(a.strokeColor, b.strokeColor.rgba, t);
+        if (t >= 0.5f) std::memcpy(a.dash, b.dash, sizeof(a.dash)), a.dashSpeed = b.dashSpeed, a.side = b.strokeSide;
     }
     if (mask & 4u)
         for (int i = 0; i < 4; ++i) a.radii[i] += (b.radii[i] - a.radii[i]) * t;
@@ -587,7 +699,12 @@ void lerpLook(Look& a, const Visual& b, f32 t, u32 mask = 0xFFu) {
     if (mask & 32u) a.brightness += (b.brightness - a.brightness) * t;
     if (mask & 64u) a.textColor = lerpColor(a.textColor, b.textColor.rgba, t);
     if (mask & 128u) a.tint = lerpColor(a.tint, b.tint.rgba, t);
-    if ((mask & 8u) && t >= 0.5f) a.shadows = &b.shadows;
+    if ((mask & 8u) && t >= 0.5f) a.shadows = &b.shadows, a.inner = &b.innerShadows;
+    if (mask & 8u) a.blur += (b.backdropBlur - a.blur) * t;
+    if (mask & 256u) {
+        a.spin += (b.turn - a.spin) * t, a.lean += (b.lean - a.lean) * t;
+        for (int i = 0; i < 2; ++i) a.zoom[i] += (b.zoom[i] - a.zoom[i]) * t, a.shift[i] += (b.shift[i] - a.shift[i]) * t, a.tilt[i] += (b.tilt[i] - a.tilt[i]) * t;
+    }
 }
 
 // Theme tokens to real colors (before state blending)
@@ -598,6 +715,8 @@ void resolveVisual(Visual& v, const Theme& theme) {
     v.textColor.rgba = v.hasTextColor ? theme.color(v.textColor, v.textColor.rgba) : 0xFFFFFFFFu;
     v.tint.rgba = v.hasTint ? theme.color(v.tint, v.tint.rgba) : 0xFFFFFFFFu;
     for (Shadow& s : v.shadows) s.color.rgba = theme.color(s.color, s.color.rgba);
+    for (Shadow& s : v.innerShadows) s.color.rgba = theme.color(s.color, s.color.rgba);
+    for (PaintStop& s : v.fill.stops) s.color.rgba = theme.color(s.color, s.color.rgba);
 }
 
 // Layout temporaries for one tree depth. Layout handles one depth at a time down the tree, so each depth reuses its own buffers
@@ -716,6 +835,11 @@ struct System::Impl {
     f32 pointerX = 0, pointerY = 0; // pixels
     bool ghost = false; // drawing the copy that follows the pointer
     f32 viewSafe[4] = {}, safeMargin = 0.0f; // Viewport::safe, setSafeMargin
+    std::vector<Quad> letters; // a text's shadows
+    std::vector<u8> bakePixels;
+    std::vector<f32> bakeCover, bakeOther;
+    u32 mapped = 0;     // how many of the nodes around what is drawn now are turned, slanted or stretched
+    f32 facing = 1.0f;  // -1: they show their backs
     std::vector<Quad> masks; // of this frame; they go in front of quads when it is done
     std::vector<u32> maskBoxes;
     bool masksFull = false;
@@ -854,8 +978,10 @@ struct System::Impl {
         s.stateVisuals.clear();
         s.stateIndex.assign(s.doc.nodes.size(), -1);
         u32 maxDepth = 0;
+        s.bends = false;
         for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
             Node& d = s.doc.nodes[i];
+            s.bends |= movesPoints(d);
             maxDepth = std::max(maxDepth, d.depth);
             resolveVisual(d.visual, theme);
             if (d.states.empty()) continue;
@@ -1615,7 +1741,7 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         if (d.kind == NodeKind::Image) { // hug = the image's own size (source pixels = logical units)
             const std::string* path = imagePathOf(s, n, d);
-            const ImageInfo img = path ? atlas.image(*path) : ImageInfo{};
+            const ImageInfo img = path ? atlas.picture(*path, 0.0f, 0.0f) : ImageInfo{};
             outW = d.wMode == SizeMode::Hug ? (img.valid ? static_cast<f32>(img.width) : 0.0f) : d.w;
             outH = d.hMode == SizeMode::Hug ? (img.valid ? static_cast<f32>(img.height) : 0.0f) : d.h;
             return;
@@ -2790,7 +2916,7 @@ struct System::Impl {
                 color = withAlpha(color, opacity);
                 if (g.image >= 0) { // inline picture: one em tall, centred on the em box around the baseline, untinted
                     const std::string& path = sh.images[static_cast<size_t>(g.image)];
-                    const ImageInfo img = atlas.image(path);
+                    const ImageInfo img = atlas.picture(path, (g.advance - run.letterSpacing) * k, run.size * k);
                     if (!img.valid) bindingError(s, "image assets/" + path + " not found (inline <img:>)");
                     else if (g.advance > 0.0f) {
                         const FontMetrics& fm = atlas.metrics(g.font);
@@ -2893,6 +3019,272 @@ struct System::Impl {
         }
     }
 
+    // ---- Pictures the runtime draws itself: gradients of many colors, shapes, their strokes and shadows. Kept in the image atlas
+
+    // The picture of a thing (its key says all that is in it but the size) for a place of w x h pixels
+    template <class Draw>
+    ImageInfo baked(u64 thing, f32 w, f32 h, const Draw& draw) {
+        constexpr f32 kMostPixels = 1024.0f; // a side; larger ones are stretched
+        if (!(w > 0.0f) || !(h > 0.0f)) return {};
+        const f32 less = std::min(1.0f, kMostPixels / std::max(w, h));
+        u32 pw = std::max(1u, static_cast<u32>(std::ceil(w * less - 0.01f))), ph = std::max(1u, static_cast<u32>(std::ceil(h * less - 0.01f)));
+        atlas.settle(thing, pw, ph);
+        const u64 key = sizeKey(thing, pw, ph);
+        ImageInfo out;
+        if (atlas.made(key, out)) return out;
+        bakePixels.clear();
+        draw(pw, ph, bakePixels);
+        return atlas.add(key, pw, ph, bakePixels);
+    }
+    static void whitened(const std::vector<f32>& cover, std::vector<u8>& rgba) { // white, so a quad's color paints it
+        rgba.resize(cover.size() * 4);
+        for (size_t i = 0; i < cover.size(); ++i) {
+            rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
+            rgba[i * 4 + 3] = static_cast<u8>(std::clamp(cover[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+
+    ImageInfo paintPicture(const Paint& p, f32 w, f32 h) {
+        // Smooth, so a small picture is enough and boxes of like sizes share one
+        const auto side = [](f32 v) {
+            f32 out = 16.0f;
+            while (out < v && out < 256.0f) out *= 2.0f;
+            return out;
+        };
+        f32 pw = side(w), ph = side(h);
+        if (p.kind == PaintKind::Linear && p.p[0] == p.p[2]) pw = 1.0f, ph = 256.0f; // straight down or across: one line of it
+        else if (p.kind == PaintKind::Linear && p.p[1] == p.p[3]) pw = 256.0f, ph = 1.0f;
+        const u64 thing = paintKey(p, 1);
+        return baked(sizeKey(thing, static_cast<u32>(pw), static_cast<u32>(ph)), pw, ph, [&](u32 bw, u32 bh, std::vector<u8>& out) { drawPaint(vectorPaint(p), bw, bh, out); });
+    }
+
+    // A shape in a box of w x h units with margin around it, as pixels of a bw x bh picture
+    static void shapeMatrix(f32 w, f32 h, f32 margin, u32 bw, u32 bh, f32 m[6]) {
+        const f32 sx = static_cast<f32>(bw) / (w + margin * 2.0f), sy = static_cast<f32>(bh) / (h + margin * 2.0f);
+        m[0] = sx, m[1] = 0.0f, m[2] = 0.0f, m[3] = sy, m[4] = margin * sx, m[5] = margin * sy;
+    }
+    static u64 shapeKey(const Shape& shape, const f32 radii[4], u64 seed) {
+        seed = hashBytes(shape.p, sizeof(shape.p), hashBytes(&shape.kind, sizeof(shape.kind), hashBytes(radii, sizeof(f32) * 4, seed)));
+        const f32 size[2] = {shape.w, shape.h};
+        seed = hashBytes(size, sizeof(size), seed);
+        for (const VectorPath::Sub& sub : shape.path.subs) seed = hashBytes(sub.points.data(), sub.points.size() * sizeof(f32), hashBytes(&sub.closed, 1, seed));
+        return seed;
+    }
+
+    template <class Base>
+    void pictureQuad(const Rect& at, const ImageInfo& img, u32 color, const Base& base) {
+        if (!img.valid || (color >> 24) == 0) return;
+        Quad q;
+        base(q);
+        q.rect[0] = at.x, q.rect[1] = at.y, q.rect[2] = at.w, q.rect[3] = at.h;
+        q.uv[0] = img.u0, q.uv[1] = img.v0, q.uv[2] = img.u1, q.uv[3] = img.v1;
+        q.color0 = color;
+        q.flags = kQuadImage;
+        quads.push_back(q);
+    }
+
+    template <class Base>
+    void shapeFill(const Node& d, PaintKind kind, u32 c0, u32 c1, const f32 gradient[4], const Paint* paint, const Rect& r, f32 opacity, const Base& base) {
+        if (kind == PaintKind::None) return;
+        const bool own = paint || kind == PaintKind::Radial; // colors in the picture; else it is white and the quad colors it
+        static constexpr f32 kSharp[4] = {};
+        u64 thing = shapeKey(d.shape, kSharp, 2);
+        Paint radial;
+        if (own && !paint) {
+            radial.kind = kind, radial.c0.rgba = c0, radial.c1.rgba = c1;
+            std::memcpy(radial.p, gradient, sizeof(radial.p));
+            paint = &radial;
+        }
+        if (own) thing = paintKey(*paint, thing);
+        const ImageInfo img = baked(thing, r.w, r.h, [&](u32 bw, u32 bh, std::vector<u8>& out) {
+            const f32 w = r.w, h = r.h;
+            VectorPath path;
+            d.shape.outline(w, h, kSharp, path);
+            f32 m[6];
+            shapeMatrix(w, h, 0.0f, bw, bh, m);
+            coverage(path, false, m, bw, bh, bakeCover);
+            if (!own) return whitened(bakeCover, out);
+            drawPaint(vectorPaint(*paint), bw, bh, out);
+            for (size_t i = 0; i < bakeCover.size(); ++i) out[i * 4 + 3] = static_cast<u8>(static_cast<f32>(out[i * 4 + 3]) * bakeCover[i] + 0.5f);
+        });
+        const size_t before = quads.size();
+        pictureQuad(r, img, own ? withAlpha(0xFFFFFFFFu, opacity) : (kind == PaintKind::Linear && !(c0 >> 24)) ? (withAlpha(c0, opacity) | 1u << 24) : withAlpha(c0, opacity), base);
+        if (quads.size() > before && !own && kind == PaintKind::Linear) { // an image quad's tint can run from one color to another
+            Quad& q = quads.back();
+            q.flags |= kQuadLinear;
+            std::memcpy(q.gradient, gradient, sizeof(q.gradient));
+            q.strokeColor = withAlpha(c1, opacity);
+        }
+    }
+
+    static VectorStroke strokeOf(const Node& d, const Look& v, f32 width) {
+        VectorStroke out;
+        out.width = width;
+        out.cap = d.shape.cap, out.join = d.shape.join;
+        if (v.dash[1] > 0.0f) out.dash = {std::max(v.dash[0], d.shape.cap == LineCap::Butt ? 0.1f : 0.01f), v.dash[1]};
+        return out;
+    }
+
+    // rect: logical units, r: the same in pixels (the stroke keeps its width when the shape is stretched)
+    template <class Base>
+    void shapeStroke(const Node& d, const Look& v, const Rect& rect, const Rect& r, f32 k, f32 opacity, const Base& base) {
+        const f32 sides[8] = {v.strokeWidth, v.dash[0], v.dash[1], static_cast<f32>(v.side), static_cast<f32>(d.shape.cap), static_cast<f32>(d.shape.join), rect.w, rect.h};
+        static constexpr f32 kSharp[4] = {};
+        const f32 margin = v.strokeWidth * (v.side == StrokeSide::Inside ? 0.0f : 1.0f) * (d.shape.join == LineJoin::Miter ? 2.0f : 1.0f) + (d.shape.kind == Shape::Kind::Path ? v.strokeWidth : 0.0f) + 1.0f;
+        const Rect at{r.x - margin * k, r.y - margin * k, r.w + margin * 2.0f * k, r.h + margin * 2.0f * k};
+        const ImageInfo img = baked(hashBytes(sides, sizeof(sides), shapeKey(d.shape, kSharp, 3)), at.w, at.h, [&](u32 bw, u32 bh, std::vector<u8>& out) {
+            VectorPath path;
+            d.shape.outline(rect.w, rect.h, kSharp, path);
+            f32 m[6];
+            shapeMatrix(rect.w, rect.h, margin, bw, bh, m);
+            const bool open = std::any_of(path.subs.begin(), path.subs.end(), [](const VectorPath::Sub& sub) { return !sub.closed; }); // a line has no inside
+            const bool centered = v.side == StrokeSide::Center || open;
+            strokeCoverage(path, strokeOf(d, v, centered ? v.strokeWidth : v.strokeWidth * 2.0f), m, bw, bh, bakeCover);
+            if (!centered) {
+                coverage(path, false, m, bw, bh, bakeOther);
+                for (size_t i = 0; i < bakeCover.size(); ++i) bakeCover[i] *= v.side == StrokeSide::Inside ? bakeOther[i] : 1.0f - bakeOther[i];
+            }
+            whitened(bakeCover, out);
+        });
+        pictureQuad(at, img, withAlpha(v.strokeColor, opacity), base);
+    }
+
+    template <class Base>
+    void shapeShadow(const Node& d, const Look& v, const Shadow& sh, const Rect& rect, const Rect& r, f32 k, f32 opacity, const Base& base) {
+        const f32 margin = sh.blur * 0.5f + std::max(sh.spread, 0.0f) + 1.0f;
+        const Rect at{r.x + (sh.dx - margin) * k, r.y + (sh.dy - margin) * k, r.w + margin * 2.0f * k, r.h + margin * 2.0f * k};
+        const f32 parts[5] = {sh.blur, sh.spread, rect.w, rect.h, v.fill == PaintKind::None && !v.over ? v.strokeWidth : 0.0f}; // only a line: it throws the shadow
+        static constexpr f32 kSharp[4] = {};
+        const f32 less = std::min(1.0f, 12.0f / std::max(sh.blur * k, 1.0f)); // what is blurred needs few pixels
+        const ImageInfo img = baked(hashBytes(parts, sizeof(parts), shapeKey(d.shape, kSharp, 4)), at.w * less, at.h * less, [&](u32 bw, u32 bh, std::vector<u8>& out) {
+            VectorPath path;
+            d.shape.outline(rect.w, rect.h, kSharp, path);
+            f32 m[6];
+            shapeMatrix(rect.w, rect.h, margin, bw, bh, m);
+            if (parts[4] > 0.0f) strokeCoverage(path, strokeOf(d, v, parts[4] + std::max(sh.spread, 0.0f) * 2.0f), m, bw, bh, bakeCover);
+            else {
+                coverage(path, false, m, bw, bh, bakeCover);
+                if (sh.spread != 0.0f) {
+                    VectorStroke grown;
+                    grown.width = std::fabs(sh.spread) * 2.0f, grown.join = LineJoin::Round;
+                    strokeCoverage(path, grown, m, bw, bh, bakeOther);
+                    for (size_t i = 0; i < bakeCover.size(); ++i) bakeCover[i] = sh.spread > 0.0f ? std::max(bakeCover[i], bakeOther[i]) : bakeCover[i] * (1.0f - bakeOther[i]);
+                }
+            }
+            blurCoverage(bakeCover, bw, bh, sh.blur * 0.5f * m[0]);
+            whitened(bakeCover, out);
+        });
+        pictureQuad(at, img, withAlpha(sh.color.rgba, opacity), base);
+    }
+
+    // Inside the edge of a box or shape: dark where the shape, moved and made smaller, doesn't reach
+    template <class Base>
+    void innerShadow(const Node& d, const Look& v, const Shadow& sh, const Rect& rect, const Rect& r, f32 k, f32 opacity, const Base& base) {
+        const u32 color = withAlpha(sh.color.rgba, opacity);
+        if (!(color >> 24) || rect.w <= 0.0f || rect.h <= 0.0f) return;
+        const bool box = d.shape.kind == Shape::Kind::Box;
+        // Of a large box only the corners and a slice of each side are drawn, the rest is stretched
+        const f32 edge = std::ceil(std::max({v.radii[0], v.radii[1], v.radii[2], v.radii[3]}) + sh.blur * 0.5f + std::fabs(sh.dx) + std::fabs(sh.dy) + std::max(sh.spread, 0.0f)) + 2.0f;
+        const bool sliced = box && rect.w > edge * 2.0f + 4.0f && rect.h > edge * 2.0f + 4.0f;
+        const f32 w = sliced ? edge * 2.0f + 4.0f : rect.w, h = sliced ? edge * 2.0f + 4.0f : rect.h;
+        const f32 parts[6] = {sh.dx, sh.dy, sh.blur, sh.spread, w, h};
+        const ImageInfo img = baked(hashBytes(parts, sizeof(parts), shapeKey(d.shape, v.radii, 5)), w * k, h * k, [&](u32 bw, u32 bh, std::vector<u8>& out) {
+            VectorPath path;
+            d.shape.outline(w, h, v.radii, path);
+            f32 m[6];
+            shapeMatrix(w, h, 0.0f, bw, bh, m);
+            f32 moved[6];
+            std::memcpy(moved, m, sizeof(m));
+            moved[4] += sh.dx * m[0], moved[5] += sh.dy * m[3];
+            // A margin the blur can reach into: beyond the picture there is only shadow, which is what an empty value means here
+            coverage(path, false, moved, bw, bh, bakeCover);
+            if (sh.spread > 0.0f) {
+                VectorStroke grown;
+                grown.width = sh.spread * 2.0f, grown.join = LineJoin::Round;
+                strokeCoverage(path, grown, moved, bw, bh, bakeOther);
+                for (size_t i = 0; i < bakeCover.size(); ++i) bakeCover[i] *= 1.0f - bakeOther[i];
+            }
+            blurCoverage(bakeCover, bw, bh, sh.blur * 0.5f * m[0]);
+            coverage(path, false, m, bw, bh, bakeOther);
+            for (size_t i = 0; i < bakeCover.size(); ++i) bakeCover[i] = bakeOther[i] * (1.0f - bakeCover[i]);
+            whitened(bakeCover, out);
+        });
+        if (!sliced || !img.valid) return pictureQuad(r, img, color, base);
+        const f32 e = edge * k, share = edge / w;
+        const f32 xs[4] = {r.x, r.x + e, r.x + r.w - e, r.x + r.w}, ys[4] = {r.y, r.y + e, r.y + r.h - e, r.y + r.h};
+        const f32 us[4] = {img.u0, img.u0 + (img.u1 - img.u0) * share, img.u1 - (img.u1 - img.u0) * share, img.u1};
+        const f32 vs[4] = {img.v0, img.v0 + (img.v1 - img.v0) * share, img.v1 - (img.v1 - img.v0) * share, img.v1};
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 3; ++x) {
+                if (x == 1 && y == 1) continue; // the shadow doesn't reach the middle
+                ImageInfo part = img;
+                part.u0 = us[x], part.u1 = us[x + 1], part.v0 = vs[y], part.v1 = vs[y + 1];
+                pictureQuad({xs[x], ys[y], xs[x + 1] - xs[x], ys[y + 1] - ys[y]}, part, color, base);
+            }
+    }
+
+    // A dashed stroke of a box: a quad per dash, several on the way round a corner. The dashes are made to come out even
+    template <class Base>
+    void dashedBox(const Node& d, const Look& v, const Rect& r, f32 k, f32 rotation, f32 opacity, const Base& base) {
+        const f32 width = v.strokeWidth * k, off = (v.side == StrokeSide::Inside ? -0.5f : v.side == StrokeSide::Center ? 0.0f : 0.5f) * width;
+        const Rect b{r.x - off, r.y - off, r.w + off * 2.0f, r.h + off * 2.0f};
+        if (b.w <= 0.0f || b.h <= 0.0f || width <= 0.0f) return;
+        const u32 color = withAlpha(v.strokeColor, opacity);
+        f32 radii[4];
+        for (int i = 0; i < 4; ++i) radii[i] = v.radii[i] > 0.0f ? std::clamp(v.radii[i] * k + off, 0.0f, std::min(b.w, b.h) * 0.5f) : 0.0f;
+        constexpr f32 kQuarter = 1.57079632679f;
+        // Clockwise from the end of the top left corner: a side, then the corner after it
+        const f32 lengths[4] = {b.w - radii[0] - radii[1], b.h - radii[1] - radii[2], b.w - radii[2] - radii[3], b.h - radii[3] - radii[0]};
+        const f32 startX[4] = {b.x + radii[0], b.x + b.w, b.x + b.w - radii[2], b.x}, startY[4] = {b.y, b.y + radii[1], b.y + b.h, b.y + b.h - radii[3]};
+        const f32 wayX[4] = {1, 0, -1, 0}, wayY[4] = {0, 1, 0, -1};
+        const f32 centerX[4] = {b.x + b.w - radii[1], b.x + b.w - radii[2], b.x + radii[3], b.x + radii[0]}, centerY[4] = {b.y + radii[1], b.y + b.h - radii[2], b.y + b.h - radii[3], b.y + radii[0]};
+        f32 total = 0.0f;
+        for (int i = 0; i < 4; ++i) total += std::max(lengths[i], 0.0f) + radii[(i + 1) % 4] * kQuarter;
+        const bool round = d.shape.cap == LineCap::Round;
+        f32 on = std::max(v.dash[0] * k, round ? 0.0f : 0.5f), gap = std::max(v.dash[1] * k, 0.5f);
+        const f32 count = std::clamp(std::round(total / (on + gap)), 1.0f, 512.0f), fit = total / (count * (on + gap));
+        on *= fit, gap *= fit;
+        const f32 co = std::cos(rotation), si = std::sin(rotation), midX = r.x + r.w * 0.5f, midY = r.y + r.h * 0.5f;
+        const auto put = [&](f32 x, f32 y, f32 length, f32 angle, bool rounded) { // around its middle
+            Quad q;
+            base(q);
+            const f32 dx = x - midX, dy = y - midY, cx = midX + dx * co - dy * si, cy = midY + dx * si + dy * co;
+            q.rect[0] = cx - length * 0.5f, q.rect[1] = cy - width * 0.5f, q.rect[2] = length, q.rect[3] = width;
+            q.rotation = rotation + angle;
+            if (rounded)
+                for (f32& radius : q.radii) radius = width * 0.5f;
+            q.color0 = color;
+            q.flags = kQuadShape;
+            quads.push_back(q);
+        };
+        f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(v.dashSpeed * k), static_cast<f64>(on + gap)));
+        if (moved < 0.0f) moved += on + gap;
+        for (f32 i = -1.0f; i < count; i += 1.0f) {
+            const f32 from = std::max(i * (on + gap) + moved, 0.0f), to = std::min(i * (on + gap) + moved + on, total);
+            if (to < from || (to == from && on > 0.0f)) continue;
+            f32 at = 0.0f;
+            for (int e = 0; e < 4; ++e) {
+                const f32 side = std::max(lengths[e], 0.0f), corner = radii[(e + 1) % 4], arc = corner * kQuarter;
+                const f32 a = std::max(from, at) - at, c1 = std::min(to, at + side) - at;
+                if (c1 > a || (on <= 0.0f && a >= 0.0f && a < side && c1 >= a)) {
+                    const f32 middle = (a + c1) * 0.5f;
+                    put(startX[e] + wayX[e] * middle, startY[e] + wayY[e] * middle, c1 - a + (round ? width : 0.0f), static_cast<f32>(e) * kQuarter, round);
+                }
+                at += side;
+                const f32 b0 = std::max(from, at) - at, b1 = std::min(to, at + arc) - at;
+                if (corner > 0.0f && (b1 > b0 || (on <= 0.0f && b0 >= 0.0f && b0 < arc && b1 >= b0))) {
+                    const int pieces = std::max(1, static_cast<int>(std::ceil((b1 - b0) / corner / 0.2f)));
+                    for (int p = 0; p < pieces; ++p) {
+                        const f32 step = (b1 - b0) / static_cast<f32>(pieces), middle = b0 + step * (static_cast<f32>(p) + 0.5f);
+                        const f32 angle = static_cast<f32>(e) * kQuarter + middle / corner; // of the way it goes
+                        put(centerX[e] + std::sin(angle) * corner, centerY[e] - std::cos(angle) * corner, step + (round ? width : 0.0f), angle, round);
+                    }
+                }
+                at += arc;
+            }
+        }
+    }
+
     // Adds a mask inside another one (0: none) and gives its number for the quads' flags
     u32 addMask(Quad mask, u32 inside, i32 index) {
         if (masks.size() >= kMaxMasks) {
@@ -2934,11 +3326,20 @@ struct System::Impl {
             const f32 left = 1.0f - easeCurve(d.moveEase, n.motion.age);
             v.moveX += n.motion.shiftX * left, v.moveY += n.motion.shiftY * left;
         }
+        v.moveX += v.shift[0], v.moveY += v.shift[1];
+        const bool evenZoom = v.zoom[0] == v.zoom[1];
+        if (evenZoom) v.scale *= v.zoom[0];
+        n.turnBy = 0.0f;
+        if (!d.turnField.empty()) {
+            Value tv;
+            if (resolve(s, n, d.turnField, tv)) n.turnBy = static_cast<f32>(numberOf(tv));
+            else missingField(s, d.turnField);
+        }
         // An animation's x, y and scale: the node and what is in it are drawn on a moved and scaled board
         const f32 keepScale = s.scale, keepX = s.originX, keepY = s.originY;
         if (v.moveX != 0.0f || v.moveY != 0.0f || v.scale != 1.0f) {
             if (v.scale <= 0.001f) return;
-            const f32 cx = n.rect.x + n.rect.w * 0.5f, cy = n.rect.y + n.rect.h * 0.5f;
+            const f32 cx = n.rect.x + n.rect.w * d.pivot[0], cy = n.rect.y + n.rect.h * d.pivot[1];
             s.originX += (cx + v.moveX) * keepScale - cx * keepScale * v.scale;
             s.originY += (cy + v.moveY) * keepScale - cy * keepScale * v.scale;
             s.scale *= v.scale;
@@ -2953,9 +3354,7 @@ struct System::Impl {
                 } else if (d.kind == NodeKind::Image) {
                     v.tint = c;
                 } else {
-                    v.fill = PaintKind::Solid;
-                    v.fill0 = c;
-                    v.fill1 = 0;
+                    v.solid(c);
                 }
             }
         }
@@ -2972,7 +3371,7 @@ struct System::Impl {
             const u32 c = hsvToRgba(parts[0], parts[1], parts[2]);
             if (d.kind == NodeKind::Text) v.textColor = c;
             else if (d.kind == NodeKind::Image) v.tint = c;
-            else v.fill = PaintKind::Solid, v.fill0 = c, v.fill1 = 0;
+            else v.solid(c);
         }
         if (!d.opacityField.empty()) { // opacity binding (fades the subtree)
             Value ov;
@@ -2986,6 +3385,33 @@ struct System::Impl {
         const f32 k = s.scale;
         const Rect r{s.originX + n.rect.x * k, s.originY + n.rect.y * k, n.rect.w * k, n.rect.h * k};
         const f32 rotation = (d.rotation + v.turn) * kDegToRad;
+        // Turned, slanted, tilted or stretched with everything in it: drawn straight first, then every quad and mask of it goes through the
+        // map. What it is cut to is cut by masks until then, as a clip box can't turn
+        f32 map[4];
+        const f32 keepFacing = facing;
+        const f32* outerClip = clip;
+        const size_t mapQuads = quads.size(), mapMasks = masks.size();
+        const bool maps = linearOf(v.spin + n.turnBy, d.kind == NodeKind::Text ? 0.0f : v.lean, v.tilt[0], v.tilt[1], evenZoom ? 1.0f : v.zoom[0], evenZoom ? 1.0f : v.zoom[1], map);
+        if (maps) {
+            static constexpr f32 kNoClip[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+            clip = kNoClip;
+            ++mapped;
+            if (map[0] * map[3] - map[1] * map[2] < 0.0f) facing = -facing;
+        }
+        const auto leave = [&] {
+            if (maps) {
+                const f32 px = r.x + r.w * d.pivot[0], py = r.y + r.h * d.pivot[1];
+                for (size_t i = mapQuads; i < quads.size(); ++i) {
+                    bend(quads[i], map, px, py);
+                    if (quads[i].rect[2] > 0.0f) std::memcpy(quads[i].clip, outerClip, sizeof(quads[i].clip));
+                }
+                for (size_t i = mapMasks; i < masks.size(); ++i) bend(masks[i], map, px, py);
+                --mapped;
+            }
+            facing = keepFacing;
+            s.scale = keepScale, s.originX = keepX, s.originY = keepY;
+        };
+        if (d.backHidden && facing < 0.0f) return leave();
         if (!d.sweepField.empty()) {
             Value sv;
             if (resolve(s, n, d.sweepField, sv)) v.sweep = static_cast<f32>(d.sweepRange.apply(numberOf(sv)));
@@ -2999,7 +3425,7 @@ struct System::Impl {
             return q;
         };
         if (!d.mask.empty()) { // a picture's alpha: the node and everything in it
-            const ImageInfo img = atlas.image(d.mask);
+            const ImageInfo img = atlas.picture(d.mask, r.w, r.h);
             if (!img.valid) bindingError(s, "image assets/" + d.mask + " not found (mask)");
             else {
                 Quad q = boxMask(kMaskPicture);
@@ -3012,8 +3438,23 @@ struct System::Impl {
             std::memcpy(q.clip, clip, sizeof(q.clip));
             q.rotation = rotation;
         };
+        const bool shaped = d.kind == NodeKind::Frame && d.shape.kind != Shape::Kind::Box;
+        if (v.blur > 0.0f) {
+            Quad q;
+            base(q);
+            q.rect[0] = r.x, q.rect[1] = r.y, q.rect[2] = r.w, q.rect[3] = r.h;
+            for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
+            q.color1 = withAlpha(0xFFFFFFFFu, opacity);
+            q.softness = v.blur * k;
+            q.flags = kQuadBackdrop;
+            quads.push_back(q);
+        }
         if (d.kind != NodeKind::Text) {
             for (const Shadow& sh : *v.shadows) {
+                if (shaped) {
+                    shapeShadow(d, v, sh, n.rect, r, k, opacity, base);
+                    continue;
+                }
                 Quad q;
                 base(q);
                 q.rect[0] = r.x + (sh.dx - sh.spread) * k;
@@ -3027,33 +3468,88 @@ struct System::Impl {
                 quads.push_back(q);
             }
         }
-        if (d.kind == NodeKind::Frame && (v.fill != PaintKind::None || v.strokeWidth > 0.0f)) {
-            Quad q;
-            base(q);
-            q.rect[0] = r.x;
-            q.rect[1] = r.y;
-            q.rect[2] = r.w;
-            q.rect[3] = r.h;
-            for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
-            q.color0 = v.fill == PaintKind::None ? 0u : withAlpha(v.fill0, opacity);
-            q.color1 = withAlpha(v.fill1, opacity);
-            std::memcpy(q.gradient, v.gradient, sizeof(q.gradient));
-            q.flags = kQuadShape | (v.fill == PaintKind::Linear ? kQuadLinear : v.fill == PaintKind::Radial ? kQuadRadial : 0u);
-            q.strokeWidth = v.strokeWidth * k;
-            q.strokeColor = withAlpha(v.strokeColor, opacity);
-            quads.push_back(q);
+        if (shaped) {
+            shapeFill(d, v.fill, v.fill0, v.fill1, v.gradient, v.paint, r, opacity, base);
+            if (v.over) shapeFill(d, v.over->kind, v.over->c0.rgba, v.over->c1.rgba, v.over->p, v.over->stops.empty() ? nullptr : v.over, r, opacity * v.overMix, base);
+            for (const Shadow& sh : *v.inner) innerShadow(d, v, sh, n.rect, r, k, opacity, base);
+            if (v.strokeWidth > 0.0f) shapeStroke(d, v, n.rect, r, k, opacity, base);
+        } else if (d.kind == NodeKind::Frame && (v.fill != PaintKind::None || v.strokeWidth > 0.0f || v.over || !v.inner->empty())) {
+            // One quad where it can: a stroke inside the edge comes with the fill
+            const bool dashed = v.dash[0] + v.dash[1] > 0.0f && v.dash[1] > 0.0f;
+            const bool apartStroke = v.strokeWidth > 0.0f && (dashed || v.side != StrokeSide::Inside || v.paint || v.over || !v.inner->empty());
+            const auto box = [&](PaintKind kind, u32 c0, u32 c1, const f32 gradient[4], const Paint* paint, f32 alpha, bool stroked) {
+                Quad q;
+                base(q);
+                q.rect[0] = r.x, q.rect[1] = r.y, q.rect[2] = r.w, q.rect[3] = r.h;
+                for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
+                if (paint) {
+                    const ImageInfo img = paintPicture(*paint, r.w, r.h);
+                    if (!img.valid) return;
+                    q.uv[0] = img.u0, q.uv[1] = img.v0, q.uv[2] = img.u1, q.uv[3] = img.v1;
+                    q.color0 = withAlpha(0xFFFFFFFFu, alpha);
+                    q.flags = kQuadImage;
+                } else {
+                    q.color0 = kind == PaintKind::None ? 0u : withAlpha(c0, alpha);
+                    q.color1 = withAlpha(c1, alpha);
+                    std::memcpy(q.gradient, gradient, sizeof(q.gradient));
+                    q.flags = kQuadShape | (kind == PaintKind::Linear ? kQuadLinear : kind == PaintKind::Radial ? kQuadRadial : 0u);
+                    if (stroked) {
+                        q.strokeWidth = v.strokeWidth * k;
+                        q.strokeColor = withAlpha(v.strokeColor, opacity);
+                    }
+                }
+                quads.push_back(q);
+            };
+            if (v.fill != PaintKind::None || !apartStroke) box(v.fill, v.fill0, v.fill1, v.gradient, v.paint, opacity, v.strokeWidth > 0.0f && !apartStroke);
+            if (v.over) box(v.over->kind, v.over->c0.rgba, v.over->c1.rgba, v.over->p, v.over->stops.empty() ? nullptr : v.over, opacity * v.overMix, false);
+            for (const Shadow& sh : *v.inner) innerShadow(d, v, sh, n.rect, r, k, opacity, base);
+            if (apartStroke && dashed) dashedBox(d, v, r, k, rotation, opacity, base);
+            else if (apartStroke) {
+                const f32 grow = (v.side == StrokeSide::Inside ? 0.0f : v.side == StrokeSide::Center ? 0.5f : 1.0f) * v.strokeWidth * k;
+                Quad q;
+                base(q);
+                q.rect[0] = r.x - grow, q.rect[1] = r.y - grow, q.rect[2] = r.w + grow * 2.0f, q.rect[3] = r.h + grow * 2.0f;
+                for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] > 0.0f ? v.radii[i] * k + grow : 0.0f;
+                q.strokeWidth = v.strokeWidth * k;
+                q.strokeColor = withAlpha(v.strokeColor, opacity);
+                q.flags = kQuadShape;
+                quads.push_back(q);
+            }
         }
         const std::string* imagePath = d.kind == NodeKind::Image ? imagePathOf(s, n, d) : nullptr;
+        u32 ownMask = mask;
         if (imagePath) {
-            const ImageInfo img = atlas.image(*imagePath);
+            ImageInfo img = atlas.picture(*imagePath, 0.0f, 0.0f); // an .svg: only its size, the picture follows once it is known how large it is drawn
             if (!img.valid) bindingError(s, "image assets/" + *imagePath + " not found");
+            Rect to = r; // where the picture goes: "fit" leaves room beside it or cuts it
+            f32 cutX = 0.0f, cutY = 0.0f; // of the picture, on each side
+            const bool sliced = d.slice[0] > 0 || d.slice[1] > 0 || d.slice[2] > 0 || d.slice[3] > 0;
+            f32 tileW = 0.0f, tileH = 0.0f;
+            if (img.valid) {
+                const f32 iw = static_cast<f32>(img.width), ih = static_cast<f32>(img.height);
+                if (d.tile) {
+                    tileW = std::max((d.tileSize[0] > 0.0f ? d.tileSize[0] : iw) * k, 1.0f), tileH = std::max((d.tileSize[1] > 0.0f ? d.tileSize[1] : ih) * k, 1.0f);
+                    img = atlas.picture(*imagePath, tileW, tileH);
+                } else if (sliced) img = atlas.picture(*imagePath, iw * k, ih * k);
+                else {
+                    f32 fullW = r.w, fullH = r.h;
+                    if (d.fit != ImageFit::Fill && iw > 0.0f && ih > 0.0f) {
+                        const f32 across = r.w / iw, down = r.h / ih, times = d.fit == ImageFit::Contain ? std::min(across, down) : std::max(across, down);
+                        fullW = iw * times, fullH = ih * times;
+                        if (d.fit == ImageFit::Contain) to = {r.x + (r.w - fullW) * 0.5f, r.y + (r.h - fullH) * 0.5f, fullW, fullH};
+                        else if (fullW > 0.0f && fullH > 0.0f) cutX = (1.0f - r.w / fullW) * 0.5f, cutY = (1.0f - r.h / fullH) * 0.5f;
+                    }
+                    img = atlas.picture(*imagePath, fullW, fullH);
+                    const f32 du = (img.u1 - img.u0) * cutX, dv = (img.v1 - img.v0) * cutY;
+                    img.u0 += du, img.u1 -= du, img.v0 += dv, img.v1 -= dv;
+                }
+            }
             if (img.valid) {
                 const u32 tint = withAlpha(v.tint, opacity);
                 // Brightness: the shader mixes the picture toward color1 by its alpha (white for +, black for -)
                 const f32 bright = std::clamp(v.brightness, -1.0f, 1.0f);
                 const u8 mixAmount = static_cast<u8>(std::lround(std::fabs(bright) * 255.0f));
                 const u32 brightness = bright >= 0.0f ? rgba(255, 255, 255, mixAmount) : rgba(0, 0, 0, mixAmount);
-                const bool sliced = d.slice[0] > 0 || d.slice[1] > 0 || d.slice[2] > 0 || d.slice[3] > 0;
                 auto piece = [&](f32 x0, f32 y0, f32 x1, f32 y1, f32 u0, f32 v0, f32 u1, f32 v1) {
                     if (x1 <= x0 || y1 <= y0) return;
                     Quad q;
@@ -3069,7 +3565,7 @@ struct System::Impl {
                     q.color0 = tint;
                     q.color1 = brightness;
                     q.flags = kQuadImage;
-                    if (!sliced)
+                    if (!sliced && !d.tile)
                         for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
                     quads.push_back(q);
                 };
@@ -3081,7 +3577,26 @@ struct System::Impl {
                     else
                         missingField(s, d.gradientField);
                 }
-                if (!gradient.empty() && !sliced) {
+                if (d.tile) {
+                    const auto start = [&](f32 speed, f32 size) { // of the first one, at or before the box's edge
+                        const f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(speed * k), static_cast<f64>(size)));
+                        return moved > 0.0f ? moved - size : moved;
+                    };
+                    if (v.radii[0] > 0.0f || v.radii[1] > 0.0f || v.radii[2] > 0.0f || v.radii[3] > 0.0f) {
+                        Quad q = boxMask(0);
+                        for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
+                        ownMask = addMask(q, ownMask, index);
+                    }
+                    constexpr size_t kMostTiles = 4096;
+                    const size_t before = quads.size();
+                    for (f32 y = start(d.tileSpeed[1], tileH); y < r.h && quads.size() < before + kMostTiles; y += tileH)
+                        for (f32 x = start(d.tileSpeed[0], tileW); x < r.w && quads.size() < before + kMostTiles; x += tileW) {
+                            const f32 x0 = std::max(x, 0.0f), y0 = std::max(y, 0.0f), x1 = std::min(x + tileW, r.w), y1 = std::min(y + tileH, r.h);
+                            const f32 ua = d.flipX ? img.u1 : img.u0, ub = d.flipX ? img.u0 : img.u1, va = d.flipY ? img.v1 : img.v0, vb = d.flipY ? img.v0 : img.v1;
+                            piece(r.x + x0, r.y + y0, r.x + x1, r.y + y1, ua + (ub - ua) * (x0 - x) / tileW, va + (vb - va) * (y0 - y) / tileH, ua + (ub - ua) * (x1 - x) / tileW,
+                                  va + (vb - va) * (y1 - y) / tileH);
+                        }
+                } else if (!gradient.empty() && !sliced) {
                     // One piece per stop interval inside the picture, each a linear tint from its left colour to its right one
                     // (the shader multiplies the texel by color0 → strokeColor for an image quad with kQuadLinear)
                     std::vector<f32> cuts{0.0f};
@@ -3091,7 +3606,7 @@ struct System::Impl {
                     const f32 ua = d.flipX ? img.u1 : img.u0, ub = d.flipX ? img.u0 : img.u1;
                     for (size_t i = 0; i + 1 < cuts.size(); ++i) {
                         const size_t before = quads.size();
-                        piece(r.x + r.w * cuts[i], r.y, r.x + r.w * cuts[i + 1], r.y + r.h, ua + (ub - ua) * cuts[i], d.flipY ? img.v1 : img.v0,
+                        piece(to.x + to.w * cuts[i], to.y, to.x + to.w * cuts[i + 1], to.y + to.h, ua + (ub - ua) * cuts[i], d.flipY ? img.v1 : img.v0,
                               ua + (ub - ua) * cuts[i + 1], d.flipY ? img.v0 : img.v1);
                         if (quads.size() == before) continue;
                         Quad& q = quads.back();
@@ -3102,7 +3617,7 @@ struct System::Impl {
                         for (f32& radius : q.radii) radius = 0.0f;
                     }
                 } else if (!sliced) {
-                    piece(r.x, r.y, r.x + r.w, r.y + r.h, d.flipX ? img.u1 : img.u0, d.flipY ? img.v1 : img.v0, d.flipX ? img.u0 : img.u1,
+                    piece(to.x, to.y, to.x + to.w, to.y + to.h, d.flipX ? img.u1 : img.u0, d.flipY ? img.v1 : img.v0, d.flipX ? img.u0 : img.u1,
                           d.flipY ? img.v0 : img.v1);
                 } else { // 9-slice: margins are source pixels = logical units
                     const f32 du = (img.u1 - img.u0) / static_cast<f32>(img.width), dv = (img.v1 - img.v0) / static_cast<f32>(img.height);
@@ -3116,10 +3631,26 @@ struct System::Impl {
             }
         }
         if (d.kind == NodeKind::Text) emitText(s, n, d, v, opacity, clip, index == s.editing && std::fmod(std::max(0.0, time - edit.touched), 1.0) < 0.6);
+        if (d.kind == NodeKind::Text && !v.shadows->empty()) { // behind all of its letters, softer and moved
+            letters.clear();
+            for (const Shadow& sh : *v.shadows)
+                for (size_t i = firstQuad; i < quads.size(); ++i) {
+                    if ((quads[i].flags & kQuadKinds) != kQuadGlyph) continue;
+                    Quad q = quads[i];
+                    q.rect[0] += sh.dx * k, q.rect[1] += sh.dy * k;
+                    q.color0 = withAlpha(sh.color.rgba, opacity);
+                    const f32 soft = std::max(1.0f, std::min(sh.blur * k, q.sdfScale)); // the letters' pictures know how far the edge is only near it
+                    const f32 wide = (q.strokeWidth + sh.spread * k) / soft;
+                    q.sdfScale /= soft;
+                    q.strokeWidth = std::max(wide, 0.0f), q.strokeColor = q.color0;
+                    letters.push_back(q);
+                }
+            quads.insert(quads.begin() + static_cast<std::ptrdiff_t>(firstQuad), letters.begin(), letters.end());
+        }
         // Its own quads through the mask around it, and through a sweep that leaves part of a turn
         if (const f32 share = std::clamp(v.sweep, 0.0f, 1.0f); share <= 0.0f) quads.resize(firstQuad);
-        else if (mask || share < 1.0f) {
-            u32 own = mask;
+        else if (ownMask || share < 1.0f) {
+            u32 own = ownMask;
             if (share < 1.0f && quads.size() > firstQuad) {
                 Quad q = boxMask(kMaskSweep);
                 for (const Shadow& sh : *v.shadows) { // the box must not cut what reaches over the node
@@ -3129,13 +3660,13 @@ struct System::Impl {
                 }
                 q.gradient[0] = d.sweepFrom * kDegToRad;
                 q.gradient[1] = share * 360.0f * kDegToRad * (d.sweepBack ? -1.0f : 1.0f);
-                own = addMask(q, mask, index);
+                own = addMask(q, ownMask, index);
             }
             for (size_t i = firstQuad; i < quads.size(); ++i) quads[i].flags |= own << kQuadMaskShift;
         }
-        if (d.invert)
+        if (d.blend != BlendMode::Normal)
             for (size_t i = firstQuad; i < quads.size(); ++i)
-                if ((quads[i].flags & kQuadKinds) != kQuadShadow) quads[i].flags |= kQuadInvert;
+                if (const u32 kind = quads[i].flags & kQuadKinds; kind != kQuadShadow && kind != kQuadBackdrop) quads[i].flags |= quadBlendBits(d.blend);
         // Focus indicator (when moving with gamepad/keyboard)
         const bool previewFocus = s.previewNode == static_cast<i32>(n.src) && s.previewState == State::Focus;
         if (((index == s.focus && (focusVisible || focusAlways)) || previewFocus) && !ghost && (d.widget != WidgetKind::None || !d.dragGroup.empty() || !d.dropGroup.empty()) &&
@@ -3156,7 +3687,13 @@ struct System::Impl {
         quadBoxes.resize(quads.size(), static_cast<u32>(index)); // all quads since the last node's
         // Children
         f32 childClip[4] = {clip[0], clip[1], clip[2], clip[3]};
-        if (d.clip) {
+        if (d.clip && mapped) {
+            Quad q = boxMask(0);
+            q.rotation = 0.0f;
+            if (d.clipRound)
+                for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
+            if (n.end > static_cast<u32>(index) + 1) mask = addMask(q, mask, index);
+        } else if (d.clip) {
             childClip[0] = std::max(clip[0], r.x);
             childClip[1] = std::max(clip[1], r.y);
             childClip[2] = std::min(clip[2], r.x + r.w);
@@ -3170,7 +3707,7 @@ struct System::Impl {
         }
         for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end))
             if (s.nodes[static_cast<size_t>(c)].visible && !s.isTip[s.nodes[static_cast<size_t>(c)].src]) emitNode(s, c, opacity, childClip, mask);
-        s.scale = keepScale, s.originX = keepX, s.originY = keepY;
+        leave();
     }
 
     // The carried node once more: at the pointer, or over the place the focus is on
@@ -3251,18 +3788,47 @@ struct System::Impl {
     }
 
     // The point is on the node and no clipping parent hides it there
-    static bool covers(const Screen& s, i32 i, f32 x, f32 y) {
+    // A point of the board as the node's own box sees it: back through what turns, slants, zooms or moves the nodes around it
+    static void toLocal(const Screen& s, i32 i, f32& x, f32& y) {
+        if (!s.bends || i < 0) return;
         const RNode& n = s.nodes[static_cast<size_t>(i)];
+        const Node& d = s.doc.nodes[n.src];
+        toLocal(s, n.parent, x, y);
+        if (!movesPoints(d)) return;
+        const Visual& v = d.visual;
+        f32 m[4];
+        linearOf(v.turn + n.turnBy, d.kind == NodeKind::Text ? 0.0f : v.lean, v.tilt[0], v.tilt[1], v.zoom[0], v.zoom[1], m);
+        const f32 det = m[0] * m[3] - m[1] * m[2], px = n.rect.x + n.rect.w * d.pivot[0], py = n.rect.y + n.rect.h * d.pivot[1];
+        if (std::fabs(det) < 1e-6f) {
+            x = y = -1e9f; // seen from the side
+            return;
+        }
+        const f32 dx = x - px - v.shift[0], dy = y - py - v.shift[1];
+        x = px + (m[3] * dx - m[2] * dy) / det, y = py + (m[0] * dy - m[1] * dx) / det;
+    }
+
+    static bool covers(const Screen& s, i32 i, f32 boardX, f32 boardY) {
+        const RNode& n = s.nodes[static_cast<size_t>(i)];
+        f32 x = boardX, y = boardY;
+        toLocal(s, i, x, y);
         if (!n.visible || !n.rect.contains(x, y) || inTip(s, i) || (!s.popups.empty() && !reachable(s, i))) return false;
         if (s.isTip[n.src]) return true; // a popup isn't cut by the frames it is written in
         for (i32 a = n.parent; a >= 0; a = s.isTip[s.nodes[static_cast<size_t>(a)].src] ? -1 : s.nodes[static_cast<size_t>(a)].parent) {
             const RNode& an = s.nodes[static_cast<size_t>(a)];
             const Node& ad = s.doc.nodes[an.src];
-            if (ad.clip && !(ad.clipRound ? insideRound(an.rect, ad.visual.radii, x, y) : an.rect.contains(x, y))) return false;
+            if (!ad.clip) continue;
+            x = boardX, y = boardY;
+            toLocal(s, a, x, y);
+            if (!(ad.clipRound ? insideRound(an.rect, ad.visual.radii, x, y) : an.rect.contains(x, y))) return false;
         }
         return true;
     }
-    static bool isPanel(const Node& d) { return d.kind == NodeKind::Frame && d.visual.fill.kind != PaintKind::None && (d.visual.fill.c0.rgba >> 24) > 0; }
+    static bool isPanel(const Node& d) {
+        if (d.kind != NodeKind::Frame || d.visual.fill.kind == PaintKind::None) return false;
+        for (const PaintStop& p : d.visual.fill.stops)
+            if (p.color.rgba >> 24) return true;
+        return (d.visual.fill.c0.rgba >> 24) > 0;
+    }
 
     // The topmost node at a point that fits, looking through what isn't a widget or a filled panel. covered: something of the screen is there
     template <class Fits>
@@ -4113,24 +4679,28 @@ struct System::Impl {
                 if (!onKey && focusable(s, h)) s.focus = h;
                 const Node& hd = s.doc.nodes[s.nodes[static_cast<size_t>(h)].src];
                 pressHeld = 0.0f, repeatAt = hd.repeatDelay, repeats = 0;
-                if (hd.widget == WidgetKind::TextInput && !in.touch) pointText(s, h, lx, ly, in.shift, clicks); // a finger may be scrolling: at its end
+                f32 hx = lx, hy = ly;
+                toLocal(s, h, hx, hy);
+                if (hd.widget == WidgetKind::TextInput && !in.touch) pointText(s, h, hx, hy, in.shift, clicks); // a finger may be scrolling: at its end
             }
             if (in.touch && mouse && !bar.thumb) touchScroll(s, lx, ly, mouseHere, clicked, down, h, mouseTaken, step);
             if (s.pressed >= 0) {
+                f32 ox = lx, oy = ly; // in its own box
+                toLocal(s, s.pressed, ox, oy);
                 const Node& pd = s.doc.nodes[s.nodes[static_cast<size_t>(s.pressed)].src];
                 if (pd.widget == WidgetKind::Slider && down) {
                     const Rect r = s.nodes[static_cast<size_t>(s.pressed)].rect;
-                    const f64 t = std::clamp((lx - r.x) / std::max(r.w, 1.0f), 0.0f, 1.0f);
+                    const f64 t = std::clamp((ox - r.x) / std::max(r.w, 1.0f), 0.0f, 1.0f);
                     if (setSlider(s, s.pressed, pd.sliderMin + t * (pd.sliderMax - pd.sliderMin))) actions.back().dragging = true;
                 }
                 if (pd.widget == WidgetKind::Pad && down) {
                     const Rect r = s.nodes[static_cast<size_t>(s.pressed)].rect;
-                    if (setPad(s, s.pressed, (lx - r.x) / std::max(r.w, 1.0f), (ly - r.y) / std::max(r.h, 1.0f))) actions.back().dragging = true;
+                    if (setPad(s, s.pressed, (ox - r.x) / std::max(r.w, 1.0f), (oy - r.y) / std::max(r.h, 1.0f))) actions.back().dragging = true;
                 }
                 if (pd.widget == WidgetKind::TextInput && down && edit.selecting && s.editing == s.pressed && !clicked) {
                     const f64 touched = edit.touched;
                     const size_t was = edit.caret;
-                    pointText(s, s.pressed, lx, ly, true, 1);
+                    pointText(s, s.pressed, ox, oy, true, 1);
                     if (edit.caret == was) edit.touched = touched;
                 }
                 if ((pd.widget == WidgetKind::Button || pd.widget == WidgetKind::Step || pd.widget == WidgetKind::Key) && pd.repeat && down && s.pressed == h) {
@@ -4143,7 +4713,7 @@ struct System::Impl {
                 }
                 if (!down) {
                     if (pd.widget == WidgetKind::Slider || pd.widget == WidgetKind::Pad) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
-                    else if (s.pressed == h && pd.widget == WidgetKind::TextInput && in.touch) pointText(s, h, lx, ly, false, clicks);
+                    else if (s.pressed == h && pd.widget == WidgetKind::TextInput && in.touch) pointText(s, h, ox, oy, false, clicks);
                     else if (s.pressed == h && !(pd.repeat && repeats > 0)) activate(s, h);
                     edit.selecting = false;
                     s.pressed = -1;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mkui/Types.h"
+#include "mkui/Vector.h"
 
 #include <algorithm>
 #include <string>
@@ -61,7 +62,9 @@ enum class TrackKind : u8 { Fixed, Flex, Percent, Auto };
 enum class Justify : u8 { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
 enum class Align : u8 { Auto, Start, Center, End, Stretch };
 enum class Constraint : u8 { Start, End, Both, Center, Scale }; // horizontal: left/right/leftright/center/scale
-enum class PaintKind : u8 { None, Solid, Linear, Radial };
+enum class PaintKind : u8 { None, Solid, Linear, Radial, Conic };
+enum class StrokeSide : u8 { Inside, Center, Outside };
+enum class ImageFit : u8 { Fill, Contain, Cover };
 enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key };
 // Where a popup opens: beside the node that opened it (the other side when there is no room), at the pointer, or in the middle of the screen
 enum class PopupSide : u8 { Below, Above, Left, Right, Pointer, Center };
@@ -95,15 +98,34 @@ struct ColorValue {
     std::string token; // if not empty, looked up in the theme
 };
 
+struct PaintStop {
+    f32 at = 0;
+    ColorValue color;
+};
 struct Paint {
     PaintKind kind = PaintKind::None;
     ColorValue c0, c1;
-    f32 p[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // linear: start xy, end xy / radial: center xy, radius xy (box 0..1)
+    f32 p[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // linear: start xy, end xy / radial: center xy, radius xy (box 0..1) / conic: center xy, start (degrees clockwise from the top)
+    // Gradients of more than two colors, with places of their own, or conic: every color. They are drawn into the image atlas once
+    // (System fills a box with that picture); two evenly spread ones are the quad's own gradient (c0, c1)
+    std::vector<PaintStop> stops;
 };
 
 struct Shadow {
     f32 dx = 0, dy = 0, blur = 0, spread = 0;
     ColorValue color;
+};
+
+// "shape <kind> ...": what a frame's fill, stroke and shadows follow instead of its box
+struct Shape {
+    enum class Kind : u8 { Box, Ellipse, Polygon, Star, Ring, Path };
+    Kind kind = Kind::Box;
+    f32 p[3] = {};             // polygon: corners, rounding / star: points, inner radius, rounding / ring: thickness, start, sweep
+    f32 w = 0, h = 0;          // path: the size its coordinates are for, stretched to the node's box
+    VectorPath path;
+    LineCap cap = LineCap::Butt;     // "strokeCap", also of dashes
+    LineJoin join = LineJoin::Miter; // "strokeJoin"
+    void outline(f32 boxW, f32 boxH, const f32 radii[4], VectorPath& out) const; // in a box of that size
 };
 
 // Drawing values that can change per state (hover, pressed ...)
@@ -118,10 +140,15 @@ struct Visual {
     ColorValue textColor; // text nodes: default color
     ColorValue tint;      // image nodes: color to multiply (default white)
     bool hasTextColor = false, hasTint = false;
+    std::vector<Shadow> innerShadows; // "innerShadow <dx> <dy> <blur> <spread> <color>"
+    StrokeSide strokeSide = StrokeSide::Inside; // "strokeAlign": on which side of the edge the stroke lies
+    f32 dash[2] = {}, dashSpeed = 0.0f; // "dash <drawn> <left out> [<units a second>]"
+    f32 backdropBlur = 0.0f;            // what is behind the node's box gets blurred (kQuadBackdrop, for renderers that know it)
+    // Move the node with everything in it, about its pivot. The layout doesn't change; a click lands where the node's own
+    // lines put it (what a state or an animation does to them only shows)
+    f32 turn = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // lean: "skew" of a frame or picture; tilt: around the x and y axis
 };
 
-// How a state change blends: "transition <seconds> [ease] [delay <seconds>]" for every property, "transition <property> <seconds> ..."
-// for one (fill, stroke, radius, shadow, opacity, brightness, color, tint)
 // An easing is a kind (the low byte) and up to four numbers for it, packed in one value: compare and copy it like a number.
 // In .ui: a name (easeName), "bezier(0.2,0,0,1)" (the control points as in CSS), "spring(<swings>)" or "steps(<count>)", without spaces
 enum class Ease : u64 {
@@ -135,8 +162,11 @@ Ease easeWith(Ease kind, f32 a = 0, f32 b = 0, f32 c = 0, f32 d = 0); // each nu
 bool parseEase(const std::string& text, Ease& out);
 std::string easeName(Ease ease); // as in a .ui file
 f32 easeCurve(Ease ease, f32 t); // 0..1 in; Back, Elastic, Spring and Bezier may leave 0..1 on the way
-inline constexpr u32 kTransitionProps = 8;
-inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint"};
+
+// How a state change blends: "transition <seconds> [ease] [delay <seconds>]" for every property, "transition <property> <seconds> ..."
+// for one (fill, stroke, radius, shadow, opacity, brightness, color, tint, transform: turn, zoom, shift, skew, tilt)
+inline constexpr u32 kTransitionProps = 9;
+inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint", "transform"};
 struct TransitionRule {
     u32 prop = 0; // index into kTransitionPropNames
     f32 time = 0.1f, delay = 0.0f;
@@ -150,9 +180,9 @@ f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 // one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it). A property has either a line "<property> <from> <to>"
 // or keys, "key <seconds> <property> <value> [easing]": the easing is how the value gets to that key from the one before (the animation's
 // when none is given), and it stays at the last key. x, y (logical units) and scale (about the centre) move the node with everything in it,
-// rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
-enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep };
-inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep"};
+// turn, zoomX, zoomY, skew, tiltX and tiltY move it with everything in it about its pivot, rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
+enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep, Turn, ZoomX, ZoomY, Skew, TiltX, TiltY };
+inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep", "turn", "zoomX", "zoomY", "skew", "tiltX", "tiltY"};
 inline constexpr bool isColorProp(AnimProp p) { return p == AnimProp::Fill || p == AnimProp::Color || p == AnimProp::Tint; }
 enum class AnimLoop : u8 { Once, Repeat, PingPong };
 struct AnimKey {
@@ -287,11 +317,15 @@ struct Node {
     f32 margin[4] = {}; // top, right, bottom, left
     bool absolute = false;
     Constraint ch = Constraint::Start, cv = Constraint::Start;
-    f32 rotation = 0.0f; // degrees
+    f32 rotation = 0.0f; // degrees; only the node's own shape or picture ("turn" takes what is in it along)
+    std::string turnField;       // adds a number field (degrees) to "turn"
+    f32 pivot[2] = {0.5f, 0.5f}; // "pivot <x> <y>": what turn, zoom, skew and tilt go around, as fractions of the box
+    bool backHidden = false;     // "backHidden": not drawn while it is tilted so far that its back shows (the two sides of a card)
+    Shape shape;
     bool hidden = false, clip = false;
     bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
     std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
-    bool invert = false;     // "blend invert": the node's own shape, picture or text turns what is behind it to its negative (white: all of it)
+    BlendMode blend = BlendMode::Normal; // "blend <mode>": the node's own shape, picture or text, not its shadow or children
     bool hasVisibleWhen = false; // "visible {field} [<op> <value>]"
     WhenRule visibleWhen;
     f32 radialRadius = 100.0f, radialStart = 0.0f, radialSweep = 360.0f; // "layout radial <radius> [<start> <sweep>]": degrees clockwise from the top
@@ -382,6 +416,11 @@ struct Node {
     // line's baseline; skewField takes it from a number field instead. For fonts without an italic face
     f32 skew = 0.0f;
     std::string skewField;
+
+    // Image: how the picture fills the box ("fit"), and repeated instead ("tile [<w> <h>]", logical units, 0: its own size)
+    ImageFit fit = ImageFit::Fill;
+    bool tile = false;
+    f32 tileSize[2] = {}, tileSpeed[2] = {}; // "tileSpeed <x> <y>": units a second
 
     // Image: mirror the picture (flip horizontal / vertical)
     bool flipX = false, flipY = false;

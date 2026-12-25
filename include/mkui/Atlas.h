@@ -3,17 +3,31 @@
 #include "mkui/Types.h"
 
 #include <string>
+#include <vector>
 
 // UI fonts and images. Uploaded to the host's two UI atlases (AtlasKind).
 //   Fonts: .ttf/.otf in assets/fonts found by file name ("Pretendard-Medium"). Only glyphs in use are baked to SDF at runtime with stb_truetype.
 //         One font file per weight/italic. Baked at one size (kBakePixels) and used for all sizes.
 //   Images: PNGs relative to assets (decoded by the host). Read on first use and put into the image atlas.
+//   Vector pictures (.svg) are drawn into the image atlas at the size they are shown in, so they stay sharp; what the runtime draws
+//   itself (gradients of many colors, shapes, inner shadows) goes there too.
 // When an atlas fills up, what hasn't been drawn for the longest time makes room. Only when one frame needs more than fits, it's
 // cleared and rebaked (warning); images are then read again as they're drawn, and System::render draws that frame once more so no
 // quad keeps the old atlas regions. View-side only, so unrelated to determinism.
 namespace mkui {
 
 class Host;
+
+// For keys of pictures the runtime draws itself (Atlas::made)
+inline u64 hashBytes(const void* data, size_t size, u64 seed = 14695981039346656037ull) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) seed = (seed ^ bytes[i]) * 1099511628211ull;
+    return seed;
+}
+inline u64 sizeKey(u64 thing, u32 w, u32 h) {
+    const u32 size[2] = {w, h};
+    return hashBytes(size, sizeof(size), thing ^ 0x9E3779B97F4A7C15ull);
+}
 
 inline constexpr f32 kBakePixels = 40.0f; // glyph size for baking SDFs (em pixels)
 inline constexpr i32 kSdfPadding = 6;     // padding around glyphs (baked pixels)
@@ -59,6 +73,14 @@ public:
     f32 sdfUnitsPerPixel() const;        // how many baked pixels a value of 1 (0..1) is in the baked SDF
 
     ImageInfo image(const std::string& assetPath);
+    // The picture for a place of w x h pixels: an .svg is drawn at that size (0: only its own size is asked for), anything else is image()
+    ImageInfo picture(const std::string& assetPath, f32 w, f32 h);
+
+    // Pictures the caller draws, by a key that says all that is in them. false: not there (any more), draw it and give it to add()
+    bool made(u64 key, ImageInfo& out);
+    ImageInfo add(u64 key, u32 w, u32 h, std::vector<u8>& rgba); // straight alpha
+    // The size to draw a thing in: what is asked for, or while that changes every frame (it grows, it swings) one that is there and near
+    void settle(u64 thing, u32& w, u32& h);
 
     // Rereads if files changed (called every 0.25 s)
     void reloadChanged();

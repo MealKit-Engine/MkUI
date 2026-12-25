@@ -1,12 +1,14 @@
 #include "mkui/Atlas.h"
 
 #include "mkui/Host.h"
+#include "mkui/Vector.h"
 
 #include "stb_truetype.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <unordered_map>
 
 namespace mkui {
@@ -176,6 +178,33 @@ struct Image {
     u32 used = 0; // the last frame that drew it
 };
 
+struct VectorFile {
+    u64 time = 0;
+    bool valid = false;
+    VectorImage image;
+    u64 thing = 0; // for settle()
+};
+
+struct Size {
+    u32 w = 0, h = 0;
+    u32 asked = 0; // the last frame that wanted it
+    bool drawn = false;
+};
+
+constexpr u32 kMostVectorPixels = 1024; // a side; larger ones are stretched
+
+// Pictures that aren't files are in the same map: a byte no path starts with, then the key. Short enough to allocate nothing
+std::string madeName(u64 key) {
+    std::string out(9, '\x01');
+    std::memcpy(&out[1], &key, sizeof(key));
+    return out;
+}
+bool isSvg(const std::string& path) {
+    if (path.size() < 4) return false;
+    const char* end = path.c_str() + path.size() - 4;
+    return end[0] == '.' && (end[1] | 32) == 's' && (end[2] | 32) == 'v' && (end[3] | 32) == 'g';
+}
+
 struct GlyphSlot { // the atlas region of a glyph
     u32 x = 0, y = 0;
     u32 used = 0;  // the last frame that drew it
@@ -200,7 +229,9 @@ struct Atlas::Impl {
     std::unordered_map<u64, FoundGlyph> found; // font and code point -> where the glyph is (searching the fonts' tables is slow)
     std::unordered_map<u64, f32> kernings;     // font and two code points -> per em
     Shelves glyphShelves, imageShelves;
-    std::unordered_map<std::string, Image> images; // by asset path
+    std::unordered_map<std::string, Image> images; // by asset path, or madeName
+    std::unordered_map<std::string, VectorFile> vectors;
+    std::unordered_map<u64, std::vector<Size>> sizes; // settle()
     Glyph none;
     ImageInfo noImage;
     FontMetrics defaultMetrics;
@@ -285,6 +316,52 @@ struct Atlas::Impl {
             imageShelves.release(old->second.x, old->second.y);
             images.erase(old);
         }
+    }
+
+    // Puts pixels into the image atlas for img. false: larger than the atlas
+    bool upload(Image& img, u32 w, u32 h, std::vector<u8>& pixels) {
+        // One texel of border around each image repeats its edge texels (as clamp-to-edge would): bilinear filtering at the
+        // quad's edge then reads the image itself, not the transparent black gap between atlas neighbours (a dark line along
+        // edges that end in solid colour, such as a picture cut into bands)
+        const u32 pw = w + 2, ph = h + 2;
+        u32 x = 0, y = 0;
+        const bool fits = pw < kSize && ph < kSize;
+        bool placed = fits && placeImage(pw, ph, x, y);
+        if (fits && !placed) {
+            // This frame's pictures alone fill it: start the image atlas over. Images still in use are read again on their next
+            // draw; System::render sees rebuilds() change and draws the frame once more.
+            host->log(LogLevel::Warn, "UI: image atlas full (" + std::to_string(images.size()) + " images in one frame) - rebuilding");
+            ++rebuilds;
+            imageShelves.clear();
+            images.clear();
+            placed = imageShelves.place(pw, ph, x, y);
+        }
+        if (!placed) return false;
+        bleedEdges(pixels, w, h);
+        const std::vector<u8> padded = extrudeEdges(pixels, w, h);
+        host->uploadAtlas(AtlasKind::Images, x, y, pw, ph, padded.data());
+        img.placed = true;
+        img.x = x, img.y = y;
+        img.info = {true, w, h, static_cast<f32>(x + 1) / kSize, static_cast<f32>(y + 1) / kSize, static_cast<f32>(x + 1 + w) / kSize,
+                    static_cast<f32>(y + 1 + h) / kSize};
+        return true;
+    }
+
+    const VectorFile& vectorFile(const std::string& path) {
+        const auto [it, isNew] = vectors.try_emplace(path);
+        VectorFile& f = it->second;
+        if (!isNew) return f;
+        f.time = host->fileTime(path);
+        f.thing = hashBytes(&f.time, sizeof(f.time), hashBytes(path.data(), path.size()));
+        std::string text;
+        std::vector<std::string> notes;
+        if (!host->readFile(path, text)) host->log(LogLevel::Warn, "UI: cannot load image assets/" + path);
+        else if (!parseSvg(text, f.image, &notes)) host->log(LogLevel::Warn, "UI: nothing to draw in assets/" + path + " (paths and shapes with a fill or stroke)");
+        else f.valid = true;
+        std::string all;
+        for (const std::string& n : notes) all += (all.empty() ? "" : ", ") + n;
+        if (f.valid && !all.empty()) host->log(LogLevel::Warn, "UI: assets/" + path + " is drawn without: " + all);
+        return f;
     }
 
     // Flattens outlines into line segments and computes the SDF directly. stbtt_GetGlyphSDF misses cubic curves (CFF/.otf fonts), so round strokes vanish.
@@ -409,6 +486,8 @@ void Atlas::setHost(Host* host) {
     m->resetGlyphs(); // a new host's atlas is empty
     m->imageShelves.clear();
     m->images.clear();
+    m->vectors.clear();
+    m->sizes.clear();
 }
 
 void Atlas::beginFrame() { ++m->frame; }
@@ -476,6 +555,10 @@ ImageInfo Atlas::image(const std::string& assetPath) {
         return it->second.info;
     }
     if (!m->host) return m->noImage;
+    if (isSvg(assetPath)) {
+        const VectorFile& f = m->vectorFile(assetPath);
+        return f.valid ? picture(assetPath, f.image.width, f.image.height) : m->noImage;
+    }
     Image img;
     img.used = m->frame;
     Host& host = *m->host;
@@ -485,38 +568,85 @@ ImageInfo Atlas::image(const std::string& assetPath) {
     std::vector<u8> pixels;
     if (!host.readFile(assetPath, bytes) || !host.decodeImage(bytes, w, h, pixels)) {
         host.log(LogLevel::Warn, "UI: cannot load image assets/" + assetPath);
-    } else {
-        // One texel of border around each image repeats its edge texels (as clamp-to-edge would): bilinear filtering at the
-        // quad's edge then reads the image itself, not the transparent black gap between atlas neighbours (a dark line along
-        // edges that end in solid colour, such as a picture cut into bands)
-        const u32 pw = w + 2, ph = h + 2;
-        u32 x = 0, y = 0;
-        const bool fits = pw < kSize && ph < kSize;
-        bool placed = fits && m->placeImage(pw, ph, x, y);
-        if (fits && !placed) {
-            // This frame's pictures alone fill it: start the image atlas over. Images still in use are read again on their next
-            // draw; System::render sees rebuilds() change and draws the frame once more.
-            host.log(LogLevel::Warn, "UI: image atlas full (" + std::to_string(m->images.size()) + " images in one frame) - rebuilding");
-            ++m->rebuilds;
-            m->imageShelves.clear();
-            m->images.clear();
-            placed = m->imageShelves.place(pw, ph, x, y);
-        }
-        if (placed) {
-            bleedEdges(pixels, w, h);
-            const std::vector<u8> padded = extrudeEdges(pixels, w, h);
-            host.uploadAtlas(AtlasKind::Images, x, y, pw, ph, padded.data());
-            img.placed = true;
-            img.x = x, img.y = y;
-            img.info = {true, w, h, static_cast<f32>(x + 1) / kSize, static_cast<f32>(y + 1) / kSize, static_cast<f32>(x + 1 + w) / kSize,
-                        static_cast<f32>(y + 1 + h) / kSize};
-        } else {
-            host.log(LogLevel::Warn, "UI: image larger than the atlas - assets/" + assetPath + " is not shown");
-        }
+    } else if (!m->upload(img, w, h, pixels)) {
+        host.log(LogLevel::Warn, "UI: image larger than the atlas - assets/" + assetPath + " is not shown");
     }
     const ImageInfo info = img.info;
     m->images[assetPath] = std::move(img);
     return info;
+}
+
+bool Atlas::made(u64 key, ImageInfo& out) {
+    const auto it = m->images.find(madeName(key));
+    if (it == m->images.end()) return false;
+    it->second.used = m->frame;
+    out = it->second.info;
+    return true;
+}
+
+ImageInfo Atlas::add(u64 key, u32 w, u32 h, std::vector<u8>& rgba) {
+    if (!m->host || w == 0 || h == 0 || rgba.size() < static_cast<size_t>(w) * h * 4) return m->noImage;
+    Image img;
+    img.used = m->frame;
+    if (!m->upload(img, w, h, rgba)) return m->noImage;
+    const ImageInfo info = img.info;
+    m->images[madeName(key)] = std::move(img);
+    return info;
+}
+
+void Atlas::settle(u64 thing, u32& w, u32& h) {
+    constexpr size_t kMostThings = 4096; // a stroke of a box that grows is a new thing each frame
+    if (m->sizes.size() >= kMostThings) m->sizes.clear();
+    std::vector<Size>& sizes = m->sizes[thing];
+    Size* wanted = nullptr;
+    const Size* near = nullptr;
+    f32 nearest = 2.0f; // times larger or smaller at most
+    ImageInfo info;
+    for (Size& s : sizes) {
+        if (s.w == w && s.h == h) {
+            wanted = &s;
+            continue;
+        }
+        if (!s.drawn) continue;
+        const f32 a = static_cast<f32>(s.w) / static_cast<f32>(w), b = static_cast<f32>(s.h) / static_cast<f32>(h);
+        const f32 off = std::max({a, b, 1.0f / a, 1.0f / b});
+        if (off < nearest && made(sizeKey(thing, s.w, s.h), info)) nearest = off, near = &s;
+    }
+    if (wanted && (wanted->drawn || wanted->asked + 1 >= m->frame)) near = nullptr; // it stays this size
+    const u32 useW = near ? near->w : w, useH = near ? near->h : h;
+    if (!wanted) {
+        constexpr size_t kMostSizes = 16; // the one asked for least lately goes
+        if (sizes.size() >= kMostSizes)
+            sizes.erase(std::min_element(sizes.begin(), sizes.end(), [](const Size& a, const Size& b) { return a.asked < b.asked; }));
+        sizes.push_back({w, h, 0, false});
+        wanted = &sizes.back();
+    }
+    wanted->asked = m->frame;
+    if (!near) wanted->drawn = true;
+    w = useW, h = useH;
+}
+
+ImageInfo Atlas::picture(const std::string& assetPath, f32 w, f32 h) {
+    if (!isSvg(assetPath) || !m->host) return image(assetPath);
+    const VectorFile& f = m->vectorFile(assetPath);
+    if (!f.valid) return m->noImage;
+    const auto whole = [](f32 v) { return std::max(1u, static_cast<u32>(std::lround(std::min(v, 1e6f)))); };
+    ImageInfo out;
+    out.valid = true, out.width = whole(f.image.width), out.height = whole(f.image.height);
+    if (w <= 0.0f || h <= 0.0f) return out;
+    const f32 less = std::min(1.0f, static_cast<f32>(kMostVectorPixels) / std::max(w, h));
+    u32 pw = whole(w * less), ph = whole(h * less);
+    settle(f.thing, pw, ph);
+    const u64 key = sizeKey(f.thing, pw, ph);
+    ImageInfo drawn;
+    if (!made(key, drawn)) {
+        std::vector<u8> pixels;
+        drawVector(f.image, pw, ph, pixels);
+        drawn = add(key, pw, ph, pixels);
+        if (!drawn.valid) return drawn;
+    }
+    drawn.width = out.width, drawn.height = out.height; // slices and "size hug" count in its own units
+    return drawn;
 }
 
 void Atlas::reloadChanged() {
@@ -531,13 +661,14 @@ void Atlas::reloadChanged() {
         m->resetGlyphs();
     }
     for (auto it = m->images.begin(); it != m->images.end();) {
-        if (host.fileTime(it->first) == it->second.time) {
+        if (it->first[0] == '\x01' || host.fileTime(it->first) == it->second.time) {
             ++it;
             continue;
         }
         if (it->second.placed) m->imageShelves.release(it->second.x, it->second.y); // reread on next use
         it = m->images.erase(it);
     }
+    for (auto it = m->vectors.begin(); it != m->vectors.end();) it = host.fileTime(it->first) == it->second.time ? std::next(it) : m->vectors.erase(it);
 }
 
 u32 Atlas::glyphCount() const { return static_cast<u32>(m->glyphs.size()); }

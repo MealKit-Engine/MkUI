@@ -12,7 +12,7 @@
 //   2. tessellate() into a plain triangle list for any 2D renderer: draw each DrawCommand with its texture and scissor rect,
 //      blend SrcAlpha / OneMinusSrcAlpha (straight alpha). Edges are feathered over one pixel.
 //      DrawTexture::Glyphs is the SDF glyph atlas (R8): alpha = smoothstep around 0.5, or an alpha test at 0.5, times the vertex color.
-//      Approximations: shadows fall off linearly, radial gradients are interpolated across a fan, image brightness isn't applied.
+//      Approximations: shadows fall off linearly, radial gradients are interpolated across a fan, image brightness and backdrop blur aren't applied.
 namespace mkui {
 
 enum class DrawTexture : u8 {
@@ -31,7 +31,8 @@ static_assert(sizeof(DrawVertex) == 20, "DrawVertex is 20 bytes");
 struct DrawCommand {
     DrawTexture texture = DrawTexture::None;
     u32 firstIndex = 0, indexCount = 0;
-    bool invert = false; // kQuadInvert: blend OneMinusDstColor / OneMinusSrcColor with premultiplied colors (or draw it like the others)
+    BlendMode blend = BlendMode::Normal; // Ui.h, kQuadBlendShift: the factors are for premultiplied colors (or draw it like the others)
+    bool invert = false;                 // blend is Invert
     f32 clip[4] = {}; // scissor x0, y0, x1, y1 in pixels (may be far outside the screen: clamp it)
 };
 

@@ -552,7 +552,7 @@ void makeNamesUnique(const Source& source, std::vector<SourceNode>& nodes) {
         void references(SourceNode& n) const {
             for (SourceItem& item : n.items) {
                 const std::vector<std::string> words = split(item.line);
-                if (words.size() >= 2 && words[0] == "tooltip") { // a text may follow the frame's name
+                if (words.size() >= 2 && (words[0] == "tooltip" || words[0] == "opens")) { // a text may follow the frame's name
                     for (const auto& [from, to] : renamed)
                         if (words[1] == from) {
                             item.line.replace(item.line.find(from, 7), from.size(), to);

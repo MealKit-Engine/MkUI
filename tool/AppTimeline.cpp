@@ -26,7 +26,8 @@ const char* easingLabel(const std::string& e) {
 }
 const char* propertyLabel(const std::string& p) {
     static constexpr const char* kLabels[] = {trn("Opacity"), trn("Brightness"), trn("Corner radius"), trn("Fill"), trn("Text color"), trn("Tint"),
-                                              trn("Move across"), trn("Move down"), trn("Scale"), trn("Rotation"), trn("Sweep")};
+                                              trn("Move across"), trn("Move down"), trn("Scale"), trn("Rotation"), trn("Sweep"),
+                                              trn("Turn"), trn("Zoom across"), trn("Zoom down"), trn("Skew"), trn("Tilt around x"), trn("Tilt around y")};
     for (size_t i = 0; i < std::size(kAnimPropNames); ++i)
         if (p == kAnimPropNames[i]) return tr(kLabels[i]);
     return p.c_str();
@@ -39,7 +40,10 @@ std::pair<const char*, const char*> startValues(const std::string& p) {
     if (p == "x") return {"-40", "0"};
     if (p == "y") return {"20", "0"};
     if (p == "scale") return {"0.8", "1"};
-    if (p == "rotation") return {"0", "360"};
+    if (p == "rotation" || p == "turn") return {"0", "360"};
+    if (p == "zoomX" || p == "zoomY") return {"0.8", "1"};
+    if (p == "skew") return {"-10", "0"};
+    if (p == "tiltX" || p == "tiltY") return {"180", "0"};
     if (p == "radius") return {"0", "12"};
     if (p == "brightness") return {"1", "1.3"};
     return {"0", "1"};
@@ -234,7 +238,7 @@ bool App::timelineKey(AnimationBlock& block) {
     ImGui::SetNextItemWidth(isColor(k.property) ? field * 1.8f : field);
     if (isColor(k.property)) changed |= colorValue("##value", k.value);
     else if (isNumber(k.value, v)) {
-        const bool pixels = k.property == "x" || k.property == "y" || k.property == "rotation" || k.property == "radius";
+        const bool pixels = k.property == "x" || k.property == "y" || k.property == "rotation" || k.property == "radius" || k.property == "turn" || k.property == "skew" || k.property == "tiltX" || k.property == "tiltY";
         if (ImGui::DragFloat("##value", &v, pixels ? 0.5f : 0.01f, 0.0f, 0.0f, "%g")) k.value = num(std::round(v * 100.0f) / 100.0f), changed = true;
     } else changed |= inputLine("##value", k.value) && words(k.value).size() == 1; // a $number
     ImGui::SameLine();

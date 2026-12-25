@@ -10,6 +10,7 @@
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
+#include "mkui/Vector.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1970,7 +1971,7 @@ void testBlendInvert() {
     for (const mkui::DrawCommand& command : list.commands) commands += command.invert;
     check(commands == 2, "blend invert: commands of its own");
     Bench bad;
-    bad.open("@format ui 1\nboard t 10 10\n  frame a\n    blend screen\n  end\nend\n");
+    bad.open("@format ui 1\nboard t 10 10\n  frame a\n    blend lighten\n  end\nend\n");
     check(!bad.ui.info(bad.screen).errors.empty(), "blend: an unknown mode is reported");
 }
 
@@ -2546,7 +2547,158 @@ void testToast() {
     check(b.ui.screens().size() == 1, "until none is left");
 }
 
+// A host that keeps the image atlas, so what is drawn can be looked at
+struct Painter {
+    struct PaintHost : MemoryHost {
+        std::vector<mkui::u8> images = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4, 0);
+        void uploadAtlas(mkui::AtlasKind kind, mkui::u32 x, mkui::u32 y, mkui::u32 w, mkui::u32 h, const mkui::u8* pixels) override {
+            if (kind != mkui::AtlasKind::Images) return;
+            for (mkui::u32 row = 0; row < h; ++row)
+                std::memcpy(&images[(static_cast<size_t>(y + row) * mkui::kAtlasSize + x) * 4], pixels + static_cast<size_t>(row) * w * 4, static_cast<size_t>(w) * 4);
+        }
+    } host;
+    mkui::ValueModel vm;
+    mkui::System ui{host, mkui::valueBinder()};
+    mkui::ScreenId screen = 0;
+    mkui::FrameInput in;
+    mkui::Canvas canvas;
+    std::vector<mkui::Quad> quads;
+
+    void open(const std::string& body) {
+        host.files["ui/t.ui"] = "@format ui 1\nboard t 400 400\n" + body + "end\n";
+        screen = ui.open("ui/t.ui");
+        ui.bind(screen, vm.model());
+        frame();
+    }
+    void frame(double dt = 0.016) {
+        ui.update(in, {0, 0, 400, 400}, dt);
+        quads = ui.render();
+        canvas.clear(400, 400, mkui::rgba(0, 0, 0, 255));
+        mkui::drawQuads(quads, {nullptr, host.images.data()}, canvas);
+    }
+    bool is(unsigned x, unsigned y, int r, int g, int b, int off = 8) const {
+        const mkui::u8* p = canvas.at(x, y);
+        return std::abs(p[0] - r) <= off && std::abs(p[1] - g) <= off && std::abs(p[2] - b) <= off;
+    }
+};
+
+void testVectorShapes() {
+    mkui::VectorPath path;
+    check(mkui::parsePathData("M0 0h10v10H0z", path) && path.subs.size() == 1 && path.subs[0].closed, "path data: relative and short lines");
+    mkui::VectorPath arc;
+    check(mkui::parsePathData("M10 0A10 10 0 0110 20 10 10 0 01 10 0", arc) && arc.subs.size() == 1, "path data: arc flags written together");
+    mkui::VectorPath bad;
+    check(!mkui::parsePathData("M0 0 L5", bad) && !mkui::parsePathData("L5 5", bad), "path data: a missing number and a missing start");
+    const mkui::f32 same[6] = {1, 0, 0, 1, 0, 0};
+    std::vector<mkui::f32> cover;
+    mkui::coverage(path, false, same, 20, 20, cover);
+    float area = 0;
+    for (const float v : cover) area += v;
+    check(std::fabs(area - 100) < 0.5f, "a filled square covers its area");
+    cover.clear(), area = 0;
+    mkui::coverage(arc, false, same, 20, 20, cover);
+    for (const float v : cover) area += v;
+    check(std::fabs(area - 157.08f) < 3.0f, "half a circle and its other half from arcs"); // the right half: the second arc goes back along the left, cut off at 0
+    mkui::VectorStroke stroke;
+    stroke.width = 2;
+    mkui::VectorPath line;
+    line.moveTo(2, 10), line.lineTo(18, 10);
+    mkui::strokeCoverage(line, stroke, same, 20, 20, cover);
+    area = 0;
+    for (const float v : cover) area += v;
+    check(std::fabs(area - 32) < 0.5f, "a stroke covers its length times its width");
+    stroke.dash = {2, 2};
+    mkui::strokeCoverage(line, stroke, same, 20, 20, cover);
+    area = 0;
+    for (const float v : cover) area += v;
+    check(std::fabs(area - 16) < 1.0f, "dashes cover half of it");
+
+    mkui::VectorImage image;
+    std::vector<std::string> notes;
+    check(mkui::parseSvg("<?xml version='1.0'?><svg viewBox='0 0 10 10' width='20'><style>.a{fill:#f00}</style><defs><linearGradient id='g'><stop offset='0' stop-color='white'/>"
+                         "<stop offset='100%' stop-color='#000'/></linearGradient></defs><g transform='translate(5 0)'><rect class='a' width='5' height='10'/></g>"
+                         "<rect width='5' height='10' fill='url(#g)'/><text>no</text></svg>",
+                         image, &notes) &&
+              image.shapes.size() == 2 && image.width == 20 && image.height == 10,
+          "svg: shapes, a class, a gradient, a group's transform");
+    check(notes.size() == 1 && notes[0] == "text", "svg: says what isn't drawn");
+    std::vector<mkui::u8> rgba;
+    mkui::drawVector(image, 20, 20, rgba);
+    const auto at = [&](size_t x, size_t y) { return &rgba[(y * 20 + x) * 4]; };
+    check(at(15, 10)[0] == 255 && at(15, 10)[1] == 0 && at(0, 10)[0] > 230 && at(8, 10)[0] < 60, "svg: drawn");
+    check(!mkui::parseSvg("<html></html>", image) && !mkui::parseSvg("", image), "svg: something else");
+}
+
+void testDrawing() {
+    Painter p;
+    p.host.files["ui/dot.svg"] = "<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='5' fill='#00ff00'/></svg>";
+    p.open("  frame three\n    size 100 100\n    fill linear 0 0 1 0 #FF0000 #00FF00 #0000FF\n  end\n"
+           "  frame conic\n    pos 100 0\n    size 100 100\n    fill conic 0.5 0.5 0 #FF0000 0 #FF0000 0.5 #0000FF 0.5 #0000FF 1\n  end\n"
+           "  frame round\n    pos 200 0\n    size 100 100\n    shape ellipse\n    fill #FFFFFF\n  end\n"
+           "  frame path\n    pos 300 0\n    size 100 100\n    shape path 10 10 M0 0L10 0L0 10Z\n    fill linear 0 0 0 1 #FF0000 #0000FF\n  end\n"
+           "  image dot\n    pos 0 100\n    size 100 100\n    src ui/dot.svg\n  end\n"
+           "  image tiled\n    pos 100 100\n    size 100 100\n    src ui/dot.svg\n    tile 50 50\n  end\n"
+           "  frame inner\n    pos 200 100\n    size 100 100\n    fill #FFFFFF\n    innerShadow 0 0 20 0 #000000\n  end\n"
+           "  frame dashed\n    pos 300 100\n    size 100 100\n    stroke 4 #FFFFFF\n    dash 10 10\n  end\n"
+           "  frame base\n    pos 0 200\n    size 200 100\n    fill #808080\n  end\n"
+           "  frame add\n    pos 0 200\n    size 50 100\n    fill #404040\n    blend add\n  end\n"
+           "  frame multiply\n    pos 50 200\n    size 50 100\n    fill #808080\n    blend multiply\n  end\n"
+           "  frame screen\n    pos 100 200\n    size 50 100\n    fill #808080\n    blend screen\n  end\n");
+    check(p.ui.info(p.screen).errors.empty(), "drawing: the lines are read");
+    check(p.is(2, 50, 250, 5, 0, 16) && p.is(50, 50, 0, 255, 0, 16) && p.is(97, 50, 0, 8, 248, 16), "a gradient of three colors");
+    check(p.is(175, 50, 255, 0, 0) && p.is(125, 50, 0, 0, 255), "a conic gradient goes clockwise from the top");
+    check(p.is(250, 50, 255, 255, 255) && p.is(205, 5, 0, 0, 0), "an ellipse");
+    check(p.canvas.at(310, 10)[0] > 150 && p.is(390, 90, 0, 0, 0), "a path with a gradient");
+    check(p.is(50, 150, 0, 255, 0) && p.is(3, 103, 0, 0, 0), "an svg picture");
+    check(p.is(125, 125, 0, 255, 0) && p.is(175, 175, 0, 255, 0) && p.is(150, 150, 0, 0, 0), "a repeated picture");
+    check(p.is(250, 150, 255, 255, 255) && p.canvas.at(201, 150)[0] < 160, "an inner shadow is dark at the edge only");
+    int on = 0;
+    for (unsigned x = 300; x < 400; ++x) on += p.canvas.at(x, 102)[0] > 128;
+    check(on > 35 && on < 65, "half of a dashed edge is drawn");
+    check(p.is(25, 250, 192, 192, 192) && p.is(75, 250, 64, 64, 64) && p.is(125, 250, 192, 192, 192) && p.is(175, 250, 128, 128, 128), "add, multiply, screen");
+    const size_t made = p.quads.size();
+    p.frame();
+    check(p.quads.size() == made && p.host.warnings == 0, "the pictures stay in the atlas");
+}
+
+void testTransforms() {
+    Painter p;
+    p.open("  frame a\n    pos 100 100\n    size 100 20\n    fill #FFFFFF\n    turn 90\n    button a\n    frame child\n      size 20 20\n      fill #FF0000\n    end\n  end\n"
+           "  frame card\n    pos 300 100\n    size 50 50\n    tilt 0 180\n    frame front\n      size 50 50\n      fill #00FF00\n      backHidden\n    end\n"
+           "    frame back\n      size 50 50\n      fill #0000FF\n      tilt 0 180\n      backHidden\n    end\n  end\n"
+           "  frame cut\n    pos 100 300\n    size 60 60\n    clip\n    turn 45\n    frame wide\n      size 400 60\n      fill #FFFF00\n    end\n  end\n");
+    check(p.is(150, 70, 255, 0, 0) && p.is(150, 150, 255, 255, 255) && p.is(110, 110, 0, 0, 0), "turn takes the children along");
+    check(p.is(325, 125, 0, 0, 255), "a card from behind shows its back");
+    check(p.is(130, 330, 255, 255, 0) && p.is(200, 330, 0, 0, 0) && p.is(104, 304, 0, 0, 0), "what a turned frame cuts is cut turned");
+    const auto press = [&](float x, float y) {
+        p.in.mouse = true, p.in.mouseX = x, p.in.mouseY = y, p.in.mouseDown = p.in.mousePressed = true;
+        p.frame();
+        p.in.mouseDown = p.in.mousePressed = false;
+        p.frame();
+        bool fired = false;
+        for (const mkui::Action& a : p.ui.actions()) fired |= a.name == "a";
+        return fired;
+    };
+    check(press(150, 150) && !press(110, 110), "a click lands where it is drawn");
+
+    mkui::Quad q;
+    q.rect[0] = -10, q.rect[1] = -5, q.rect[2] = 20, q.rect[3] = 10;
+    q.flags = mkui::quadShearBits(0.25f);
+    check(near(mkui::quadShear(q.flags | mkui::kQuadScreen), 0.25f) && mkui::quadBlend(q.flags | mkui::kQuadScreen) == mkui::BlendMode::Screen, "shear and blend share the flags");
+
+    Painter hover;
+    hover.open("  frame b\n    pos 100 100\n    size 100 100\n    fill #FFFFFF\n    button b\n    transition transform 0.1\n    on hover zoom 1.5\n  end\n");
+    check(hover.is(90, 150, 0, 0, 0), "not zoomed yet");
+    hover.in.mouse = hover.in.mouseMoved = true, hover.in.mouseX = hover.in.mouseY = 150;
+    for (int i = 0; i < 20; ++i) hover.frame();
+    check(hover.is(80, 150, 255, 255, 255) && hover.is(70, 150, 0, 0, 0), "on hover zoom");
+}
+
+
 int main() {
+    testVectorShapes();
+    testDrawing();
+    testTransforms();
     testChoices();
     testPopups();
     testPadAndRadial();

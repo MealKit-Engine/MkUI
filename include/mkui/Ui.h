@@ -97,6 +97,17 @@ inline constexpr u32 kQuadKinds = 0x7; // the bits of flags that say which
 // "blend invert": the quad turns what is behind it to its negative instead of covering it. Same shader output, another blend:
 // source factor 1 - destination color, destination factor 1 - source color (alpha as always). A renderer that doesn't know it covers
 inline constexpr u32 kQuadInvert = 1u << 3;
+// flags bits 16-17, the other "blend" modes, on the shader's output as it is (color times alpha). Color factors for source and destination,
+// alpha as always; a renderer that doesn't know them covers:
+//   add (one, one), multiply (destination color, 1 - source alpha), screen (1 - destination color, one)
+inline constexpr u32 kQuadBlendShift = 16, kQuadAdd = 1u << 16, kQuadMultiply = 2u << 16, kQuadScreen = 3u << 16;
+inline BlendMode quadBlend(u32 flags) {
+    return flags & kQuadInvert ? BlendMode::Invert : static_cast<BlendMode>(((flags >> kQuadBlendShift) & 3u) ? ((flags >> kQuadBlendShift) & 3u) + 1u : 0u);
+}
+inline u32 quadBlendBits(BlendMode m) { return m == BlendMode::Normal ? 0u : m == BlendMode::Invert ? kQuadInvert : (static_cast<u32>(m) - 1u) << kQuadBlendShift; }
+// "backdropBlur": what is drawn so far, blurred by softness (pixels), shows in the rounded box instead; color1's alpha says how much of it.
+// The shader draws nothing for it (color0 is empty): a renderer that can read its target copies the area, blurs it and draws it here
+inline constexpr u32 kQuadBackdrop = 5;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 // flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
 // of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):
@@ -108,15 +119,16 @@ inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 inline constexpr u32 kQuadMask = 4, kMaskSweep = 1u << 4, kMaskPicture = 2u << 4;
 inline constexpr u32 kQuadMaskShift = 6, kMaxMasks = 1023, kMaxMaskDepth = 4;
 inline u32 quadMask(u32 flags) { return (flags >> kQuadMaskShift) & kMaxMasks; }
-// flags bits 16-31: horizontal shear as a signed 16-bit count of 1/10000 (italic text): before rotation, a point at y
-// pixels below the box centre moves x by -shear * y. 0 = none
-inline constexpr f32 kQuadShearUnit = 10000.0f;
+// flags bits 18-31: horizontal shear as a signed 14-bit count of 1/2500 (italic text, "skew", "turn" of a stretched box): before rotation,
+// a point at y pixels below the box centre moves x by -shear * y. 0 = none
+inline constexpr f32 kQuadShearUnit = 2500.0f;
+inline constexpr u32 kQuadShearShift = 18, kQuadShearMask = 0xFFFC0000u;
 inline u32 quadShearBits(f32 shear) {
     const f32 v = shear * kQuadShearUnit;
-    const i32 q = static_cast<i32>(v < 0.0f ? v - 0.5f : v + 0.5f);
-    return static_cast<u32>(static_cast<u16>(static_cast<i16>(q < -32767 ? -32767 : q > 32767 ? 32767 : q))) << 16;
+    const i32 q = static_cast<i32>(v < -8191.0f ? -8191.0f : v > 8191.0f ? 8191.0f : v < 0.0f ? v - 0.5f : v + 0.5f);
+    return static_cast<u32>(q) << kQuadShearShift;
 }
-inline f32 quadShear(u32 flags) { return static_cast<f32>(static_cast<i16>(static_cast<u16>(flags >> 16))) / kQuadShearUnit; }
+inline f32 quadShear(u32 flags) { return static_cast<f32>(static_cast<i32>(flags) >> kQuadShearShift) / kQuadShearUnit; }
 
 struct ScreenInfo {
     std::string path;

@@ -167,12 +167,66 @@ bool parsePaint(const std::vector<std::string>& t, const Theme* theme, Paint& ou
         out.kind = t[1] == "none" ? PaintKind::None : PaintKind::Solid;
         return true;
     }
-    if (t.size() == 8 && (t[1] == "linear" || t[1] == "radial")) {
-        out.kind = t[1] == "linear" ? PaintKind::Linear : PaintKind::Radial;
-        for (int i = 0; i < 4; ++i)
-            if (!parseNumber(t[2 + static_cast<size_t>(i)], theme, out.p[i])) return false;
-        return parseColor(t[6], out.c0) && parseColor(t[7], out.c1);
+    if (t.size() < 2) return false;
+    const size_t numbers = t[1] == "linear" || t[1] == "radial" ? 4 : t[1] == "conic" ? 3 : 0; // then colors, each with its place (0..1) or without
+    if (!numbers || t.size() < 2 + numbers + 2) return false;
+    out.kind = t[1] == "linear" ? PaintKind::Linear : t[1] == "radial" ? PaintKind::Radial : PaintKind::Conic;
+    for (size_t i = 0; i < numbers; ++i)
+        if (!parseNumber(t[2 + i], theme, out.p[i])) return false;
+    std::vector<PaintStop> stops;
+    bool placed = false;
+    for (size_t i = 2 + numbers; i < t.size(); ++i) {
+        PaintStop s;
+        s.at = -1.0f;
+        if (!parseColor(t[i], s.color)) return false;
+        f32 at = 0;
+        if (i + 1 < t.size() && t[i + 1][0] != '#' && parseNumber(t[i + 1], theme, at)) s.at = std::clamp(at, 0.0f, 1.0f), placed = true, ++i;
+        stops.push_back(std::move(s));
     }
+    if (stops.size() < 2) return false;
+    out.c0 = stops.front().color, out.c1 = stops.back().color;
+    if (stops.size() == 2 && !placed && out.kind != PaintKind::Conic) return true;
+    // Those without a place lie evenly between the ones that have one
+    if (stops.front().at < 0.0f) stops.front().at = 0.0f;
+    if (stops.back().at < 0.0f) stops.back().at = 1.0f;
+    for (size_t i = 1; i < stops.size(); ++i) {
+        size_t next = i;
+        while (stops[next].at < 0.0f) ++next;
+        if (next > i) stops[i].at = stops[i - 1].at + (stops[next].at - stops[i - 1].at) / static_cast<f32>(next - i + 1);
+        stops[i].at = std::max(stops[i].at, stops[i - 1].at);
+    }
+    out.stops = std::move(stops);
+    return true;
+}
+
+bool parseShape(const std::vector<std::string>& t, const std::string& line, const Theme* theme, Shape& out) {
+    const size_t args = t.size() - 1;
+    if (args < 1) return false;
+    const LineCap cap = out.cap; // lines of their own
+    const LineJoin join = out.join;
+    out = {};
+    out.cap = cap, out.join = join;
+    const auto numbers = [&](size_t least, size_t most) {
+        if (args - 1 < least || args - 1 > most) return false;
+        for (size_t i = 0; i + 1 < args; ++i)
+            if (!parseNumber(t[2 + i], theme, out.p[i])) return false;
+        return true;
+    };
+    using Kind = Shape::Kind;
+    if (t[1] == "box") return args == 1;
+    if (t[1] == "ellipse") return out.kind = Kind::Ellipse, args == 1;
+    if (t[1] == "polygon") return out.kind = Kind::Polygon, numbers(1, 2) && out.p[0] >= 3.0f;
+    if (t[1] == "star") return out.kind = Kind::Star, out.p[1] = 0.5f, numbers(1, 3) && out.p[0] >= 3.0f;
+    if (t[1] == "ring") return out.kind = Kind::Ring, out.p[2] = 360.0f, numbers(1, 3);
+    if (t[1] != "path" || args < 4) return false;
+    out.kind = Kind::Path;
+    return parseNumber(t[2], theme, out.w) && parseNumber(t[3], theme, out.h) && out.w > 0.0f && out.h > 0.0f && parsePathData(rest(line, 4), out.path);
+}
+
+template <size_t N, class E>
+bool parseName(const std::string& s, const char* const (&names)[N], E& out) {
+    for (size_t i = 0; i < N; ++i)
+        if (s == names[i]) return out = static_cast<E>(i), true;
     return false;
 }
 
@@ -432,7 +486,7 @@ struct AnimBlock {
                 if (keyed) error(lineNo, "'" + k + "' has keys and a line of its own: use one of them");
                 else addTrack(a, track);
             } else {
-                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, x, y, scale, rotation, sweep, key, path, duration, delay, easing, loop, event, onEnd)");
+                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, x, y, scale, rotation, sweep, turn, zoomX, zoomY, skew, tiltX, tiltY, key, path, duration, delay, easing, loop, event, onEnd)");
             }
         }
         f32 last = 0.0f;
@@ -639,6 +693,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
+    "backHidden", "backdropBlur", "dash", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
@@ -675,6 +730,21 @@ std::string closestProperty(const std::string& word) {
         }
     }
     return best;
+}
+
+void Shape::outline(f32 boxW, f32 boxH, const f32 radii[4], VectorPath& out) const {
+    switch (kind) {
+    case Kind::Box: return addRect(out, 0.0f, 0.0f, boxW, boxH, radii);
+    case Kind::Ellipse: return addEllipse(out, boxW * 0.5f, boxH * 0.5f, boxW * 0.5f, boxH * 0.5f);
+    case Kind::Polygon: return addPolygon(out, boxW, boxH, static_cast<u32>(p[0]), p[1]);
+    case Kind::Star: return addStar(out, boxW, boxH, static_cast<u32>(p[0]), p[1], p[2]);
+    case Kind::Ring: return addRing(out, boxW, boxH, p[0], p[1], p[2]);
+    case Kind::Path:
+        out = path;
+        for (VectorPath::Sub& s : out.subs)
+            for (size_t i = 0; i + 1 < s.points.size(); i += 2) s.points[i] *= boxW / w, s.points[i + 1] *= boxH / this->h;
+        return;
+    }
 }
 
 namespace {
@@ -948,7 +1018,50 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "mask") return args == 1 ? (n.mask = t[1] == "none" ? std::string() : t[1], true) : fail("mask <assets path of a picture> | mask none");
-    if (k == "blend") return args == 1 && (t[1] == "normal" || t[1] == "invert") ? (n.invert = t[1] == "invert", true) : fail("blend normal|invert");
+    if (k == "blend") return (args == 1 && parseName(t[1], kBlendNames, n.blend)) || fail("blend normal|invert|add|multiply|screen");
+    if (k == "turn") return (args == 1 && num(1, v.turn)) || fail("turn <degrees>");
+    if (k == "turnField") return args == 1 ? (n.turnField = t[1], true) : fail("turnField <field>");
+    if (k == "zoom") {
+        if (args < 1 || args > 2 || !num(1, v.zoom[0])) return fail("zoom <times> [<times down>]");
+        v.zoom[1] = v.zoom[0];
+        return args == 1 || num(2, v.zoom[1]) || fail("number");
+    }
+    if (k == "shift") return (args == 2 && num(1, v.shift[0]) && num(2, v.shift[1])) || fail("shift <x> <y>");
+    if (k == "tilt") return (args == 2 && num(1, v.tilt[0]) && num(2, v.tilt[1])) || fail("tilt <degrees around the x axis> <degrees around the y axis>");
+    if (k == "pivot") return (args == 2 && num(1, n.pivot[0]) && num(2, n.pivot[1])) || fail("pivot <x> <y> (0 to 1 over the box)");
+    if (k == "backHidden") return args == 0 ? (n.backHidden = true) : fail("backHidden takes no arguments");
+    if (k == "backdropBlur") return (args == 1 && num(1, v.backdropBlur) && v.backdropBlur >= 0.0f) || fail("backdropBlur <radius>");
+    if (k == "shape")
+        return parseShape(t, line, theme, n.shape) ||
+               fail("shape box|ellipse|polygon <corners> [rounding]|star <points> [inner] [rounding]|ring <thickness> [start] [sweep]|path <w> <h> <SVG path data>");
+    if (k == "strokeCap") {
+        static constexpr const char* kCaps[] = {"butt", "round", "square"};
+        return (args == 1 && parseName(t[1], kCaps, n.shape.cap)) || fail("strokeCap butt|round|square");
+    }
+    if (k == "strokeJoin") {
+        static constexpr const char* kJoins[] = {"miter", "round", "bevel"};
+        return (args == 1 && parseName(t[1], kJoins, n.shape.join)) || fail("strokeJoin miter|round|bevel");
+    }
+    if (k == "strokeAlign") {
+        static constexpr const char* kSides[] = {"inside", "center", "outside"};
+        return (args == 1 && parseName(t[1], kSides, v.strokeSide)) || fail("strokeAlign inside|center|outside");
+    }
+    if (k == "dash") {
+        if (args == 1 && t[1] == "none") return v.dash[0] = v.dash[1] = v.dashSpeed = 0.0f, true;
+        v.dashSpeed = 0.0f;
+        return (args >= 2 && args <= 3 && num(1, v.dash[0]) && num(2, v.dash[1]) && v.dash[0] >= 0.0f && v.dash[1] > 0.0f && (args == 2 || num(3, v.dashSpeed))) ||
+               fail("dash <drawn> <left out> [<units a second>] | dash none");
+    }
+    if (k == "fit") {
+        static constexpr const char* kFits[] = {"fill", "contain", "cover"};
+        return (args == 1 && parseName(t[1], kFits, n.fit)) || fail("fit fill|contain|cover");
+    }
+    if (k == "tile") {
+        n.tile = true;
+        n.tileSize[0] = n.tileSize[1] = 0.0f;
+        return args == 0 || (args == 2 && num(1, n.tileSize[0]) && num(2, n.tileSize[1]) && n.tileSize[0] > 0.0f && n.tileSize[1] > 0.0f) || fail("tile [<width> <height>]");
+    }
+    if (k == "tileSpeed") return (args == 2 && num(1, n.tileSpeed[0]) && num(2, n.tileSpeed[1])) || fail("tileSpeed <x> <y> (units a second)");
     if (k == "safeArea") return args == 0 ? (n.safeArea = true) : fail("safeArea takes no arguments");
     if (k == "bleed") return args == 0 ? (n.bleed = true) : fail("bleed takes no arguments");
     if (k == "sweep") return (args == 1 && num(1, n.sweep)) || fail("sweep <0 to 1>");
@@ -1058,7 +1171,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 1 && parseJustify(t[1], n.alignContentJustify)) return true;
         return (args == 1 && parseAlign(t[1], n.alignContent)) || fail("start|center|end|stretch|space-*");
     }
-    if (k == "fill") return parsePaint(t, theme, v.fill) || fail("fill <#color|$token|none> or fill linear|radial a b c d <color> <color>");
+    if (k == "fill") return parsePaint(t, theme, v.fill) || fail("fill <#color|$token|none> or fill linear|radial a b c d <color> [place] <color> [place] ... or fill conic x y <start> <color> [place] ...");
     if (k == "stroke") return (args == 2 && num(1, v.strokeWidth) && parseColor(t[2], v.strokeColor)) || fail("stroke <width> <color>");
     if (k == "radius") {
         if (args == 1 && num(1, v.radii[0])) {
@@ -1068,15 +1181,23 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return (args == 4 && num(1, v.radii[0]) && num(2, v.radii[1]) && num(3, v.radii[2]) && num(4, v.radii[3])) ||
                fail("radius <r> or radius <tl> <tr> <br> <bl>");
     }
-    if (k == "shadow") {
+    if (k == "glow") {
         Shadow s;
+        if (args != 2 || !num(1, s.blur) || !parseColor(t[2], s.color)) return fail("glow <size> <color>");
+        s.spread = s.blur * 0.25f;
+        v.shadows.push_back(s);
+        return true;
+    }
+    if (k == "shadow" || k == "innerShadow") {
+        Shadow s;
+        std::vector<Shadow>& list = k == "shadow" ? v.shadows : v.innerShadows;
         if (args == 1 && t[1] == "none") {
-            v.shadows.clear();
+            list.clear();
             return true;
         }
         if (args != 5 || !num(1, s.dx) || !num(2, s.dy) || !num(3, s.blur) || !num(4, s.spread) || !parseColor(t[5], s.color))
-            return fail("shadow <dx> <dy> <blur> <spread> <color>");
-        v.shadows.push_back(s);
+            return fail("<dx> <dy> <blur> <spread> <color>, or none");
+        list.push_back(s);
         return true;
     }
     if (k == "src") {
@@ -1101,7 +1222,11 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "color") return (args == 1 && parseColor(t[1], v.textColor) && (v.hasTextColor = true)) || fail("color");
     if (k == "letterSpacing") return num(1, n.text.letterSpacing) || fail("number");
     if (k == "lineHeight") return num(1, n.lineHeight) || fail("multiple of the font size");
-    if (k == "skew") return (args == 1 && num(1, n.skew) && n.skew > -60.0f && n.skew < 60.0f) || fail("skew <degrees, -60..60>");
+    if (k == "skew") { // of a text: its letters (n.skew); of anything else: the box with what is in it. Only drawing looks at the kind
+        if (args != 1 || !num(1, n.skew) || n.skew <= -60.0f || n.skew >= 60.0f) return fail("skew <degrees, -60..60>");
+        v.lean = n.skew;
+        return true;
+    }
     if (k == "underline") return n.text.underline = true;
     if (k == "strike") return n.text.strike = true;
     if (k == "transform") {
@@ -1507,7 +1632,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "transition") {
-        const char* usage = "transition [fill|stroke|radius|shadow|opacity|brightness|color|tint] <seconds> [easing] [delay <seconds>]";
+        const char* usage = "transition [fill|stroke|radius|shadow|opacity|brightness|color|tint|transform] <seconds> [easing] [delay <seconds>]";
         if (args < 1) return fail(usage);
         TransitionRule r;
         size_t i = 1;

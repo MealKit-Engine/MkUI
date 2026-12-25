@@ -256,7 +256,90 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     for (const char* key : {"fill", "color"}) {
         if (!get(node, key, value)) continue;
         label(key == std::string("fill") ? tr("Fill") : tr("Text color"), key);
-        if (colorValue((std::string("##") + key).c_str(), value)) set(key, value);
+        if (std::string(key) == "color") {
+            if (colorValue((std::string("##") + key).c_str(), value)) set(key, value);
+            continue;
+        }
+        // One color, or a gradient: its kind, where it runs, and its colors with their places
+        std::vector<std::string> w = words(value);
+        const std::string kind = w.size() > 1 ? w[0] : std::string();
+        const size_t places = kind == "linear" || kind == "radial" ? 4 : kind == "conic" ? 3 : 0;
+        if (!places) {
+            const float full = ImGui::CalcItemWidth(), more = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+            ImGui::SetNextItemWidth(full - more);
+            if (colorValue("##fill", value)) set(key, value);
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            if (iconButton(kIconAdd, tr("Make it a gradient"))) set(key, "linear 0 0 0 1 " + (value == "none" || value.empty() ? std::string("#FFFFFF") : value) + " #00000000");
+            continue;
+        }
+        static constexpr const char* kKinds[] = {"linear", "radial", "conic"};
+        static constexpr const char* kKindLabels[] = {trn("Along a line"), trn("From the middle"), trn("Around the middle")};
+        std::vector<std::string> numbersOf(w.begin() + 1, w.begin() + static_cast<std::ptrdiff_t>(std::min(1 + places, w.size())));
+        struct Stop {
+            std::string color, at;
+        };
+        std::vector<Stop> stops;
+        for (size_t i = 1 + places; i < w.size(); ++i) {
+            float at = 0;
+            if (!stops.empty() && stops.back().at.empty() && isNumber(w[i], at)) stops.back().at = w[i];
+            else stops.push_back({w[i], ""});
+        }
+        std::string nextKind = kind;
+        bool edited = false;
+        const std::string own = kind == "linear" ? tr(kKindLabels[0]) : kind == "radial" ? tr(kKindLabels[1]) : tr(kKindLabels[2]);
+        if (ImGui::BeginCombo("##kind", own.c_str())) {
+            if (ImGui::Selectable(tr("One color")) && !stops.empty()) set(key, stops[0].color), nextKind.clear();
+            for (int i = 0; i < 3; ++i)
+                if (ImGui::Selectable(tr(kKindLabels[i]), kind == kKinds[i]) && kind != kKinds[i]) {
+                    nextKind = kKinds[i], edited = true;
+                    numbersOf = i == 0 ? std::vector<std::string>{"0", "0", "0", "1"} : i == 1 ? std::vector<std::string>{"0.5", "0.5", "0.5", "0.5"} : std::vector<std::string>{"0.5", "0.5", "0"};
+                }
+            ImGui::EndCombo();
+        }
+        if (nextKind.empty()) continue;
+        for (size_t i = 0; i < numbersOf.size(); i += 2) {
+            static constexpr const char* kPlaces[3][2] = {{trn("Start"), trn("End")}, {trn("Middle"), trn("Radius")}, {trn("Middle"), trn("Start angle")}};
+            const bool angle = nextKind == "conic" && i == 2;
+            float v[2] = {static_cast<float>(std::atof(numbersOf[i].c_str())), i + 1 < numbersOf.size() ? static_cast<float>(std::atof(numbersOf[i + 1].c_str())) : 0.0f};
+            form::label(tr(kPlaces[nextKind == "linear" ? 0 : nextKind == "radial" ? 1 : 2][i / 2]));
+            ImGui::PushID(static_cast<int>(i));
+            const bool moved = angle ? ImGui::DragFloat("##place", v, 1.0f, -360.0f, 360.0f, "%.0f") : ImGui::DragFloat2("##place", v, 0.005f, -2.0f, 3.0f, "%.2f");
+            ImGui::PopID();
+            if (!moved) continue;
+            numbersOf[i] = num(v[0]);
+            if (i + 1 < numbersOf.size()) numbersOf[i + 1] = num(v[1]);
+            edited = true;
+        }
+        for (size_t i = 0; i < stops.size(); ++i) {
+            ImGui::PushID(static_cast<int>(100 + i));
+            const float full = form::label(i == 0 ? tr("Colors") : ""), gap = ImGui::GetStyle().ItemInnerSpacing.x, button = ImGui::GetFrameHeight();
+            const float share = stops[i].at.empty() ? static_cast<float>(i) / static_cast<float>(std::max<size_t>(stops.size() - 1, 1)) : static_cast<float>(std::atof(stops[i].at.c_str()));
+            float at = share;
+            ImGui::SetNextItemWidth(full * 0.6f);
+            edited |= colorValue("##stop", stops[i].color);
+            ImGui::SameLine(0, gap);
+            ImGui::SetNextItemWidth(std::max(full * 0.4f - gap * 2.0f - button, button));
+            if (ImGui::DragFloat("##at", &at, 0.005f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) stops[i].at = num(at), edited = true;
+            ImGui::SameLine(0, gap);
+            const bool isLast = i + 1 == stops.size();
+            if (stops.size() > 2 && ImGui::Button("-", ImVec2(button, 0))) {
+                stops.erase(stops.begin() + static_cast<std::ptrdiff_t>(i));
+                edited = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+            if (isLast) {
+                form::label("");
+                if (iconButton(kIconAdd, tr("Add a color"))) stops.push_back(stops.back()), stops[stops.size() - 2].at.clear(), edited = true;
+                break;
+            }
+        }
+        if (!edited) continue;
+        std::string line = nextKind;
+        for (const std::string& n : numbersOf) line += " " + n;
+        for (const Stop& s : stops) line += " " + s.color + (s.at.empty() ? "" : " " + s.at);
+        set(key, line);
     }
     if (node.kind != "board" && node.kind != "use") {
         if (!get(node, "fill", value) && node.kind == "frame") {
@@ -270,13 +353,8 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             ImGui::SetItemTooltip("%s", tr("How much of the shape or picture is drawn, clockwise from the top (cooldown rings). \"sweepField <field>\" takes it from the view model"));
         }
         if (node.kind != "slot") {
-            bool invert = get(node, "blend", value) && value == "invert";
-            form::label("");
-            if (checkbox(tr("Invert what is behind"), &invert)) {
-                if (invert) set("blend", "invert");
-                else unset("blend");
-            }
-            ImGui::SetItemTooltip("%s", tr("White turns everything behind it to its negative, black changes nothing"));
+            combo(tr("Blend"), "blend", kBlendNames, std::size(kBlendNames));
+            ImGui::SetItemTooltip("%s", tr("How it goes over what is behind it. invert: white turns that to its negative, black changes nothing"));
         }
         if (node.kind == "frame" && (get(node, "clip", value) || get(node, "radius", value))) {
             bool round = get(node, "clip", value) && value == "round";
@@ -360,6 +438,72 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         if (trim(w[0]).empty()) unset(key);
         else set(key, out);
     };
+    if (node.kind == "frame" || node.kind == "text" || node.kind == "image") {
+        form::section(tr("Effects"));
+        if (node.kind == "frame") {
+            static constexpr std::pair<const char*, const char*> kShapes[] = {{"ellipse", trn("Ellipse")}, {"polygon 6", trn("Polygon")}, {"star 5 0.5", trn("Star")}, {"ring 0.2 0 270", trn("Ring")},
+                                                                             {"path 100 100 M0 100 L50 0 L100 100 Z", trn("Path (SVG path data)")}};
+            std::string shape;
+            const bool has = get(node, "shape", shape);
+            const std::string kind = has && !words(shape).empty() ? words(shape)[0] : std::string("box");
+            const char* now = tr("Box");
+            for (const auto& [line, name] : kShapes)
+                if (std::string(line).rfind(kind, 0) == 0) now = tr(name);
+            label(tr("Shape"), "shape");
+            if (ImGui::BeginCombo("##shape", now)) {
+                if (ImGui::Selectable(tr("Box"), kind == "box") && has) unset("shape");
+                for (const auto& [line, name] : kShapes)
+                    if (ImGui::Selectable(tr(name), std::string(line).rfind(kind, 0) == 0)) set("shape", line);
+                ImGui::EndCombo();
+            }
+            if (has && kind != "box" && kind != "ellipse") {
+                std::string rest = trim(shape.substr(kind.size()));
+                form::label("");
+                if (inputLine("##shapeline", rest)) set("shape", kind + " " + rest);
+                ImGui::SetItemTooltip("%s", tr("polygon: corners, rounding. star: points, inner radius, rounding. ring: thickness, start, sweep. path: width, height, SVG path data"));
+            }
+            wordsRow(tr("Stroke"), "stroke", {tr("Width"), "#FFFFFF"}, tr("Width and color"));
+            if (get(node, "stroke", value)) {
+                static constexpr const char* kSides[] = {"inside", "center", "outside"};
+                static constexpr const char* kCaps[] = {"butt", "round", "square"};
+                combo(tr("Stroke side"), "strokeAlign", kSides, std::size(kSides));
+                wordsRow(tr("Dashes"), "dash", {tr("Drawn"), tr("Left out"), tr("Speed")}, tr("Lengths in units. A speed makes them run around the edge"));
+                combo(tr("Line ends"), "strokeCap", kCaps, std::size(kCaps));
+            }
+            wordsRow(tr("Inner shadow"), "innerShadow", {"0", "4", "12", "0", "#00000080"}, tr("Across, down, blur, spread, color"));
+            number(tr("Backdrop blur"), "backdropBlur", 0.0f, 0.25f, 0.0f, 200.0f, "%.0f");
+            ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box, in a renderer that supports it. This preview doesn't show it"));
+        }
+        wordsRow(tr("Shadow"), "shadow", {"0", "4", "12", "0", "#00000080"}, tr("Across, down, blur, spread, color"));
+        wordsRow(tr("Glow"), "glow", {tr("Size"), "#FFFFFF80"}, tr("Size and color"));
+        if (node.kind == "image") {
+            static constexpr const char* kFits[] = {"fill", "contain", "cover"};
+            combo(tr("Fit"), "fit", kFits, std::size(kFits));
+            ImGui::SetItemTooltip("%s", tr("fill stretches the picture, contain shows all of it, cover fills the box and cuts the rest"));
+            bool tile = get(node, "tile", value);
+            form::label("");
+            if (checkbox(tr("Repeat the picture"), &tile)) {
+                if (tile) set("tile", "");
+                else unset("tile");
+            }
+            if (tile) wordsRow(tr("Moves"), "tileSpeed", {tr("Across"), tr("Down")}, tr("Units a second: a background that scrolls by itself"));
+        }
+        form::section(tr("Transform"));
+        number(tr("Turn"), "turn", 0.0f, 0.5f, -3600.0f, 3600.0f, "%.0f");
+        ImGui::SetItemTooltip("%s", tr("Degrees, with everything in it"));
+        wordsRow(tr("Zoom"), "zoom", {tr("Times"), tr("Times down")}, tr("1 is as it is. \"on hover zoom 1.05\" with a transition makes a button grow"));
+        wordsRow(tr("Shift"), "shift", {tr("Across"), tr("Down")}, tr("Moves the drawing, not the layout"));
+        number(node.kind == "text" ? tr("Slant") : tr("Skew"), "skew", 0.0f, 0.25f, -59.0f, 59.0f, "%.0f");
+        wordsRow(tr("Tilt"), "tilt", {tr("Around x"), tr("Around y")}, tr("Degrees; 180 shows the back (a card that turns over)"));
+        wordsRow(tr("Pivot"), "pivot", {"0.5", "0.5"}, tr("What it turns and zooms about: 0 0 is the top left corner, 1 1 the bottom right one"));
+        bool back = get(node, "backHidden", value);
+        form::label("");
+        if (checkbox(tr("Hidden from behind"), &back)) {
+            if (back) set("backHidden", "");
+            else unset("backHidden");
+        }
+        ImGui::SetItemTooltip("%s", tr("Not drawn while its back shows: one side of a card"));
+    }
     if (!style && others.empty() && node.kind != "board" && node.kind != "use") {
         struct Kind {
             const char* key;
@@ -504,7 +648,7 @@ void App::refreshAssets() {
     m_assetListTime = m_time;
     m_imageFiles.clear();
     m_fontFiles.clear();
-    for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg"}, true, m_imageFiles);
+    for (const char* folder : {"ui", "textures"}) listAssets(m_host.assets / folder, std::string(folder) + "/", {".png", ".jpg", ".jpeg", ".svg"}, true, m_imageFiles);
     listAssets(m_host.assets / "fonts", "", {".ttf", ".otf"}, false, m_fontFiles);
 }
 

@@ -1,7 +1,9 @@
 // MkUI reference shader for mkui::Quad (mkui/Ui.h), the same math as the MealKit engine's UI pass.
 // One instance = one Quad, 6 vertices via SV_VertexID (no vertex buffer): draw(6, quadCount). No depth, no culling.
 // Blend: premultiplied alpha (One, OneMinusSrcAlpha). Quads with flags bit 3 (kQuadInvert, "blend invert") want another color blend,
-// (OneMinusDstColor, OneMinusSrcColor): draw each run of them by itself. Colors are sRGB bytes used as is (write to a non-sRGB view).
+// (OneMinusDstColor, OneMinusSrcColor): draw each run of them by itself. So do flags bits 16-17: 1 add (One, One), 2 multiply
+// (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One). Kind 5 (kQuadBackdrop) is drawn as nothing here: blur the target's
+// pixels in its box yourself, or leave it. Colors are sRGB bytes used as is (write to a non-sRGB view).
 // Compile: dxc -T vs_6_0 -E VSMain / -T ps_6_0 -E PSMain (add -spirv for Vulkan; bindings below carry [[vk::binding]]).
 // The host binds the Quad array, the two atlases (mkui::AtlasKind, kAtlasSize square) and a linear clamp sampler.
 
@@ -15,8 +17,8 @@ struct Quad // 112 bytes
     uint color0;     // fill (gradient start), RGBA8 straight alpha
     uint color1;     // gradient end / image brightness
     uint strokeColor;
-    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 3 invert, 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask,
-                     // 16-31 horizontal shear (signed, 1/10000; x -= shear * y before rotation)
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur), 3 invert, 4-5 fill (0 solid, 1 linear, 2 radial),
+                     // 6-15 mask, 16-17 blend, 18-31 horizontal shear (signed, 1/2500; x -= shear * y before rotation)
     float strokeWidth;
     float rotation;  // radians (around the box center)
     float softness;  // shadow blur (pixels)
@@ -54,7 +56,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     float margin = q.softness * 2.0 + 1.0; // half pixel outside the border + shadow blur
     float2 half = q.rect.zw * 0.5;
     float2 local = lerp(-half - margin, half + margin, c);
-    float shear = float(asint(q.flags) >> 16) / 10000.0; // italic text; the pixel shader works unsheared
+    float shear = float(asint(q.flags) >> 18) / 2500.0; // the pixel shader works unsheared
     float2 sheared = float2(local.x - shear * local.y, local.y);
     float s = sin(q.rotation), co = cos(q.rotation);
     float2 rotated = float2(sheared.x * co - sheared.y * s, sheared.x * s + sheared.y * co);
@@ -90,6 +92,7 @@ float maskCoverage(uint flags, float2 screen)
         float2 off = screen - m.rect.xy - half;
         float s = sin(m.rotation), co = cos(m.rotation);
         float2 p = float2(off.x * co + off.y * s, off.y * co - off.x * s);
+        p.x += float(asint(m.flags) >> 18) / 2500.0 * p.y;
         a *= saturate(0.5 - roundBox(p, half, m.radii));
         uint kind = (m.flags >> 4) & 0x3;
         if (kind == 1)
@@ -115,7 +118,7 @@ float4 PSMain(VSOutput input) : SV_Target
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
     uint kind = q.flags & 0x7;
-    if (kind == 4) discard; // a mask
+    if (kind == 4 || kind == 5) discard; // a mask, a backdrop blur
     float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;
     float2 box01 = (input.local + half) / max(q.rect.zw, 1e-3);
