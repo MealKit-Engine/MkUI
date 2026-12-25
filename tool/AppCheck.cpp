@@ -25,14 +25,6 @@ struct Card {
     int width = 0, height = 0;
 };
 
-SDL_Texture* textureOf(SDL_Renderer* renderer, const Canvas& picture) {
-    SDL_Texture* t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, static_cast<int>(picture.width), static_cast<int>(picture.height));
-    if (!t) return nullptr;
-    SDL_UpdateTexture(t, nullptr, picture.pixels.data(), static_cast<int>(picture.width * 4));
-    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
-    return t;
-}
-ImTextureID imageOf(SDL_Texture* t) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(t)); }
 ImVec4 colorOf(u32 c) { return ImGui::ColorConvertU32ToFloat4(c); } // the same byte order
 
 bool isError(const CheckIssue& i) { return i.issue == Issue::Error; }

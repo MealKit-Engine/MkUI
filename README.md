@@ -355,6 +355,12 @@ files the game reads as they are.
   of a saved Figma file (`GET /v1/files/<key>?geometry=paths`, as .json) as a new screen in `assets/ui`: auto layout, constraints, texts,
   gradients, shadows and shapes. A message says what is drawn differently here. Pictures aren't in that file: their frames are gray.
   The Designer doesn't sign in to Figma or fetch anything.
+- **Screens** has a picture of every screen and component (**Gallery**; a component can be dragged onto the preview) and the way between
+  the screens (**Flow**, `art/ui/flow.txt`, `mkui/Flow.h`): dragging from a card to another one makes one of its actions lead there, and
+  screens that can't be reached are marked. **Try it** plays it: with Interact on, an action opens its screen in the preview. It is a map
+  for people and for trying things out; in the game, code decides.
+- **Before and after** in the preview's bar shows the saved file on the left of a line that can be dragged and the edited screen on the
+  right. **View > Compare with how it is now** keeps the present look for that instead.
 - **Machines** (beside Timeline) shows a `machine` as a picture: its states, the steps between them and the state the preview is in.
   Dragging from one state to another adds a step; the lists beside it hold the names, the actions and what each step waits for, and the
   play button of a step sends its action.

@@ -197,6 +197,8 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
 
 void App::shutdown() {
     closeChecks();
+    closeScreens();
+    dropBefore();
     m_icons.clear();
     m_penpot.stop();
     if (m_ui) m_ui->closeAll();
@@ -251,9 +253,14 @@ bool App::openProject(const std::string& dir) {
         return false;
     }
     closeChecks();
+    closeScreens();
+    dropBefore();
+    m_pen.path.subs.clear(), m_pen.drawing = false, m_pen.anchor = -1;
+    m_flowTrail.clear(), m_flowNext.clear();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     m_project = dir;
+    loadFlow();
     mkcontract::readProject(dir, m_info); // without mealkit.project the folder's name is shown
     if (m_remember && m_info.valid) mkcontract::addRecentProject(dir);
     m_host.assets = assets;
@@ -539,6 +546,7 @@ void App::frame(double dt) {
         drawTimeline(dt);
         drawMachines();
         drawRuntime();
+        drawScreens();
         drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
@@ -580,6 +588,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Runtime", bottom);
     ImGui::DockBuilderDockWindow("###Preview", center);
     ImGui::DockBuilderDockWindow("###Checks", center);
+    ImGui::DockBuilderDockWindow("###Screens", center);
     ImGui::DockBuilderFinish(dockspace);
 }
 
@@ -655,6 +664,20 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
         {.name = trn("Pen"), .chord = ImGuiKey_P, .enabled = open, .run = [this] { m_pen.on = !m_pen.on, m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1; m_pen.path.subs.clear(); },
          .section = trn("Edit"), .keysApply = [this] { return m_previewHovered && !m_interact; }},
+        {.name = trn("Compare with the saved file"), .enabled = open,
+         .run = [this] {
+             const bool on = !(m_before.on && m_before.pinned.empty());
+             dropBefore();
+             m_before.on = on, m_before.file = m_file;
+         },
+         .section = trn("View")},
+        {.name = trn("Compare with how it is now"), .enabled = open,
+         .run = [this] {
+             dropBefore();
+             m_before.on = true, m_before.file = m_file, m_before.pinned = m_text;
+         },
+         .section = trn("View")},
+        {.name = trn("Follow the flow map"), .enabled = open, .run = [this] { m_followFlow = !m_followFlow; }, .section = trn("View")},
         {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
         {.name = trn("Gamepad prompts"), .enabled = open, .run = [this] { m_host.gamepad = !m_host.gamepad; }, .section = trn("View")},
         {.name = trn("Show covered edges"), .enabled = open, .run = [this] { m_showSafe = !m_showSafe; }, .section = trn("View")},
@@ -672,6 +695,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Timeline")),
         window(trn("Machines")),
         window(trn("Runtime")),
+        window(trn("Screens")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
@@ -757,6 +781,9 @@ void App::drawMenu() {
         c.menuItem("Fit preview");
         c.menuItem("Interact", m_interact);
         c.menuItem("Pen", m_pen.on);
+        c.menuItem("Compare with the saved file", m_before.on && m_before.pinned.empty());
+        c.menuItem("Compare with how it is now", m_before.on && !m_before.pinned.empty());
+        c.menuItem("Follow the flow map", m_followFlow);
         c.menuItem("Show gamepad focus", m_showFocus);
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);
@@ -764,7 +791,7 @@ void App::drawMenu() {
         drawSpaceMenu();
         drawEyesMenu();
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");

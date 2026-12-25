@@ -4,6 +4,7 @@
 #include "mkui/Check.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
+#include "mkui/Flow.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
 #include "mkui/PathEdit.h"
@@ -3260,7 +3261,34 @@ void testImport() {
     check(!mkui::importFigma("[1, 2]", frames) && !mkui::importFigma("{", frames), "other JSON doesn't");
 }
 
+void testFlow() {
+    const std::string text = "# the way through the menus\nstart ui/menu.ui\ngo ui/menu.ui play ui/hud.ui\ngo ui/hud.ui pause ui/pause.ui\ngo ui/pause.ui close back\nat ui/hud.ui 300 -20\n";
+    mkui::Flow flow = mkui::parseFlow(text);
+    check(flow.start == "ui/menu.ui" && flow.links.size() == 3 && flow.places.size() == 1, "a flow file is read");
+    check(mkui::writeFlow(flow) == text, "and written as it was");
+    check(mkui::findLink(flow, "ui/pause.ui", "close") && mkui::findLink(flow, "ui/pause.ui", "close")->to == mkui::kFlowBack && !mkui::findLink(flow, "ui/menu.ui", "quit"), "an action's screen");
+    const std::vector<std::string> screens = {"ui/hud.ui", "ui/lost.ui", "ui/menu.ui", "ui/pause.ui"};
+    const std::vector<std::string> lost = mkui::unreachedScreens(flow, screens);
+    check(lost.size() == 1 && lost[0] == "ui/lost.ui", "what nothing leads to");
+    const std::vector<mkui::Flow::Place> places = mkui::flowPlaces(flow, screens, 100.0f, 50.0f);
+    const auto of = [&](const char* s) {
+        for (const mkui::Flow::Place& p : places)
+            if (p.screen == s) return p;
+        return mkui::Flow::Place{"", -1.0f, -1.0f};
+    };
+    check(places.size() == 4 && near(of("ui/menu.ui").x, 0.0f) && near(of("ui/pause.ui").x, 200.0f) && near(of("ui/hud.ui").x, 300.0f) && near(of("ui/hud.ui").y, -20.0f), "a column a step, its own place first");
+    check(of("ui/lost.ui").y >= 50.0f, "the others below");
+    mkui::setLink(flow, "ui/hud.ui", "pause", "ui/lost.ui"), mkui::setLink(flow, "ui/pause.ui", "close", "");
+    check(flow.links.size() == 2 && flow.links[1].to == "ui/lost.ui", "changed and removed");
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument("@format ui 1\nboard t 100 100\n  back close\n  frame a\n    size 10 10\n    button play\n    gesture long more\n  end\nend\n", "ui/t.ui", doc, host, nullptr);
+    const std::vector<std::string> actions = mkui::documentActions(doc);
+    check(actions == std::vector<std::string>{"close", "more", "play"}, "the actions a screen can fire");
+}
+
 int main() {
+    testFlow();
     testPathEdit();
     testImport();
     testMachineSource();

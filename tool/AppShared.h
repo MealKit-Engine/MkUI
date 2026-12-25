@@ -4,6 +4,7 @@
 
 #include "App.h"
 #include "Strings.h"
+#include "mkui/Raster.h"
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
@@ -48,6 +49,7 @@ inline constexpr const char* kIconCode = "\xEF\x8B\xAF";      // code Source
 inline constexpr const char* kIconWarning = "\xEF\xA1\xA9";   // warning Problems
 inline constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
 inline constexpr const char* kIconChecks = "\xEE\x8D\xA1";    // clipboard_task_list_ltr Checks
+inline constexpr const char* kIconScreens = kIconPreview;       // Screens
 inline constexpr const char* kIconTimeline = "\xEE\xB6\x83";  // timeline Timeline
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
@@ -478,6 +480,16 @@ inline std::string hex(const float rgba[4], bool alpha) {
 inline bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags, bool* finished = nullptr) {
     return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
 }
+
+// A picture as a texture (the caller destroys it)
+inline SDL_Texture* textureOf(SDL_Renderer* renderer, const Canvas& picture) {
+    SDL_Texture* t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, static_cast<int>(picture.width), static_cast<int>(picture.height));
+    if (!t) return nullptr;
+    SDL_UpdateTexture(t, nullptr, picture.pixels.data(), static_cast<int>(picture.width * 4));
+    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    return t;
+}
+inline ImTextureID imageOf(SDL_Texture* t) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(t)); }
 
 inline std::string decimal(float v) { // at most two places, "12.5"
     std::string s = mkkit::format("%.2f", v);

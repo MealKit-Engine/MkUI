@@ -5,6 +5,7 @@
 #include "mkui/Arrange.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
+#include "mkui/Flow.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
 #include "mkui/Source.h"
@@ -297,6 +298,34 @@ private:
     void startDrag(int kind, int handle, float mx, float my);
     void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
     void drawGuides(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
+    // The Screens panel: pictures of every screen, and the flow between them (tool/AppScreens.cpp)
+    struct ScreensPanel;
+    std::shared_ptr<ScreensPanel> m_screens;
+    void closeScreens();
+    void drawScreens();
+    void drawGallery();
+    void drawFlow();
+    void drawFlowMap(const std::vector<std::string>& screens, const std::vector<std::string>& lost);
+    void drawFlowScreen(const std::string& screen, const std::vector<std::string>& screens);
+    void screenPicture(ImDrawList& draw, const std::string& file, ImVec2 lo, ImVec2 hi);
+    const std::vector<std::string>& actionsOfScreen(const std::string& file);
+    Flow m_flow; // art/ui/flow.txt
+    u64 m_flowStamp = 0;
+    bool m_flowMoved = false, m_followFlow = true;
+    std::vector<std::string> m_flowTrail; // the screens gone through, for "back"
+    std::string m_flowNext;               // opened in the next frame
+    void loadFlow();
+    void saveFlow();
+    void followFlow(const std::string& action);
+    // Before | after: the saved file, or a look that was kept, beside the screen as it is now
+    struct {
+        bool on = false, drag = false;
+        float split = 0.5f, width = 0, height = 0;
+        std::string file, pinned, key; // pinned: the kept text, empty: the saved file
+        SDL_Texture* texture = nullptr;
+    } m_before;
+    void dropBefore();
+    bool drawBefore(ImDrawList& draw, ImVec2 pos, ImVec2 size, bool hovered);
     // The pen (tool/AppPen.cpp)
     struct {
         bool on = false, drawing = false;

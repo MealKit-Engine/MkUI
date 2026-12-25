@@ -407,6 +407,11 @@ void App::drawPreviewBar() {
     form::sameLineIfFits(check + pad);
     if (iconButton(kIconEdit, tr("Pen"), false, tr("Draws a shape: click for a corner, drag for a curve, the first point or Enter ends it. On a selected shape it moves points and handles; a double click makes a point round or a corner"), m_pen.on)) m_shell.commands.run("Pen");
     form::sameLineIfFits(check + pad);
+    if (iconButton(kIconCompare, tr("Before and after"), false, tr("The saved file on the left of a line you can drag, the screen as it is now on the right"), m_before.on)) {
+        if (m_before.on) dropBefore();
+        else m_shell.commands.run("Compare with the saved file");
+    }
+    form::sameLineIfFits(check + pad);
     if (iconButton(kIconInteract, tr("Interact"), false, tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"), m_interact)) m_interact = !m_interact;
     ImGui::EndGroup();
 }
@@ -609,6 +614,7 @@ void App::drawPreview(double dt) {
         m_actions.push_back(a.name + (a.node.empty() ? "" : "  (" + a.node + ")") +
                             (a.dragNode.empty() ? "" : "  <- " + a.dragNode + (a.dragIndex < 0 ? "" : " " + std::to_string(a.dragIndex))));
         if (m_actions.size() > 50) m_actions.erase(m_actions.begin());
+        followFlow(a.name);
     }
     m_ui->render(); // timed here; renderPreview takes the same quads again
     noteFrame();
@@ -627,6 +633,7 @@ void App::drawPreview(double dt) {
         return;
     }
 
+    const bool onSplit = drawBefore(*draw, pos, size, hovered && !m_interact && m_drag == 0);
     if (m_showSafe) { // what the device covers
         const ImU32 covered = IM_COL32(255, 80, 80, 45);
         const float w = static_cast<float>(res.w), h = static_cast<float>(res.h);
@@ -671,12 +678,12 @@ void App::drawPreview(double dt) {
                 }
             }
     }
-    const int hoverNode = !m_interact && !pen && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
+    const int hoverNode = !m_interact && !pen && !onSplit && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
     const bool mapped = !m_docPaths.empty();
 
     if (!m_interact && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (ImGui::IsKeyDown(ImGuiKey_Space)) startDrag(3, 0, mouse.x, mouse.y);
-        else if (pen) {} // drawPen takes it
+        else if (pen || onSplit) {} // drawPen or the before/after line takes it
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
@@ -751,7 +758,7 @@ void App::drawPreview(double dt) {
         draw->AddRect(from, mouse, IM_COL32(80, 170, 255, 200));
     }
     drawGuides(*draw, toPanel);
-    if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0);
+    if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     if (m_showFocus) drawFocusMap(*draw, toPanel);
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW
