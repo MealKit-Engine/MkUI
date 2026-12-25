@@ -8,8 +8,9 @@
 //   Fonts: .ttf/.otf in assets/fonts found by file name ("Pretendard-Medium"). Only glyphs in use are baked to SDF at runtime with stb_truetype.
 //         One font file per weight/italic. Baked at one size (kBakePixels) and used for all sizes.
 //   Images: PNGs relative to assets (decoded by the host). Read on first use and put into the image atlas.
-// When an atlas fills up, it's cleared and rebaked (warning); images are then read again as they're drawn, and System::render
-// draws that frame once more so no quad keeps the old atlas regions. View-side only, so unrelated to determinism.
+// When an atlas fills up, what hasn't been drawn for the longest time makes room. Only when one frame needs more than fits, it's
+// cleared and rebaked (warning); images are then read again as they're drawn, and System::render draws that frame once more so no
+// quad keeps the old atlas regions. View-side only, so unrelated to determinism.
 namespace mkui {
 
 class Host;
@@ -22,6 +23,7 @@ struct Glyph {
     f32 advance = 0.0f;  // per em (multiplied by size)
     f32 x0 = 0, y0 = 0, x1 = 0, y1 = 0; // box relative to the baseline, per em (y is + downward), including padding
     f32 u0 = 0, v0 = 0, u1 = 0, v1 = 0; // atlas coordinates (0 for empty glyphs)
+    u32 slot = 0, stamp = 0;            // Atlas::use: its region, and whether it is still this glyph's (stamp 0: has none)
 };
 
 struct FontMetrics {
@@ -42,6 +44,11 @@ public:
     Atlas& operator=(const Atlas&) = delete;
 
     void setHost(Host* host); // where fonts/images are read from and atlases uploaded to (clears both atlases)
+
+    // A frame's drawing starts: from here on nothing it draws gives up its region
+    void beginFrame();
+    // Kept text draws this glyph again. false: its region went to another glyph, ask for it with glyph()
+    bool use(const Glyph& glyph);
 
     // Font name → index (first font if missing, -1 if there are no fonts at all)
     i32 font(const std::string& name);

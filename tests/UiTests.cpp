@@ -5,6 +5,7 @@
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Host.h"
+#include "mkui/Raster.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
@@ -15,6 +16,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -357,7 +359,9 @@ std::vector<mkui::Quad> imageQuads(const std::vector<mkui::Quad>& quads) {
     return out;
 }
 
-// The image atlas fills up in the middle of a frame: quads drawn before the restart must not keep the old atlas regions
+bool overlap(const mkui::Quad& a, const mkui::Quad& b) { return a.uv[0] < b.uv[2] && b.uv[0] < a.uv[2] && a.uv[1] < b.uv[3] && b.uv[1] < a.uv[3]; }
+
+// A full image atlas gives up the pictures that aren't drawn anymore; one frame that needs more than fits restarts it
 void testAtlasRebuild() {
     ImageHost host;
     host.files["ui/big.ui"] = imageScreen("big", {"ui/b.png"});
@@ -377,25 +381,95 @@ void testAtlasRebuild() {
     ui.update(input, viewport, 1.0 / 60.0);
     check(imageQuads(ui.render()).size() == 1, "big picture drawn");
     ui.close(big);
-    // a.png still fits below the stale b.png (shelf at row 1503: 1500 + a texel of border each side + the 1 px gap), c.png
-    // doesn't: the atlas restarts after a.png's quad was emitted and c.png goes to the top (its texels from row 1). The
-    // redraw reads a.png again, now below c.png (shelf at 1003, texels from 1004); without it a.png would point at row 1504.
+    // a.png still fits below b.png (row at 1503: 1500 + a texel of border each side + the 1 px gap), c.png doesn't: b.png, which
+    // nothing draws now, makes room, and a.png stays where it is
     mkui::ScreenId pair = ui.open("ui/pair.ui");
     ui.update(input, viewport, 1.0 / 60.0);
     std::vector<mkui::Quad> quads = imageQuads(ui.render());
-    check(host.atlasFull == 1, "image atlas restarted once");
-    check(quads.size() == 2, "the redrawn frame has each picture once");
-    check(quads.size() == 2 && quads[0].uv[1] == 1004.0f / mkui::kAtlasSize && quads[1].uv[1] == 1.0f / mkui::kAtlasSize,
-          "pictures drawn before the restart use the fresh atlas");
+    check(host.atlasFull == 0, "a picture nothing draws makes room without a restart");
+    check(quads.size() == 2 && quads[0].uv[1] == 1504.0f / mkui::kAtlasSize && quads[1].uv[1] == 1.0f / mkui::kAtlasSize && !overlap(quads[0], quads[1]),
+          "the pictures of the frame keep regions of their own");
     ui.update(input, viewport, 1.0 / 60.0);
-    check(imageQuads(ui.render()).size() == 2 && host.atlasFull == 1, "next frame is steady");
+    check(imageQuads(ui.render()).size() == 2 && host.atlasFull == 0, "next frame is steady");
     ui.close(pair);
 
     // Two pictures that can never share the atlas: restart, redraw once, and stop (no endless loop)
-    host.atlasFull = 0;
     ui.open("ui/huge.ui");
     ui.update(input, viewport, 1.0 / 60.0);
-    check(imageQuads(ui.render()).size() == 2 && host.atlasFull == 4, "a working set that can't fit is redrawn only once (two restarts a pass)");
+    check(imageQuads(ui.render()).size() == 2 && host.atlasFull == 2, "a working set that can't fit is redrawn only once (one restart a pass)");
+}
+
+// A host with a real font that keeps what is uploaded, to look at the drawn letters
+class FontHost : public MemoryHost {
+public:
+    mkui::AtlasPixels atlas;
+    std::vector<mkui::u8> glyphs = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize);
+    std::vector<mkui::u8> images = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4);
+    FontHost() {
+        std::ifstream file(MKUI_SOURCE_DIR "/third_party/pretendard/Pretendard-Regular.ttf", std::ios::binary);
+        files["fonts/a.ttf"] = std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        atlas.glyphs = glyphs.data();
+        atlas.images = images.data();
+    }
+    std::vector<std::string> listFiles(const std::string&, const char* extension) override {
+        return std::string(extension) == ".ttf" ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
+    }
+    void uploadAtlas(mkui::AtlasKind kind, mkui::u32 x, mkui::u32 y, mkui::u32 w, mkui::u32 h, const mkui::u8* pixels) override {
+        const size_t bytes = kind == mkui::AtlasKind::Glyphs ? 1 : 4;
+        mkui::u8* to = kind == mkui::AtlasKind::Glyphs ? glyphs.data() : images.data();
+        for (size_t row = 0; row < h; ++row)
+            std::copy(pixels + row * w * bytes, pixels + (row + 1) * w * bytes, to + ((y + row) * mkui::kAtlasSize + x) * bytes);
+    }
+};
+
+// More letters than the glyph atlas holds, some at a time: the ones not drawn for long make room, and a text that comes back shows
+// its own letters again though it isn't shaped again
+void testGlyphEviction() {
+    const auto letters = [](int page) {
+        std::string out;
+        for (int i = 0; i < 300; ++i) {
+            const int cp = 0xAC00 + (page * 300 + i) % 11172;
+            out += static_cast<char>(0xE0 | (cp >> 12)), out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)), out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+        return out;
+    };
+    constexpr int kPages = 16; // 4800 letters
+    std::string text = "@format ui 1\nboard t 640 640\n";
+    mkui::ValueModel vm;
+    for (int p = 0; p < kPages; ++p) {
+        const std::string n = std::to_string(p);
+        text += "  text p" + n + "\n    size 640 640\n    fontSize 28\n    visible show" + n + "\n    content " + letters(p) + "\n  end\n";
+        vm.set("show" + n, false);
+    }
+    FontHost host;
+    host.files["ui/t.ui"] = text + "end\n";
+    const mkui::Viewport view{0, 0, 640, 640};
+    const auto draw = [&](mkui::System& ui, const FontHost& from, int page) {
+        for (int p = 0; p < kPages; ++p) vm.set("show" + std::to_string(p), p == page);
+        ui.update({}, view, 1.0 / 60.0);
+        mkui::Canvas canvas;
+        canvas.clear(640, 640);
+        mkui::drawQuads(ui.render(), from.atlas, canvas);
+        return canvas;
+    };
+    mkui::System ui(host, mkui::valueBinder());
+    ui.bind(ui.open("ui/t.ui"), vm.model());
+    for (int p = 0; p < kPages; ++p) draw(ui, host, p);
+    check(host.warnings == 0, "letters not drawn for long make room without a restart");
+    for (const int page : {0, 7, kPages - 1}) {
+        FontHost freshHost;
+        freshHost.files["ui/t.ui"] = host.files["ui/t.ui"];
+        mkui::System fresh(freshHost, mkui::valueBinder());
+        fresh.bind(fresh.open("ui/t.ui"), vm.model());
+        const mkui::Canvas want = draw(fresh, freshHost, page), got = draw(ui, host, page);
+        size_t inked = 0;
+        int most = 0; // the regions lie elsewhere in the atlas, so sampling rounds a little differently
+        for (size_t i = 0; i < want.pixels.size(); ++i) {
+            inked += want.pixels[i] != 0;
+            most = std::max(most, std::abs(want.pixels[i] - got.pixels[i]));
+        }
+        check(inked > 10000 && most <= 2, "a page that comes back looks as in a new atlas");
+    }
 }
 
 } // namespace
@@ -1580,6 +1654,14 @@ void testQuadBoxes() {
 // ---------------------------------------------------------------- Prompts, safe area, shapes, virtual lists, tooltips, drag and drop, sweeps, masks, keys
 
 // One screen with a value model, a pointer and a gamepad
+void testNumbers() {
+    MemoryHost host;
+    mkui::Document doc;
+    check(!mkui::parseDocument("@format ui 1\nboard t 100 100\n  frame a\n    size nan 10\n  end\nend\n", "ui/t.ui", doc, host) && doc.errors.size() == 1, "nan isn't a number");
+    check(mkui::parseDocument("@format ui 1\nboard t 100 100\n  text a\n    maxLines 1e30\n    cell 1e30 2\n  end\nend\n", "ui/t.ui", doc, host) && doc.nodes[1].maxLines == 1000000000u &&
+              doc.nodes[1].cellRow == 65535, "huge numbers stay in range");
+}
+
 struct Bench {
     struct PromptHost : MemoryHost {
         bool pad = false;
@@ -2006,6 +2088,8 @@ int main() {
     testTessellate();
     testValueModel();
     testAtlasRebuild();
+    testGlyphEviction();
+    testNumbers();
     testInlineImage();
     testSqueeze();
     testSqueezeField();

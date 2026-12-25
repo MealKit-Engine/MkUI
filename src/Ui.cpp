@@ -213,6 +213,12 @@ f64 numberOf(const Value& v) {
     }
 }
 
+// Screens by layer, the ones opened earlier first (they are nearly in order and few: no buffer as std::stable_sort takes)
+void sortByLayer(std::vector<Screen*>& order, bool topFirst) {
+    for (size_t i = 1; i < order.size(); ++i)
+        for (size_t k = i; k > 0 && (topFirst ? order[k]->layer > order[k - 1]->layer : order[k]->layer < order[k - 1]->layer); --k) std::swap(order[k], order[k - 1]);
+}
+
 void writeNumber(const Value& v, f64 value) {
     switch (v.kind) {
     case ValueKind::Bool: *static_cast<bool*>(v.data) = value != 0.0; break;
@@ -1860,8 +1866,8 @@ struct System::Impl {
 
     // ---------------------------------------------------------------- Drawing
 
-    void emitText(Screen& s, const RNode& n, const Node& d, const Look& v, f32 opacity, const f32 clip[4], bool caret) {
-        const Shaped& sh = n.shaped;
+    void emitText(Screen& s, RNode& n, const Node& d, const Look& v, f32 opacity, const f32 clip[4], bool caret) {
+        Shaped& sh = n.shaped;
         const f32 k = s.scale;
         if (n.placeholder) opacity *= 0.45f;
         f32 y = n.rect.y;
@@ -1927,7 +1933,8 @@ struct System::Impl {
             caretY = y;
             caretH = line.height;
             for (u32 i = line.begin; i < line.end; ++i) {
-                const ShapedGlyph& g = sh.glyphs[i];
+                ShapedGlyph& g = sh.glyphs[i];
+                if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.cp); // not drawn for long: its region was given away
                 const TextRun& run = sh.runs[g.run];
                 u32 color = v.textColor;
                 if (run.span >= 0) color = theme.color(d.spans[static_cast<size_t>(run.span)].color, color);
@@ -2049,7 +2056,7 @@ struct System::Impl {
 
     // mask: the one around the node (0: none)
     void emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4], u32 mask = 0) {
-        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
         Look v = lookOf(d.visual);
         v.sweep = d.sweep;
@@ -2700,7 +2707,7 @@ struct System::Impl {
         order.clear();
         for (Screen& s : screens)
             if (!s.worldTemplate && !s.closing) order.push_back(&s);
-        std::stable_sort(order.begin(), order.end(), [](const Screen* a, const Screen* b) { return a->layer > b->layer; });
+        sortByLayer(order, true);
 
         const bool mouse = in.mouse;
         const f32 mx = mouse ? in.mouseX : -1e9f, my = mouse ? in.mouseY : -1e9f;
@@ -3097,12 +3104,13 @@ const std::vector<Quad>& System::render() {
     std::vector<Screen*>& order = m->order;
     order.clear();
     for (Screen& s : m->screens) order.push_back(&s);
-    std::stable_sort(order.begin(), order.end(), [](const Screen* a, const Screen* b) { return a->layer < b->layer; });
+    sortByLayer(order, false);
     const f32 noClip[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
-    // A full atlas restarts while quads are emitted (Atlas::image, glyph rebake); quads emitted before that point at regions that
-    // now hold other pictures, so the frame is drawn once more against the fresh atlas. Only once: a working set that can't fit
-    // would restart on every pass.
+    // An atlas that can't hold one frame restarts while quads are emitted (Atlas::image, glyph rebake); quads emitted before that point
+    // at regions that now hold other pictures, so the frame is drawn once more against the fresh atlas. Only once: a working set that
+    // can't fit would restart on every pass.
     for (int pass = 0; pass < 2; ++pass) {
+        m->atlas.beginFrame();
         m->syncAtlas();
         const u32 rebuildsBefore = m->atlas.rebuilds();
         m->quads.clear();
@@ -3351,7 +3359,7 @@ bool System::pressAny(const std::string& nodeName) {
     std::vector<Screen*> order;
     for (Screen& s : m->screens)
         if (!s.worldTemplate) order.push_back(&s);
-    std::stable_sort(order.begin(), order.end(), [](const Screen* a, const Screen* b) { return a->layer > b->layer; });
+    sortByLayer(order, true);
     for (Screen* s : order)
         if (press(s->id, nodeName)) return true;
     return false;

@@ -57,14 +57,10 @@ std::vector<u8> extrudeEdges(const std::vector<u8>& rgba, u32 w, u32 h) {
     return out;
 }
 
-// Simple row-based rectangle packing (UI glyphs/images are similar in size)
-struct Shelves {
-    struct Shelf {
-        u32 y, height, x;
-    };
-    std::vector<Shelf> shelves;
-    u32 top = 0;
-
+// Row-based rectangle packing (UI glyphs/images are similar in size) that takes regions back: an evicted region leaves a gap in its
+// row for the next one that fits, and rows that are empty join with the empty rows beside them
+class Shelves {
+public:
     void clear() {
         shelves.clear();
         top = 0;
@@ -72,29 +68,94 @@ struct Shelves {
     bool place(u32 w, u32 h, u32& outX, u32& outY) {
         w += 1; // 1 pixel gap from neighbors (linear filtering)
         h += 1;
+        if (w > kSize || h > kSize) return false;
         for (Shelf& s : shelves)
-            if (h <= s.height && h * 4 >= s.height * 3 && s.x + w <= kSize) {
-                outX = s.x;
-                outY = s.y;
-                s.x += w;
-                return true;
+            if (!s.empty() && h <= s.height && h * 4 >= s.height * 3 && take(s, w, outX, outY)) return true;
+        size_t best = shelves.size(); // the lowest empty row that is high enough: what it has too much becomes a row of its own
+        for (size_t i = 0; i < shelves.size(); ++i)
+            if (shelves[i].empty() && h <= shelves[i].height && (best == shelves.size() || shelves[i].height < shelves[best].height)) best = i;
+        if (best < shelves.size()) {
+            if (const u32 rest = shelves[best].height - h) {
+                const Shelf below{shelves[best].y + h, rest, {{0, kSize, false}}};
+                shelves[best].height = h;
+                shelves.insert(shelves.begin() + static_cast<std::ptrdiff_t>(best) + 1, below);
             }
-        if (top + h > kSize || w > kSize) {
-            // No room for a new shelf: the lowest taller shelf with room left (images of many heights, such as sprites)
-            Shelf* best = nullptr;
-            for (Shelf& s : shelves)
-                if (h <= s.height && s.x + w <= kSize && (!best || s.height < best->height)) best = &s;
-            if (!best) return false;
-            outX = best->x;
-            outY = best->y;
-            best->x += w;
+            return take(shelves[best], w, outX, outY);
+        }
+        if (top + h <= kSize) {
+            shelves.push_back({top, h, {{0, kSize, false}}});
+            top += h;
+            return take(shelves.back(), w, outX, outY);
+        }
+        // No room for a new shelf: the lowest taller shelf with room left (images of many heights, such as sprites)
+        Shelf* taller = nullptr;
+        for (Shelf& s : shelves)
+            if (h <= s.height && s.room(w) && (!taller || s.height < taller->height)) taller = &s;
+        return taller && take(*taller, w, outX, outY);
+    }
+    void release(u32 x, u32 y) {
+        for (size_t i = 0; i < shelves.size(); ++i) {
+            if (shelves[i].y != y) continue;
+            std::vector<Span>& spans = shelves[i].spans;
+            for (size_t k = 0; k < spans.size(); ++k) {
+                if (spans[k].x != x || !spans[k].used) continue;
+                spans[k].used = false;
+                if (k + 1 < spans.size() && !spans[k + 1].used) {
+                    spans[k].w += spans[k + 1].w;
+                    spans.erase(spans.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+                }
+                if (k > 0 && !spans[k - 1].used) {
+                    spans[k - 1].w += spans[k].w;
+                    spans.erase(spans.begin() + static_cast<std::ptrdiff_t>(k));
+                }
+                break;
+            }
+            if (!shelves[i].empty()) return;
+            if (i + 1 < shelves.size() && shelves[i + 1].empty()) join(i);
+            if (i > 0 && shelves[i - 1].empty()) join(i - 1);
+            if (shelves.back().empty()) {
+                top = shelves.back().y;
+                shelves.pop_back();
+            }
+            return;
+        }
+    }
+
+private:
+    struct Span {
+        u32 x, w;
+        bool used;
+    };
+    struct Shelf {
+        u32 y, height;
+        std::vector<Span> spans; // left to right over the whole width, never two free ones side by side
+        bool empty() const { return spans.size() == 1 && !spans[0].used; }
+        bool room(u32 w) const {
+            for (const Span& s : spans)
+                if (!s.used && s.w >= w) return true;
+            return false;
+        }
+    };
+    std::vector<Shelf> shelves; // top to bottom without gaps
+    u32 top = 0;
+
+    static bool take(Shelf& s, u32 w, u32& outX, u32& outY) {
+        for (size_t i = 0; i < s.spans.size(); ++i) {
+            Span& span = s.spans[i];
+            if (span.used || span.w < w) continue;
+            outX = span.x;
+            outY = s.y;
+            const Span rest{span.x + w, span.w - w, false};
+            span.w = w;
+            span.used = true;
+            if (rest.w) s.spans.insert(s.spans.begin() + static_cast<std::ptrdiff_t>(i) + 1, rest);
             return true;
         }
-        shelves.push_back({top, h, w});
-        outX = 0;
-        outY = top;
-        top += h;
-        return true;
+        return false;
+    }
+    void join(size_t i) {
+        shelves[i].height += shelves[i + 1].height;
+        shelves.erase(shelves.begin() + static_cast<std::ptrdiff_t>(i) + 1);
     }
 };
 
@@ -108,9 +169,23 @@ struct FontFile {
 };
 
 struct Image {
-    std::string path;
     u64 time = 0;
     ImageInfo info;
+    bool placed = false; // has a region at x, y
+    u32 x = 0, y = 0;
+    u32 used = 0; // the last frame that drew it
+};
+
+struct GlyphSlot { // the atlas region of a glyph
+    u32 x = 0, y = 0;
+    u32 used = 0;  // the last frame that drew it
+    u32 stamp = 0; // Glyph::stamp of the one that has it now, 0: free
+    u64 key = 0;
+};
+
+struct FoundGlyph { // what a font (or the first other one that has the letter) gives for a code point
+    i32 font = 0;
+    int index = 0;
 };
 
 } // namespace
@@ -120,16 +195,24 @@ struct Atlas::Impl {
     bool fontsScanned = false;
     std::vector<FontFile> fonts;
     std::unordered_map<u64, Glyph> glyphs;
+    std::vector<GlyphSlot> slots;
+    std::vector<u32> freeSlots;
+    std::unordered_map<u64, FoundGlyph> found; // font and code point -> where the glyph is (searching the fonts' tables is slow)
+    std::unordered_map<u64, f32> kernings;     // font and two code points -> per em
     Shelves glyphShelves, imageShelves;
-    std::vector<Image> images;
+    std::unordered_map<std::string, Image> images; // by asset path
     Glyph none;
     ImageInfo noImage;
     FontMetrics defaultMetrics;
     u32 rebuilds = 0; // image atlas clears + glyph rebakes (System::render redraws a frame that saw one)
+    u32 frame = 1, lastStamp = 0;
+    std::vector<std::pair<u32, u32>> oldest; // eviction: last used, slot
 
     void scanFonts() {
         fontsScanned = true;
         fonts.clear();
+        found.clear();
+        kernings.clear();
         if (!host) return;
         // In file name order whatever the extension: the first is the default font (text without `font`), so adding a
         // .ttf beside a project's .otf body font doesn't take its place, and the listing order of the host doesn't matter
@@ -168,7 +251,40 @@ struct Atlas::Impl {
     void resetGlyphs() {
         ++rebuilds;
         glyphs.clear();
+        slots.clear();
+        freeSlots.clear();
         glyphShelves.clear();
+    }
+
+    // Room for a glyph: what hasn't been drawn for the longest time makes place, never something this frame has drawn (its quads are out).
+    // false: this frame's glyphs alone fill the atlas
+    bool placeGlyph(u32 w, u32 h, u32& x, u32& y) {
+        if (glyphShelves.place(w, h, x, y)) return true;
+        oldest.clear();
+        for (u32 i = 0; i < slots.size(); ++i)
+            if (slots[i].stamp && slots[i].used != frame) oldest.emplace_back(slots[i].used, i);
+        std::sort(oldest.begin(), oldest.end());
+        constexpr size_t kBatch = 16; // several at a time: a text of new letters would search again for each
+        for (size_t i = 0; i < oldest.size(); ++i) {
+            GlyphSlot& s = slots[oldest[i].second];
+            glyphShelves.release(s.x, s.y);
+            glyphs.erase(s.key);
+            s.stamp = 0;
+            freeSlots.push_back(oldest[i].second);
+            if (((i + 1) % kBatch == 0 || i + 1 == oldest.size()) && glyphShelves.place(w, h, x, y)) return true;
+        }
+        return false;
+    }
+    bool placeImage(u32 w, u32 h, u32& x, u32& y) {
+        for (;;) {
+            if (imageShelves.place(w, h, x, y)) return true;
+            auto old = images.end();
+            for (auto it = images.begin(); it != images.end(); ++it)
+                if (it->second.placed && it->second.used != frame && (old == images.end() || it->second.used < old->second.used)) old = it;
+            if (old == images.end()) return false;
+            imageShelves.release(old->second.x, old->second.y);
+            images.erase(old);
+        }
     }
 
     // Flattens outlines into line segments and computes the SDF directly. stbtt_GetGlyphSDF misses cubic curves (CFF/.otf fonts), so round strokes vanish.
@@ -209,7 +325,7 @@ struct Atlas::Impl {
         }
     }
 
-    Glyph bake(FontFile& f, int glyphIndex) {
+    Glyph bake(FontFile& f, int glyphIndex, u64 key) {
         Glyph g;
         g.valid = true;
         const f32 em = 1.0f / kBakePixels;
@@ -227,7 +343,9 @@ struct Atlas::Impl {
         if (ix1 <= ix0 || iy1 <= iy0) return g;
         const int xoff = ix0 - kSdfPadding, yoff = iy0 - kSdfPadding;
         const int w = ix1 - ix0 + kSdfPadding * 2, h = iy1 - iy0 + kSdfPadding * 2;
-        std::vector<u8> sdf(static_cast<size_t>(w) * h);
+        // One empty texel on every side: a region that is used again has another glyph's texels around it
+        const u32 pw = static_cast<u32>(w) + 2, ph = static_cast<u32>(h) + 2;
+        std::vector<u8> sdf(static_cast<size_t>(pw) * ph, 0);
         const f32 maxDist = static_cast<f32>(kSdfPadding) + 1.0f;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
@@ -251,15 +369,25 @@ struct Atlas::Impl {
                     }
                 }
                 const f32 dist = std::sqrt(best) * (winding != 0 ? 1.0f : -1.0f);
-                sdf[static_cast<size_t>(y) * w + x] = static_cast<u8>(std::clamp(kOnEdge + dist * kDistScale, 0.0f, 255.0f));
+                sdf[(static_cast<size_t>(y) + 1) * pw + static_cast<size_t>(x) + 1] = static_cast<u8>(std::clamp(kOnEdge + dist * kDistScale, 0.0f, 255.0f));
             }
         u32 ax = 0, ay = 0;
-        if (!glyphShelves.place(static_cast<u32>(w), static_cast<u32>(h), ax, ay)) {
-            if (host) host->log(LogLevel::Warn, "UI: glyph atlas full (" + std::to_string(glyphs.size()) + " glyphs) - rebaking");
+        if (!placeGlyph(pw, ph, ax, ay)) {
+            if (host) host->log(LogLevel::Warn, "UI: glyph atlas full (" + std::to_string(glyphs.size()) + " glyphs in one frame) - rebaking");
             resetGlyphs();
-            glyphShelves.place(static_cast<u32>(w), static_cast<u32>(h), ax, ay);
+            if (!glyphShelves.place(pw, ph, ax, ay)) return g; // larger than the atlas
         }
-        if (host) host->uploadAtlas(AtlasKind::Glyphs, ax, ay, static_cast<u32>(w), static_cast<u32>(h), sdf.data());
+        if (host) host->uploadAtlas(AtlasKind::Glyphs, ax, ay, pw, ph, sdf.data());
+        if (freeSlots.empty()) {
+            g.slot = static_cast<u32>(slots.size());
+            slots.emplace_back();
+        } else {
+            g.slot = freeSlots.back();
+            freeSlots.pop_back();
+        }
+        g.stamp = ++lastStamp;
+        slots[g.slot] = {ax, ay, frame, g.stamp, key};
+        ++ax, ++ay;
         g.x0 = static_cast<f32>(xoff) * em;
         g.y0 = static_cast<f32>(yoff) * em;
         g.x1 = static_cast<f32>(xoff + w) * em;
@@ -283,6 +411,15 @@ void Atlas::setHost(Host* host) {
     m->images.clear();
 }
 
+void Atlas::beginFrame() { ++m->frame; }
+
+bool Atlas::use(const Glyph& glyph) {
+    if (!glyph.stamp) return true;
+    if (glyph.slot >= m->slots.size() || m->slots[glyph.slot].stamp != glyph.stamp) return false;
+    m->slots[glyph.slot].used = m->frame;
+    return true;
+}
+
 i32 Atlas::font(const std::string& name) {
     if (!m->fontsScanned) m->scanFonts();
     if (m->fonts.empty()) return -1;
@@ -298,37 +435,49 @@ const FontMetrics& Atlas::metrics(i32 font) {
 
 Glyph Atlas::glyph(i32& font, u32 codepoint) {
     if (font < 0 || font >= static_cast<i32>(m->fonts.size())) return m->none;
-    i32 use = font;
-    int index = stbtt_FindGlyphIndex(&m->fonts[static_cast<size_t>(use)].info, static_cast<int>(codepoint));
-    for (size_t i = 0; index == 0 && i < m->fonts.size(); ++i) { // in other fonts
-        const int other = stbtt_FindGlyphIndex(&m->fonts[i].info, static_cast<int>(codepoint));
-        if (other) {
-            use = static_cast<i32>(i);
-            index = other;
+    const auto [seen, isNew] = m->found.try_emplace((static_cast<u64>(font) << 32) | codepoint);
+    FoundGlyph& f = seen->second;
+    if (isNew) {
+        f.font = font;
+        f.index = stbtt_FindGlyphIndex(&m->fonts[static_cast<size_t>(font)].info, static_cast<int>(codepoint));
+        for (size_t i = 0; f.index == 0 && i < m->fonts.size(); ++i) { // in other fonts
+            f.index = stbtt_FindGlyphIndex(&m->fonts[i].info, static_cast<int>(codepoint));
+            if (f.index) f.font = static_cast<i32>(i);
         }
     }
-    font = use;
-    const u64 key = (static_cast<u64>(use) << 32) | codepoint;
-    auto it = m->glyphs.find(key);
-    if (it != m->glyphs.end()) return it->second;
-    return m->glyphs.emplace(key, m->bake(m->fonts[static_cast<size_t>(use)], index)).first->second; // .notdef if missing
+    font = f.font;
+    const u64 key = (static_cast<u64>(f.font) << 32) | codepoint;
+    if (const auto it = m->glyphs.find(key); it != m->glyphs.end()) {
+        use(it->second);
+        return it->second;
+    }
+    const Glyph baked = m->bake(m->fonts[static_cast<size_t>(f.font)], f.index, key); // .notdef if missing
+    m->glyphs[key] = baked;
+    return baked;
 }
 
 f32 Atlas::kerning(i32 font, u32 a, u32 b) {
     if (font < 0 || font >= static_cast<i32>(m->fonts.size())) return 0.0f;
-    FontFile& f = m->fonts[static_cast<size_t>(font)];
-    return static_cast<f32>(stbtt_GetCodepointKernAdvance(&f.info, static_cast<int>(a), static_cast<int>(b))) * f.scale /
-           kBakePixels;
+    constexpr size_t kMostKept = 1u << 16;
+    if (m->kernings.size() >= kMostKept) m->kernings.clear();
+    const auto [it, isNew] = m->kernings.try_emplace((static_cast<u64>(font) << 42) | (static_cast<u64>(a & 0x1FFFFFu) << 21) | (b & 0x1FFFFFu));
+    if (isNew) {
+        FontFile& f = m->fonts[static_cast<size_t>(font)];
+        it->second = static_cast<f32>(stbtt_GetCodepointKernAdvance(&f.info, static_cast<int>(a), static_cast<int>(b))) * f.scale / kBakePixels;
+    }
+    return it->second;
 }
 
 f32 Atlas::sdfUnitsPerPixel() const { return 255.0f / kDistScale; }
 
 ImageInfo Atlas::image(const std::string& assetPath) {
-    for (const Image& i : m->images)
-        if (i.path == assetPath) return i.info;
-    Image img;
-    img.path = assetPath;
+    if (const auto it = m->images.find(assetPath); it != m->images.end()) {
+        it->second.used = m->frame;
+        return it->second.info;
+    }
     if (!m->host) return m->noImage;
+    Image img;
+    img.used = m->frame;
     Host& host = *m->host;
     img.time = host.fileTime(assetPath);
     std::string bytes;
@@ -342,11 +491,12 @@ ImageInfo Atlas::image(const std::string& assetPath) {
         // edges that end in solid colour, such as a picture cut into bands)
         const u32 pw = w + 2, ph = h + 2;
         u32 x = 0, y = 0;
-        bool placed = m->imageShelves.place(pw, ph, x, y);
-        if (!placed && !m->images.empty()) {
-            // Full: start the image atlas over (images bound by path, "src {field}", come and go). Images still in use are
-            // read again on their next draw; System::render sees rebuilds() change and draws the frame once more.
-            host.log(LogLevel::Warn, "UI: image atlas full (" + std::to_string(m->images.size()) + " images) - rebuilding");
+        const bool fits = pw < kSize && ph < kSize;
+        bool placed = fits && m->placeImage(pw, ph, x, y);
+        if (fits && !placed) {
+            // This frame's pictures alone fill it: start the image atlas over. Images still in use are read again on their next
+            // draw; System::render sees rebuilds() change and draws the frame once more.
+            host.log(LogLevel::Warn, "UI: image atlas full (" + std::to_string(m->images.size()) + " images in one frame) - rebuilding");
             ++m->rebuilds;
             m->imageShelves.clear();
             m->images.clear();
@@ -356,14 +506,17 @@ ImageInfo Atlas::image(const std::string& assetPath) {
             bleedEdges(pixels, w, h);
             const std::vector<u8> padded = extrudeEdges(pixels, w, h);
             host.uploadAtlas(AtlasKind::Images, x, y, pw, ph, padded.data());
+            img.placed = true;
+            img.x = x, img.y = y;
             img.info = {true, w, h, static_cast<f32>(x + 1) / kSize, static_cast<f32>(y + 1) / kSize, static_cast<f32>(x + 1 + w) / kSize,
                         static_cast<f32>(y + 1 + h) / kSize};
         } else {
             host.log(LogLevel::Warn, "UI: image larger than the atlas - assets/" + assetPath + " is not shown");
         }
     }
-    m->images.push_back(std::move(img));
-    return m->images.back().info;
+    const ImageInfo info = img.info;
+    m->images[assetPath] = std::move(img);
+    return info;
 }
 
 void Atlas::reloadChanged() {
@@ -377,11 +530,13 @@ void Atlas::reloadChanged() {
         m->scanFonts();
         m->resetGlyphs();
     }
-    for (size_t i = 0; i < m->images.size(); ++i) {
-        if (host.fileTime(m->images[i].path) != m->images[i].time) {
-            m->images.erase(m->images.begin() + static_cast<std::ptrdiff_t>(i)); // reread on next use (the atlas space is abandoned)
-            --i;
+    for (auto it = m->images.begin(); it != m->images.end();) {
+        if (host.fileTime(it->first) == it->second.time) {
+            ++it;
+            continue;
         }
+        if (it->second.placed) m->imageShelves.release(it->second.x, it->second.y); // reread on next use
+        it = m->images.erase(it);
     }
 }
 

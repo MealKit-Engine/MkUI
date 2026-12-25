@@ -16,6 +16,7 @@
 namespace mkui {
 namespace {
 
+constexpr f32 kLargestNumber = 1e9f;
 constexpr u32 kFormatVersion = 1; // "@format ui 1" (only version 1 for now, so no migrate)
 
 // Format line: true if the line is one (warns about other kinds/newer versions/wrong shapes through the host)
@@ -71,8 +72,8 @@ bool parseNumber(const std::string& s, const Theme* theme, f32& out) {
     if (!s.empty() && s[0] == '$') return theme && theme->number(s.substr(1), out);
     char* end = nullptr;
     const f32 v = std::strtof(s.c_str(), &end);
-    if (end == s.c_str() || *end) return false;
-    out = v;
+    if (end == s.c_str() || *end || std::isnan(v)) return false;
+    out = std::clamp(v, -kLargestNumber, kLargestNumber); // whole numbers made of it stay in range
     return true;
 }
 
@@ -802,6 +803,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args != 2 && args != 4) return fail("cell <row> <column> [<rowSpan> <columnSpan>]");
         for (size_t i = 0; i < args; ++i)
             if (!num(i + 1, cell[i]) || cell[i] < 1.0f) return fail("numbers from 1");
+        for (f32& c : cell) c = std::min(c, 65535.0f);
         n.cellRow = static_cast<u16>(cell[0]);
         n.cellColumn = static_cast<u16>(cell[1]);
         n.rowSpan = static_cast<u16>(cell[2]);
@@ -1104,7 +1106,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             const std::string& c = t[3];
             char* end = nullptr;
             const f64 number = std::strtod(c.c_str(), &end);
-            if (!c.empty() && end && *end == '\0') {
+            if (!c.empty() && end && *end == '\0' && std::isfinite(number)) {
                 w.kind = WhenValue::Number;
                 w.number = number;
             } else if (c == "true" || c == "false") {
