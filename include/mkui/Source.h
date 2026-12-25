@@ -51,6 +51,8 @@ const SourceNode* findNode(const Source& source, const SourcePath& path);
 bool getProperty(const SourceNode& node, const std::string& key, std::string& value);
 // The same, but of the lines the node ends up with: its styles (doc: the file's own, theme) under its own lines
 bool getStyledProperty(const SourceNode& node, const std::string& key, const Document& doc, const Theme& theme, std::string& value);
+// All those lines: the node's own with its styles laid out
+std::vector<std::string> styledLines(const SourceNode& node, const Document& doc, const Theme& theme);
 // Replaces the first matching line (and drops later duplicates) or adds the line after the node's last property line
 void setProperty(SourceNode& node, const std::string& key, const std::string& value);
 bool removeProperty(SourceNode& node, const std::string& key); // removes every matching line

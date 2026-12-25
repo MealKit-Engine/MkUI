@@ -981,8 +981,12 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     if (node.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
     if (selected) flags |= ImGuiTreeNodeFlags_Selected;
     ImGui::PushID(static_cast<int>(path.empty() ? -1 : static_cast<int>(path.back())));
-    const bool open = ImGui::TreeNodeEx("##n", flags, "%s", node.name.empty() ? node.kind.c_str() : node.name.c_str());
+    const std::string label = iconRoom() + (node.name.empty() ? node.kind : node.name);
+    const bool open = ImGui::TreeNodeEx("##n", flags, "%s", label.c_str());
     const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+    if (ImGui::IsItemVisible())
+        drawWidgetIcon(ImGui::GetWindowDrawList(), iconOf(node, m_doc, m_theme),
+                       ImVec2(rowMin.x + ImGui::GetTreeNodeToLabelSpacing(), (rowMin.y + rowMax.y - ImGui::GetFontSize()) * 0.5f), ImGui::GetFontSize());
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         if (ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl) toggleSelect(path);
         else if (selected && !m_also.empty()) m_pressed = path, m_hasPressed = true; // maybe the start of a drag of them all
@@ -1030,7 +1034,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     }
     if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row, where the name leaves room
         const float x = rowMax.x - ImGui::CalcTextSize(node.kind.c_str()).x - ImGui::GetStyle().FramePadding.x;
-        const float nameEnd = rowMin.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(node.name.c_str()).x;
+        const float nameEnd = rowMin.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(label.c_str()).x;
         if (x > nameEnd + ImGui::GetStyle().ItemSpacing.x) ImGui::GetWindowDrawList()->AddText(ImVec2(x, rowMin.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), node.kind.c_str());
     }
     if (open) {

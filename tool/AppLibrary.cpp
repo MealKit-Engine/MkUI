@@ -173,23 +173,54 @@ void App::drawLibrary() {
     const bool editable = !m_file.empty() && m_sourceError.empty() && !m_source.exported;
     ImGui::BeginDisabled(!editable);
     ImGui::TextDisabled(tr("Widgets"));
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float button = std::max(90.0f, (width - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+    // Tiles: the picture, the name under it (on two lines where the panel is narrow)
+    const float width = ImGui::GetContentRegionAvail().x, scale = ImGui::GetStyle().FontScaleDpi, gap = 4.0f * scale;
+    const int columns = std::max(1, static_cast<int>((width + gap) / (76.0f * scale + gap)));
+    const float side = 34.0f * scale, pad = 6.0f * scale;
     int column = 0;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+    ImGui::PushFont(nullptr, mkkit::tokens::kCaption);
+    const float line = ImGui::GetTextLineHeight();
+    const float across = std::floor((width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns)), room = across - 4.0f * scale;
+    ImVec2 tile(across, 0.0f);
     for (const Widget& w : kWidgets) {
-        if (column++ % 2 && width >= button * 2) ImGui::SameLine();
-        if (ImGui::Button(tr(w.label), ImVec2(button, 0))) {
+        if (column++ % columns) ImGui::SameLine();
+        else { // a row is as high as its names need
+            const Widget* last = &w + std::min<std::ptrdiff_t>(columns, std::end(kWidgets) - &w);
+            tile.y = pad * 2.5f + side + line * (std::any_of(&w, last, [&](const Widget& o) { return ImGui::CalcTextSize(tr(o.label)).x > room; }) ? 2.0f : 1.0f);
+        }
+        ImGui::PushID(w.label);
+        const bool pressed = ImGui::Button("##tile", tile);
+        ImGui::PopID();
+        const ImVec2 min = ImGui::GetItemRectMin();
+        drawWidgetIcon(ImGui::GetWindowDrawList(), w.icon, ImVec2(min.x + (tile.x - side) * 0.5f, min.y + pad), side);
+        float y = min.y + pad * 1.5f + side;
+        const char* text = tr(w.label);
+        const char* end = text + std::strlen(text);
+        for (int i = 0; i < 2 && text < end; ++i, y += line) {
+            const char* stop = i ? end : ImGui::GetFont()->CalcWordWrapPosition(ImGui::GetFontSize(), text, end, room);
+            if (stop == text) stop = end;
+            const float w0 = ImGui::CalcTextSize(text, stop).x;
+            ImGui::RenderTextClipped(ImVec2(min.x + std::max(0.0f, (tile.x - w0) * 0.5f), y), ImVec2(min.x + tile.x, y + line), text, stop, nullptr);
+            for (text = stop; text < end && *text == ' ';) ++text;
+        }
+        if (pressed) {
             SourceNode n;
             if (parseNodeText(w.text, n)) insertNode(std::move(n));
         }
         if (ImGui::BeginDragDropSource()) { // or drag it onto the preview
             const int index = static_cast<int>(&w - kWidgets);
             ImGui::SetDragDropPayload("MKUI_WIDGET", &index, sizeof index);
-            ImGui::Text("%s", tr(w.label));
+            ImGui::Text("%s%s", iconRoom().c_str(), tr(w.label));
+            drawWidgetIcon(ImGui::GetWindowDrawList(), w.icon, ImGui::GetItemRectMin(), ImGui::GetFontSize());
             ImGui::EndDragDropSource();
         }
+        ImGui::PushFont(nullptr, mkkit::tokens::kBody);
         ImGui::SetItemTooltip(tr("%s (click: add to the selection, drag: drop on the preview)"), tr(w.tooltip));
+        ImGui::PopFont();
     }
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
     ImGui::Spacing();
     ImGui::TextDisabled(tr("Components (ui/components)"));
     bool any = false;
@@ -197,7 +228,9 @@ void App::drawLibrary() {
         if (f.rfind("ui/components/", 0) != 0 || f == m_file) continue;
         any = true;
         const std::string base = utf8Of(pathOf(f).stem());
-        if (ImGui::Selectable(base.c_str())) {
+        const bool picked = ImGui::Selectable((iconRoom() + base).c_str());
+        drawWidgetIcon(ImGui::GetWindowDrawList(), WidgetIcon::Component, ImVec2(ImGui::GetItemRectMin().x + ImGui::GetStyle().ItemSpacing.x * 0.5f, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y - ImGui::GetFontSize()) * 0.5f), ImGui::GetFontSize());
+        if (picked) {
             SourceNode n;
             n.kind = "use";
             n.name = base;

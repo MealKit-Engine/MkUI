@@ -281,7 +281,7 @@ bool getProperty(const SourceNode& node, const std::string& key, std::string& va
     return false;
 }
 
-bool getStyledProperty(const SourceNode& node, const std::string& key, const Document& doc, const Theme& theme, std::string& value) {
+std::vector<std::string> styledLines(const SourceNode& node, const Document& doc, const Theme& theme) {
     std::vector<std::string> lines;
     bool styled = false;
     for (const SourceItem& item : node.items)
@@ -289,9 +289,14 @@ bool getStyledProperty(const SourceNode& node, const std::string& key, const Doc
             lines.push_back(item.line);
             styled = styled || matches(item.line, {"style"});
         }
+    return styled ? expandStyles(lines, doc.styles, &theme) : lines;
+}
+
+bool getStyledProperty(const SourceNode& node, const std::string& key, const Document& doc, const Theme& theme, std::string& value) {
+    const bool styled = std::any_of(node.items.begin(), node.items.end(), [](const SourceItem& item) { return isProperty(item) && matches(item.line, {"style"}); });
     if (!styled || key == "style") return getProperty(node, key, value);
     const std::vector<std::string> k = split(key);
-    for (const std::string& line : expandStyles(lines, doc.styles, &theme))
+    for (const std::string& line : styledLines(node, doc, theme))
         if (matches(line, k)) {
             value = rest(line, k.size());
             return true;

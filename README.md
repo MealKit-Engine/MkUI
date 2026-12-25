@@ -371,7 +371,8 @@ files the game reads as they are.
   area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
   mouse when its children are free). **Make component** moves a selected frame into `ui/components/<name>.ui` and leaves a `use`;
-  **Edit component** opens the file behind a `use`. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
+  **Edit component** opens the file behind a `use`. Each widget has a small picture (`tool/AppIcons.cpp`), and the same
+  pictures in the **Tree** show what a node does: a frame with a `button` line looks like a button, a `list` like a list. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
 - **Values** fills the screen with fake view-model values (a `mkui::ValueModel` bound to it): the fields come from the
   screen itself (bindings, `{field}` in texts, widget fields) with a guessed kind, fields under a list belong to its rows,
   and the row count is a slider. Defaults: bools on, numbers 0.6, texts the field's name, pictures a placeholder box, lists
