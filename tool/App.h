@@ -93,6 +93,7 @@ public:
         std::string list; // the list field whose rows hold it (empty: the screen's model)
         ValueKind kind;
         bool image = false; // the picture of an image node ("src {field}")
+        bool blank = false; // starts empty: a search or filter text would hide every row
     };
     bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette

@@ -227,7 +227,7 @@ namespace {
 
 // kQuadBackdrop: the canvas so far, blurred, in the quad's box
 void drawBackdrop(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const Area& area, const std::vector<Quad>* quads) {
-    const int reach = static_cast<int>(std::ceil(q.softness));
+    const int reach = static_cast<int>(std::ceil(std::min(q.softness, 1e6f)));
     const int x0 = std::max(area.x0 - reach, 0), y0 = std::max(area.y0 - reach, 0);
     const int x1 = std::min(area.x1 + reach, static_cast<int>(canvas.width)), y1 = std::min(area.y1 + reach, static_cast<int>(canvas.height));
     const u32 w = static_cast<u32>(x1 - x0), h = static_cast<u32>(y1 - y0);

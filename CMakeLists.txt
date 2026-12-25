@@ -38,6 +38,11 @@ add_library(mkui STATIC
     include/mkui/Draw.h
     include/mkui/Values.h
     include/mkui/Vector.h
+    include/mkui/Access.h
+    include/mkui/Locale.h
+    include/mkui/Import.h
+    include/mkui/PathEdit.h
+    include/mkui/Flow.h
     src/Document.cpp
     src/Source.cpp
     src/ThemeSource.cpp
@@ -94,6 +99,7 @@ if(MKUI_BUILD_TESTS)
         target_compile_definitions(${target} PRIVATE MKUI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
         if(MSVC)
             target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+            target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
             target_compile_options(${target} PRIVATE -Wall -Wextra)
         endif()

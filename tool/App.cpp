@@ -374,6 +374,7 @@ bool App::openFile(const std::string& uiPath) {
     m_externalChange = false;
     m_history.clear();
     clearSelection();
+    m_pen.path.subs.clear(), m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1;
     m_actions.clear();
     m_screen = m_ui->open(uiPath);
     loadValues();
@@ -599,7 +600,7 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .enabled = project, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     using namespace mkkit::keys;
-    const auto here = [this] { return m_treeFocused || m_previewHovered; }; // the keys that act on nodes
+    const auto here = [this] { return !m_typing && (m_treeFocused || m_previewHovered); }; // the keys that act on nodes
     const auto selected = [this] { return canEditNode(); };
     const auto alignCommand = [this](const char* name, int what) {
         return mkkit::Command{.name = name, .enabled = [this, what] { return canEditNode() && movableCount() >= (what >= 6 ? 3 : 1); },
@@ -620,9 +621,9 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
-         .section = trn("Edit"), .flags = mkkit::kRepeat},
+         .section = trn("Edit"), .flags = mkkit::kRepeat, .keysApply = [this] { return !m_typing; }},
         {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
-         .section = trn("Edit"), .flags = mkkit::kRepeat},
+         .section = trn("Edit"), .flags = mkkit::kRepeat, .keysApply = [this] { return !m_typing; }},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
              m_shell.dock.show("Files");
@@ -660,7 +661,7 @@ void App::buildCommands(const std::string& userDir) {
          },
          .run = [this] { m_nameDialog = 2; }, .section = trn("Edit")},
         {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
-         .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
+         .section = trn("View"), .keysApply = [this] { return m_previewHovered && !m_typing; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
         {.name = trn("Pen"), .chord = ImGuiKey_P, .enabled = open, .run = [this] { m_pen.on = !m_pen.on, m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1; m_pen.path.subs.clear(); },
          .section = trn("Edit"), .keysApply = [this] { return m_previewHovered && !m_interact; }},

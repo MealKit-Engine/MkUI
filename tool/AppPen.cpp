@@ -104,6 +104,7 @@ bool App::penDelete() {
     if (m_pen.drawing) { // the last point
         VectorPath::Sub& s = m_pen.path.subs[0];
         if (anchorCount(s) < 2) m_pen.path.subs.clear(), m_pen.drawing = false;
+        else if (anchorCount(s) == 2) s.points.resize(2); // removeAnchor takes a part this short away
         else removeAnchor(m_pen.path, 0, anchorCount(s) - 1), m_pen.drawing = !m_pen.path.subs.empty();
         m_pen.leaving[0] = m_pen.leaving[1] = 0.0f;
         return true;

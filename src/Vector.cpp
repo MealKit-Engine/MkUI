@@ -58,7 +58,8 @@ void flatten(const VectorPath& path, f32 scale, std::vector<Line>& out) {
             const f32 bendY = std::max(std::fabs(at.y - 2 * p[1] + p[3]), std::fabs(p[1] - 2 * p[3] + p[5]));
             const f32 bend = (bendX + bendY) * scale;
             const f32 straight = std::fabs((p[0] - at.x) * (p[5] - at.y) - (p[1] - at.y) * (p[4] - at.x)) + std::fabs((p[2] - at.x) * (p[5] - at.y) - (p[3] - at.y) * (p[4] - at.x));
-            const u32 steps = straight * scale * scale < 1e-4f ? 1u : static_cast<u32>(std::clamp(std::ceil(std::sqrt(bend * 3.0f)), 2.0f, 64.0f));
+            const bool loop = std::fabs(p[4] - at.x) + std::fabs(p[5] - at.y) < 1e-6f && bend > 1e-4f; // ends where it starts
+            const u32 steps = !loop && straight * scale * scale < 1e-4f ? 1u : static_cast<u32>(std::max(2.0f, std::min(64.0f, std::ceil(std::sqrt(bend * 3.0f)))));
             for (u32 k = 1; k <= steps; ++k) {
                 const f32 t = static_cast<f32>(k) / static_cast<f32>(steps), u = 1.0f - t;
                 const f32 c0 = u * u * u, c1 = 3 * u * u * t, c2 = 3 * u * t * t, c3 = t * t * t;
@@ -151,7 +152,7 @@ public:
         size_t part = 0;
         f32 left = std::fmod(stroke.dashOffset, total);
         if (left < 0.0f) left += total;
-        while (left >= stroke.dash[part % stroke.dash.size()]) {
+        while (left > 0.0f && left >= stroke.dash[part % stroke.dash.size()]) { // a dash of length 0 at the start is a dot
             left -= std::max(stroke.dash[part % stroke.dash.size()], 0.0f);
             ++part;
         }
@@ -278,6 +279,7 @@ void addRounded(VectorPath& out, const std::vector<Point>& points, f32 rounding)
 
 // Part of an ellipse as curves of at most a quarter each; angles in radians, clockwise on screen from the right. The path is at its start
 void arcTo(VectorPath& out, f32 cx, f32 cy, f32 rx, f32 ry, f32 turn, f32 from, f32 sweep) {
+    if (!std::isfinite(sweep)) return;
     const u32 pieces = std::max(1u, static_cast<u32>(std::ceil(std::fabs(sweep) / (kPi * 0.5f) - 1e-4f)));
     const f32 step = sweep / static_cast<f32>(pieces), k = 4.0f / 3.0f * std::tan(step * 0.25f), co = std::cos(turn), si = std::sin(turn);
     const auto at = [&](f32 x, f32 y) { return Point{cx + x * rx * co - y * ry * si, cy + x * rx * si + y * ry * co}; };
@@ -354,7 +356,8 @@ void VectorPath::moveTo(f32 x, f32 y) { subs.push_back({{x, y}, false}); }
 void VectorPath::lineTo(f32 x, f32 y) {
     if (subs.empty()) return moveTo(x, y);
     const std::vector<f32>& p = subs.back().points;
-    const f32 x0 = p[p.size() - 2], y0 = p[p.size() - 1];
+    const size_t from = subs.back().closed ? 0 : p.size() - 2; // after a close: where that part started
+    const f32 x0 = p[from], y0 = p[from + 1];
     curveTo(x0 + (x - x0) / 3.0f, y0 + (y - y0) / 3.0f, x0 + (x - x0) * 2.0f / 3.0f, y0 + (y - y0) * 2.0f / 3.0f, x, y);
 }
 void VectorPath::curveTo(f32 x1, f32 y1, f32 x2, f32 y2, f32 x, f32 y) {
@@ -393,8 +396,11 @@ void tightBounds(const VectorPath& path, f32 out[4]) {
                 // Where the curve turns: the roots of its derivative
                 const f32 a = -p0 + 3.0f * p1 - 3.0f * p2 + p3, b = 2.0f * (p0 - 2.0f * p1 + p2), c = p1 - p0;
                 f32 roots[2] = {-1.0f, -1.0f};
-                if (std::fabs(a) < 1e-9f) roots[0] = std::fabs(b) > 1e-9f ? -c / b : -1.0f;
-                else if (const f32 d = b * b - 4.0f * a * c; d >= 0.0f) roots[0] = (-b + std::sqrt(d)) / (2.0f * a), roots[1] = (-b - std::sqrt(d)) / (2.0f * a);
+                if (const f32 d = b * b - 4.0f * a * c; d >= 0.0f) { // in the form that stays exact when a is nearly 0 (quadratic curves)
+                    const f32 q = -0.5f * (b + (b < 0.0f ? -1.0f : 1.0f) * std::sqrt(d));
+                    if (a != 0.0f) roots[0] = q / a;
+                    if (q != 0.0f) roots[1] = c / q;
+                }
                 for (const f32 t : roots)
                     if (t > 0.0f && t < 1.0f) {
                         const f32 u = 1.0f - t;
@@ -674,7 +680,7 @@ void blurCoverage(std::vector<f32>& values, u32 w, u32 h, f32 radius) {
         const auto at = [&](i32 i) { return i < 0 || i >= static_cast<i32>(count) ? 0.0f : line[static_cast<size_t>(i)]; };
         for (u32 i = 0; i < count; ++i) line[i] = values[start + i * step];
         f32 sum = 0.0f;
-        for (i32 i = -reach; i <= reach; ++i) sum += at(i);
+        for (i32 i = 0; i <= reach && i < static_cast<i32>(count); ++i) sum += at(i); // before the line there is nothing
         for (u32 i = 0; i < count; ++i) {
             values[start + i * step] = std::max(sum * share, 0.0f);
             sum += at(static_cast<i32>(i) + reach + 1) - at(static_cast<i32>(i) - reach);
@@ -1046,7 +1052,8 @@ bool parseSvg(std::string_view text, VectorImage& out, std::vector<std::string>*
         at = end + 1;
         if (tag.empty() || tag[0] == '?' || tag[0] == '!') continue;
         if (tag[0] == '/') {
-            const std::string_view name = trimmed(tag.substr(1));
+            std::string_view name = trimmed(tag.substr(1));
+            if (const size_t colon = name.find(':'); colon != std::string_view::npos) name.remove_prefix(colon + 1); // as the opening tags
             for (size_t i = open.size(); i-- > 0;)
                 if (open[i].name == name) {
                     open.resize(i);
@@ -1087,7 +1094,11 @@ bool parseSvg(std::string_view text, VectorImage& out, std::vector<std::string>*
                 for (f32& n : out.view)
                     if (!in.next(n)) break;
             }
-            out.width = numberOf(a, "width", out.view[2], out.view[2]), out.height = numberOf(a, "height", out.view[3], out.view[3]);
+            const auto side = [&](const char* key, f32 whole) { // 0: a share of nothing known, the shapes are measured
+                const std::string* v = valueOf(a, key);
+                return v && whole <= 0.0f && v->find('%') != std::string::npos ? 0.0f : numberOf(a, key, whole, whole);
+            };
+            out.width = side("width", out.view[2]), out.height = side("height", out.view[3]);
             if (out.view[2] <= 0.0f || out.view[3] <= 0.0f) out.view[2] = out.width, out.view[3] = out.height;
             if (out.width <= 0.0f || out.height <= 0.0f) out.width = out.view[2], out.height = out.view[3];
         } else if (isGradient) {

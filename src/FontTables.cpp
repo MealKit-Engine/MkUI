@@ -136,7 +136,7 @@ bool FontTables::bitmapCbdt(u32 glyph, Bitmap& out) const {
         } else if (indexFormat == 4) {
             const u32 count = u32At(sub + 8);
             found = false;
-            for (u32 k = 0; k < count && !found; ++k)
+            for (u32 k = 0; k < count && !found && sub + 12 + static_cast<size_t>(k) * 4 < m_file->size(); ++k)
                 if (const size_t pair = sub + 12 + static_cast<size_t>(k) * 4; pair < m_file->size() && u16At(pair) == glyph) found = true, image += u16At(pair + 2);
         } else if (indexFormat == 5) {
             const u32 count = u32At(sub + 20);

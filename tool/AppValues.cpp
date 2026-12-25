@@ -37,6 +37,7 @@ std::string leafOf(const std::string& path) {
 
 std::string defaultValue(const App::FakeField& f) {
     if (f.image) return kPlaceholderImage;
+    if (f.blank) return {};
     switch (f.kind) {
     case ValueKind::Bool: return "true";
     case ValueKind::Float: return "0.6";
@@ -99,7 +100,9 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
                 break;
             }
         for (const std::string* f : {&n.visibleField, &n.disabledField, &n.dragField}) addField(fields, *f, list, ValueKind::Bool);
-        for (const std::string* f : {&n.widthRatioField, &n.scaleField, &n.offsetXField, &n.offsetYField, &n.opacityField, &n.brightnessField,
+        addField(fields, n.outlineColorField, list, ValueKind::Color);
+        addField(fields, n.gradientField, list, ValueKind::String);
+        for (const std::string* f : {&n.outlineField, &n.squeezeField, &n.skewField, &n.widthRatioField, &n.scaleField, &n.offsetXField, &n.offsetYField, &n.opacityField, &n.brightnessField,
                                      &n.fontSizeField, &n.sweepField, &n.turnField})
             addField(fields, *f, list, ValueKind::Float);
         addField(fields, n.colorField, list, ValueKind::Color);
@@ -136,9 +139,28 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
         case WidgetKind::List: addField(fields, n.field, list, ValueKind::Array); break;
         default: break;
         }
+        if (n.rowFor == RowFor::When) condition(n.rowWhen);
+        if (n.widget == WidgetKind::List) { // what its view asks for, of the screen and of its rows
+            const ListView& view = n.view;
+            for (const std::string* f : {&view.sortField, &view.sameField, &view.searchField}) {
+                if (f->empty() || own(*f)) continue;
+                addField(fields, *f, list, ValueKind::String);
+                for (App::FakeField& g : fields)
+                    if (g.path == *f && g.list == list) g.blank = true;
+            }
+            if (!own(view.sortDownField)) addField(fields, view.sortDownField, list, ValueKind::Bool);
+            for (const ListView::Sort& by : view.sort) addField(fields, by.field, n.field, ValueKind::String);
+            for (const std::string& f : view.searchIn) addField(fields, f, n.field, ValueKind::String);
+            for (const std::string* f : {&view.sameRow, &view.group, &view.rowKey}) addField(fields, *f, n.field, ValueKind::String);
+            for (const WhenRule& w : view.filters)
+                if (!own(w.field)) addField(fields, w.field, n.field, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
+        }
         textFields(fields, !n.textKey.empty() ? host.text(n.textKey) : n.textContent, list);
         if (!n.tooltipKey.empty()) textFields(fields, host.text(n.tooltipKey), list);
     }
+    std::erase_if(fields, [&](const App::FakeField& f) { // the screen keeps these itself
+        return std::any_of(doc.locals.begin(), doc.locals.end(), [&](const LocalValue& l) { return l.name == f.path; });
+    });
     return fields;
 }
 

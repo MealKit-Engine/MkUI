@@ -267,7 +267,7 @@ Or derive from `mkui::DrawBackend` and override `drawQuads` (SDF) or only `drawL
 - **Name tags** (they face the player): `drawAt(template, x, y, z, viewModel, options)` with a template of `openWorld`. `TagOptions`:
   `clampToEdges`, a size that follows the distance (`fullSizeAt`, `minScale`, `maxScale`), fading (`fadeFrom`, `fadeTo`) and the game's
   own `opacity` (0 behind a wall). `local distance 0`, `local onEdge false` and `local edgeAngle 0` above the board are filled in for
-  each tag: `rotate edgeAngle` on an arrow points to what is off the screen. The near ones are drawn last.
+  each tag: `turnField edgeAngle` on an arrow points to what is off the screen. The near ones are drawn last.
 - **Panels** (a screen on a wall, a tablet, a cockpit): `drawPanel(screen, panel)`. `Panel` has the middle, the directions of right and up,
   the length of a logical unit, a `curve` around the player, and `twoSided`. Every panel needs a screen of its own; one made with `open` is
   on the screen again as soon as it isn't drawn on a panel.

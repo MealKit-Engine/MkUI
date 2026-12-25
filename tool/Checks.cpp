@@ -80,9 +80,9 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
     // The shapes few games have are asked of the screens that were made for them
     std::string text;
     bool shapes = false;
-    if (everyResolution && (file == m_draftFile || readText(m_host.assetFile(file), text))) {
-        DesignerHost host;
-        host.assets = m_host.assets, host.moduleAssets = m_host.moduleAssets, host.quiet = true;
+    DesignerHost host;
+    host.assets = m_host.assets, host.moduleAssets = m_host.moduleAssets, host.quiet = true;
+    if (everyResolution && (file == m_draftFile || host.readFile(file, text))) {
         host.themeDraft = m_host.themeDraft, host.hasThemeDraft = m_host.hasThemeDraft;
         Document doc;
         Theme theme;

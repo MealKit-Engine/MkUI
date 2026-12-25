@@ -262,6 +262,7 @@ struct Atlas::Impl {
         for (const char* ext : {".ttf", ".otf", ".ttc"})
             for (const std::string& file : host->listFiles("fonts", ext)) files.push_back(file);
         std::sort(files.begin(), files.end());
+        fonts.reserve(files.size()); // info points into data: growing must not copy a FontFile
         for (const std::string& file : files) {
             FontFile f;
             f.name = file.substr(0, file.size() - 4);

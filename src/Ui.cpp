@@ -250,6 +250,7 @@ struct Leaving { // a row that went away, as it was last drawn
     u32 src = 0;
     f32 x = 0, y = 0, age = 0; // where its list was, pixels; seconds
     std::vector<Quad> quads, masks; // a mask number is one of these masks
+    std::vector<u8> own;            // per mask: it is in the row, so it moves with it
 };
 
 struct RowWindow { // the rows a "virtual" list has now
@@ -320,6 +321,7 @@ struct Screen {
     f32 baseW = 1920, baseH = 1080;
     std::vector<u8> atHeld;      // which "at" rules hold now, in node order
     std::vector<u8> isTip;       // doc nodes some "tooltip" line names: only shown as one
+    std::vector<std::pair<u32, Model>> tipItems; // rebuild: the row an open popup or tooltip frame shows for
     std::vector<u8> isVirtual;   // doc nodes: a list whose rows out of view aren't made
     std::vector<RowWindow> windows;
     NodeKey lostFocus;           // the focused row scrolled out of a virtual list: the next move goes on from it
@@ -552,12 +554,12 @@ void appendValue(std::string& out, const Value& v, std::string_view spec, const 
         v.kind == ValueKind::Ticks) {
         const f64 x = numberOf(v);
         if (spec == "time") {
-            const i64 total = static_cast<i64>(std::floor(std::max(0.0, x)));
+            const i64 total = static_cast<i64>(std::floor(std::isfinite(x) ? std::clamp(x, 0.0, 1e15) : 0.0));
             put(std::snprintf(buf, sizeof(buf), "%lld:%02lld", static_cast<long long>(total / 60), static_cast<long long>(total % 60)));
             return;
         }
         if (spec == "hours") {
-            const i64 total = static_cast<i64>(std::floor(std::clamp(x, 0.0, 1e15)));
+            const i64 total = static_cast<i64>(std::floor(std::isfinite(x) ? std::clamp(x, 0.0, 1e15) : 0.0));
             put(std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", static_cast<long long>(total / 3600), static_cast<long long>(total / 60 % 60), static_cast<long long>(total % 60)));
             return;
         }
@@ -1092,7 +1094,7 @@ struct System::Impl {
         }
         prepareNodes(s);
         s.rebuild = true;
-        s.focus = s.hover = s.pressed = -1;
+        s.focus = s.hover = s.pressed = s.editing = -1;
         // The laid-out nodes index the old document (RNode::src): drop them, or queries before the next layout (boxes, info, press)
         // read past the new one. The editor rereads boxes right after an edit sets a draft (a crash on add + delete)
         s.nodes.clear();
@@ -1155,7 +1157,7 @@ struct System::Impl {
             else if (row && ((d.column || d.wrap) ? row->hMode : row->wMode) != SizeMode::Fixed) problem = "needs rows with a fixed size along the scrolling";
             else if (row && d.wrap && row->wMode != SizeMode::Fixed) problem = "needs cells with a fixed width to wrap them";
             if (!problem) {
-                s.isVirtual[i] = 1;
+                s.isVirtual[i] = row ? 1 : 0; // without a row there is nothing to measure
                 continue;
             }
             const std::string message = s.path + ": " + d.name + ": virtual " + problem;
@@ -1270,7 +1272,12 @@ struct System::Impl {
         if (d.playStagger > 0.0f && n.parent >= 0) {
             const RNode& pn = s.nodes[static_cast<size_t>(n.parent)];
             for (i32 c = n.parent + 1; c < index; c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) before += s.nodes[static_cast<size_t>(c)].visible ? 1 : 0;
-            if (n.listIndex >= 0 && s.doc.nodes[pn.src].widget != WidgetKind::List) before = n.place; // inside a row
+            if (n.listIndex >= 0 && s.doc.nodes[pn.src].widget != WidgetKind::List) { // inside a row
+                before = n.place;
+                i32 a = n.parent;
+                while (a >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(a)].src].widget != WidgetKind::List) a = s.nodes[static_cast<size_t>(a)].parent;
+                if (a >= 0) before -= static_cast<i32>(s.nodes[static_cast<size_t>(a)].virtualFirst); // only the rows that were made count
+            }
         }
         return d.playDelay + d.playStagger * static_cast<f32>(before);
     }
@@ -1311,7 +1318,8 @@ struct System::Impl {
         s.triggers.push_back(m.enter[state]); // the other machines hear it at the next frame
     }
     void runMachines(Screen& s, f32 dt) {
-        if (s.machines.empty() || s.nodes.empty()) return;
+        if (s.machines.empty()) return s.triggers.clear();
+        if (s.nodes.empty()) return;
         const std::vector<std::string> heard = std::exchange(s.triggers, {});
         const size_t fired = actions.size();
         for (size_t i = 0; i < s.machines.size(); ++i) {
@@ -1570,7 +1578,7 @@ struct System::Impl {
     void pressLink(Screen& s, i32 index) {
         const RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
-        const u16 link = focusVisible ? std::max<u16>(keyLink, 1) : overLink;
+        const u16 link = s.pressed != index && focusVisible ? std::max<u16>(keyLink, 1) : overLink; // pressed: by the pointer
         if (d.kind != NodeKind::Text || !link || link > n.shaped.links.size()) return;
         const std::string name = n.shaped.links[link - 1u];
         emit(s, index, d.linkAction.empty() ? name : d.linkAction, name);
@@ -2006,7 +2014,11 @@ struct System::Impl {
         r.place = rowPlace;
         s.nodes.push_back(r);
         const Node& d = s.doc.nodes[docIndex];
-        if (s.isTip[docIndex]) s.nodes[index].visible = false;
+        if (s.isTip[docIndex]) {
+            s.nodes[index].visible = false;
+            for (const auto& [frame, row] : s.tipItems)
+                if (frame == docIndex && !item) item = s.nodes[index].item = row;
+        }
         if (s.stateIndex[docIndex] >= 0) { // appears from its "on show" look, or starts gone when "visible" is off
             RNode& made = s.nodes[index];
             made.stateInit = true;
@@ -2084,6 +2096,7 @@ struct System::Impl {
             for (size_t i = 0; i < out.masks.size(); ++i)
                 if (std::memcmp(&out.masks[i], &mask, sizeof(Quad)) == 0) return static_cast<u32>(i + 1);
             out.masks.push_back(mask);
+            out.own.push_back(number <= quadBoxes.size() && quadBoxes[number - 1] >= index && quadBoxes[number - 1] < n.end ? 1 : 0);
             return static_cast<u32>(out.masks.size());
         };
         for (size_t i = s.quadFrom; i < std::min({s.quadTo, quads.size(), quadBoxes.size()}); ++i) {
@@ -2106,7 +2119,7 @@ struct System::Impl {
             u32 numbers[65] = {};
             for (size_t i = 0; i < l.masks.size(); ++i) {
                 Quad q = l.masks[i];
-                q.rect[0] += x, q.rect[1] += y;
+                q.rect[0] += l.own[i] ? dx : x, q.rect[1] += l.own[i] ? dy : y;
                 const u32 around = numbers[quadMask(q.flags)];
                 q.flags &= ~(kMaxMasks << kQuadMaskShift);
                 numbers[i + 1] = addMask(q, around, index);
@@ -2137,7 +2150,18 @@ struct System::Impl {
         s.nodes.clear();
         s.listCounts.clear();
         s.rows.clear();
+        s.tipItems.clear();
         if (!s.doc.nodes.empty()) buildSubtree(s, 0, -1, {}, -1);
+        const auto rowFor = [&](const NodeKey& owner, i32 frame) {
+            const i32 at = owner ? indexOf(s, owner) : -1;
+            if (at >= 0 && frame > 0 && s.nodes[static_cast<size_t>(at)].item) s.tipItems.push_back({static_cast<u32>(frame), s.nodes[static_cast<size_t>(at)].item});
+        };
+        for (const Popup& p : s.popups) rowFor(p.owner, static_cast<i32>(p.src));
+        if (tipShown && tipOwner.screen == s.id && tipOwner.src < s.doc.nodes.size()) rowFor(tipOwner, docNode(s, s.doc.nodes[tipOwner.src].tooltip));
+        if (!s.tipItems.empty()) { // once more, now that the rows are known: a list in the popup may be one of the row's
+            s.nodes.clear(), s.listCounts.clear(), s.rows.clear();
+            buildSubtree(s, 0, -1, {}, -1);
+        }
         s.focus = s.hover = s.pressed = s.editing = -1;
         if (dragged) drag.node = -1;
         const bool leaves = dataChanged && quadsWhole && !calm && !s.worldTemplate && !s.panel && s.drawnBuild == s.builds;
@@ -2235,7 +2259,6 @@ struct System::Impl {
 
     // wrapWidth, maxHeight: along the lines and across them (vertical writing: height and width)
     void shapeText(Screen& s, i32 index, f32 wrapWidth, f32 maxHeight) {
-        ++shapedNow;
         RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
         f32 size = 0.0f;
@@ -2248,6 +2271,7 @@ struct System::Impl {
         if (zoom != 1.0f) size = (size > 0.0f ? size : d.text.size) * zoom;
         const bool plain = d.widget == WidgetKind::TextInput && !n.placeholder, fits = d.fitMin > 0.0f && !plain;
         if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size && n.shaped.plain == plain && (!fits || n.shapedHeight == maxHeight)) return;
+        ++shapedNow;
         const auto shape = [&](f32 at) {
             shapeGlyphs(d, n.text, atlas, n.shaped, at, plain, zoom);
             breakLines(d, n.shaped, plain && !d.multiline ? -1.0f : wrapWidth, maxHeight, atlas);
@@ -3454,7 +3478,7 @@ struct System::Impl {
         }
         // skew: glyphs slanted about the baseline. Each quad is sheared about its own centre (flags bits 16-31) and moved
         // by the shear of its centre's height above the baseline, so the whole line leans as one
-        f32 skewDeg = d.skew;
+        f32 skewDeg = v.lean; // "skew" with its states and animation
         if (!d.skewField.empty()) {
             Value kv;
             if (resolve(s, n, d.skewField, kv)) skewDeg = static_cast<f32>(std::clamp(numberOf(kv), -60.0, 60.0));
@@ -3532,7 +3556,7 @@ struct System::Impl {
                     if (effect->kind == LetterEffect::Wave) q.rect[1] += std::sin(t * 6.0f - phase) * amount * k;
                     else if (effect->kind == LetterEffect::Bounce) q.rect[1] -= std::fabs(std::sin(t * 4.0f - phase)) * amount * k;
                     else if (effect->kind == LetterEffect::Shake) { // another place 24 times a second
-                        const u32 beat = static_cast<u32>(t * 24.0f), key[2] = {beat, index};
+                        const u32 beat = static_cast<u32>(static_cast<i32>(t * 24.0f)), key[2] = {beat, index};
                         const u64 random = hashBytes(key, sizeof(key));
                         q.rect[0] += (static_cast<f32>(random & 0xFFFF) / 32767.5f - 1.0f) * amount * k, q.rect[1] += (static_cast<f32>((random >> 16) & 0xFFFF) / 32767.5f - 1.0f) * amount * k;
                     } else if (effect->kind == LetterEffect::Swing) turnAbout(q, center, grip, std::sin(t * 5.0f - phase) * amount * kDegToRad);
@@ -4352,6 +4376,11 @@ struct System::Impl {
                 }
             }
         }
+        if (mapped && d.kind == NodeKind::Text && n.shaped.plain && (n.shaped.width > n.rect.w || (d.multiline && n.shaped.height > n.rect.h))) { // a clip box can't turn: a mask does
+            Quad q = boxMask(0);
+            q.rotation = 0.0f;
+            ownMask = addMask(q, ownMask, index);
+        }
         if (d.kind == NodeKind::Text) emitText(s, n, d, v, opacity, clip, index == s.editing && std::fmod(std::max(0.0, time - edit.touched), 1.0) < 0.6);
         if (d.kind == NodeKind::Text && !v.shadows->empty()) { // behind all of its letters, softer and moved
             letters.clear();
@@ -4376,6 +4405,10 @@ struct System::Impl {
             u32 own = ownMask;
             if (share < 1.0f && quads.size() > firstQuad) {
                 Quad q = boxMask(kMaskSweep);
+                if (v.side != StrokeSide::Inside) { // nor the stroke outside the edge
+                    const f32 edge = v.strokeWidth * 2.0f * k;
+                    q.rect[0] -= edge, q.rect[1] -= edge, q.rect[2] += edge * 2.0f, q.rect[3] += edge * 2.0f;
+                }
                 for (const Shadow& sh : *v.shadows) { // the box must not cut what reaches over the node
                     const f32 grow = std::max(0.0f, sh.spread + sh.blur + std::max(std::fabs(sh.dx), std::fabs(sh.dy))) * k + r.x - q.rect[0];
                     if (grow <= 0.0f) continue;
@@ -4466,7 +4499,7 @@ struct System::Impl {
             layout(s, s.rootW, s.rootH);
             const bool settled = widthsSettled(s), reach = rowsReach(s);
             if (settled && reach) break;
-            if (!reach) rebuild(s);
+            if (!reach && pass < 2) rebuild(s); // new rows need another layout
         }
     }
 
@@ -4876,7 +4909,7 @@ struct System::Impl {
             const f32 most = mostScroll(n, d);
             if (n.gliding) {
                 n.scrollTarget = std::clamp(n.scrollTarget, 0.0f, most);
-                n.scroll += (n.scrollTarget - n.scroll) * (1.0f - std::exp(-dt * 4.0f / std::max(d.scrollSmooth > 0.0f ? d.scrollSmooth : 0.25f, 0.01f)));
+                n.scroll += (n.scrollTarget - n.scroll) * (calm ? 1.0f : 1.0f - std::exp(-dt * 4.0f / std::max(d.scrollSmooth > 0.0f ? d.scrollSmooth : 0.25f, 0.01f)));
                 if (std::fabs(n.scrollTarget - n.scroll) < 0.5f) n.scroll = n.scrollTarget, n.gliding = false;
                 continue;
             }
@@ -5664,7 +5697,15 @@ struct System::Impl {
         // Keyboard/gamepad: the topmost screen with a focusable widget that listens to the player
         holds.resize(std::max<size_t>(holds.size(), count));
         for (u32 p = 0; p < count; ++p)
-            if (players[p].navigation && !(p == 0 && typing && !keysShown())) navigate(players[p], static_cast<i32>(p), step);
+            if (players[p].navigation && !(p == 0 && typing && !keysShown())) {
+                if (p > 0 || !typing || !players[p].typing) {
+                    navigate(players[p], static_cast<i32>(p), step);
+                    continue;
+                }
+                FrameInput nav = players[p]; // without the keys editText had
+                nav.tab = 0, nav.confirm = nav.confirm && !nav.enter, nav.back = nav.back && !nav.escape;
+                navigate(nav, static_cast<i32>(p), step);
+            }
         actingPlayer = 0;
         for (Screen& s : screens) s.fresh = false;
         updateTip(in, clicked, step);
@@ -6451,10 +6492,6 @@ const std::vector<Quad>& System::render() {
             const f32 cw = w.x * vp[0][3] + w.y * vp[1][3] + w.z * vp[2][3] + vp[3][3];
             if (cw <= 1e-4f && !tag.clampToEdges) continue; // behind the camera
             f32 nx = cx / std::max(cw, 1e-4f), ny = cy / std::max(cw, 1e-4f);
-            if (cw <= 1e-4f) {
-                nx = -nx;
-                ny = -ny;
-            }
             if (!tag.clampToEdges && (nx < -1.2f || nx > 1.2f || ny < -1.2f || ny > 1.2f)) continue;
             const bool onEdge = tag.clampToEdges && (cw <= 1e-4f || std::fabs(nx) > 0.95f || std::fabs(ny) > 0.95f);
             if (!s->locals.empty()) {
@@ -6598,7 +6635,8 @@ std::vector<NodeBox> System::boxes(ScreenId screen) const {
         for (const RNode& n : s->nodes) {
             const Node& d = s->doc.nodes[n.src];
             const bool text = d.kind == NodeKind::Text;
-            const bool overflow = text && n.visible && (n.shaped.truncated || (n.shaped.width > n.rect.w + 0.5f && !d.squeeze) || n.shaped.height > n.rect.h + 0.5f);
+            const Rect in = Impl::textBox(n, d); // on its side for vertical writing
+            const bool overflow = text && n.visible && (n.shaped.truncated || (n.shaped.width > in.w + 0.5f && !d.squeeze) || n.shaped.height > in.h + 0.5f);
             NodeBox b{d.name, d.id, Impl::shownX(*s, s->nodes, static_cast<i32>(out.size())), n.rect.y, n.rect.w, n.rect.h, d.depth, n.visible, text, n.src, overflow};
             if (text)
                 for (const TextRun& r : n.shaped.runs) b.fontSize = b.fontSize > 0.0f ? std::min(b.fontSize, r.size) : r.size;
@@ -6857,9 +6895,12 @@ bool System::perform(ScreenId screen, u32 id, AccessAction action, const std::st
         return m->activate(*s, i, action == AccessAction::Increase ? 1 : -1), true;
     case AccessAction::SetText: {
         Value v;
-        if (d.widget != WidgetKind::TextInput || !m->resolve(*s, s->nodes[id], d.field, v) || v.kind != ValueKind::String) return false;
-        if (!allowedText(text, d, d.inputType) || (d.maxLength > 0 && countCharacters(text.data(), text.size()) > static_cast<u32>(d.maxLength))) return false;
-        *static_cast<std::string*>(v.data) = text;
+        if (d.widget != WidgetKind::TextInput || !m->resolve(*s, s->nodes[id], d.field, v) || (v.kind != ValueKind::String && !Impl::isNumber(v))) return false;
+        if (!allowedText(text, d, m->inputTypeOf(*s, s->nodes[id], d)) || (d.maxLength > 0 && countCharacters(text.data(), text.size()) > static_cast<u32>(d.maxLength))) return false;
+        f64 number = 0.0;
+        if (v.kind == ValueKind::String) *static_cast<std::string*>(v.data) = text;
+        else if (readNumber(text, number)) writeNumber(v, number);
+        else return false;
         if (s->editing == i) m->edit.at = {};
         m->emit(*s, i, d.action.empty() ? "changed" : d.action, d.field);
         return true;
@@ -6903,7 +6944,8 @@ bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth)
     for (size_t i = 0; i < s->nodes.size() && found < 0; ++i) {
         const RNode& n = s->nodes[i];
         if (s->doc.nodes[n.src].name != name) continue;
-        const i32 list = n.parent;
+        i32 list = n.parent;
+        while (list >= 0 && s->doc.nodes[s->nodes[static_cast<size_t>(list)].src].widget != WidgetKind::List) list = s->nodes[static_cast<size_t>(list)].parent;
         const bool row = list >= 0 && s->isVirtual[s->nodes[static_cast<size_t>(list)].src]; // its rows start at another number
         if (row ? n.listIndex == static_cast<i32>(k) : skip-- == 0) found = static_cast<i32>(i);
         else if (row) skip = k;
@@ -6947,6 +6989,9 @@ bool System::openPopup(ScreenId screen, const std::string& frame, const std::str
             if (s->doc.nodes[s->nodes[i].src].name == name && skip-- == 0) owner = static_cast<i32>(i);
         if (owner < 0) return false;
     }
+    const NodeKey by = owner >= 0 ? Impl::keyOf(*s, owner) : NodeKey{};
+    for (const Popup& p : s->popups)
+        if (p.src == static_cast<u32>(src) && p.owner == by && !p.leaving) return true; // shows already
     m->openPopup(*s, owner, static_cast<u32>(src), owner < 0 ? PopupSide::Center : PopupSide::Below, 0.0f, 0.0f);
     return true;
 }

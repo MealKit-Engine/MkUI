@@ -171,7 +171,7 @@ bool importSvg(std::string_view svg, const std::string& name, ImportedNode& out,
             static constexpr const char* kJoins[] = {"miter", "round", "bevel"};
             if (shape.stroke.cap != LineCap::Butt) line(n, std::string("strokeCap ") + kCaps[static_cast<size_t>(shape.stroke.cap)]);
             if (shape.stroke.join != LineJoin::Miter) line(n, std::string("strokeJoin ") + kJoins[static_cast<size_t>(shape.stroke.join)]);
-            if (!shape.stroke.dash.empty()) line(n, "dash " + num(shape.stroke.dash[0] * k) + " " + num(shape.stroke.dash[shape.stroke.dash.size() > 1 ? 1 : 0] * k));
+            if (const std::vector<f32>& dash = shape.stroke.dash; !dash.empty() && dash[dash.size() > 1 ? 1 : 0] * k >= 0.005f) line(n, "dash " + num(dash[0] * k) + " " + num(dash[dash.size() > 1 ? 1 : 0] * k));
         }
         child(out.node, std::move(n));
     }
@@ -269,13 +269,14 @@ struct FigmaReader {
         if (across == "BASELINE") note("aligned by baseline: aligned by the middle here");
     }
 
-    void look(const Json& n, SourceNode& out, bool text) const {
-        if (const Json* p = topPaint(n["fills"]))
+    // lineOnly: its shape is the line itself, filled with the line's paint
+    void look(const Json& n, SourceNode& out, bool text, bool lineOnly) const {
+        if (const Json* p = topPaint(n[lineOnly ? "strokes" : "fills"]))
             if (const std::string fill = paint(*p); !fill.empty()) {
                 const bool plain = fill[0] == '#';
                 line(out, (!text ? "fill " : plain ? "color " : "textFill ") + fill);
             }
-        if (const Json* p = topPaint(n["strokes"]); p && n["strokeWeight"].num() > 0.0) {
+        if (const Json* p = lineOnly ? nullptr : topPaint(n["strokes"]); p && n["strokeWeight"].num() > 0.0) {
             std::string color = paint(*p);
             if (color.empty() || color[0] != '#') {
                 note("a gradient on a line: one color");
@@ -288,7 +289,7 @@ struct FigmaReader {
                 const std::string side = n["strokeAlign"].str("INSIDE");
                 if (side == "CENTER") line(out, "strokeAlign center");
                 else if (side == "OUTSIDE") line(out, "strokeAlign outside");
-                if (const std::vector<Json>& dash = n["strokeDashes"].array; !dash.empty()) line(out, "dash " + num(dash[0].num()) + " " + num(dash[dash.size() > 1 ? 1 : 0].num()));
+                if (const std::vector<Json>& dash = n["strokeDashes"].array; !dash.empty() && dash[dash.size() > 1 ? 1 : 0].num() >= 0.005) line(out, "dash " + num(dash[0].num()) + " " + num(dash[dash.size() > 1 ? 1 : 0].num()));
             }
         }
         if (const std::vector<Json>& r = n["rectangleCornerRadii"].array; r.size() == 4)
@@ -356,7 +357,8 @@ struct FigmaReader {
         if (!n["characterStyleOverrides"].array.empty()) note("a text in several styles: one style");
     }
 
-    SourceNode read(const Json& n, const Json* parent, f64 originX, f64 originY) {
+    // outer: the box of the parent before it was turned; outerTurn: the turns around it, degrees
+    SourceNode read(const Json& n, const Json* parent, const Rect& outer, f64 outerTurn) {
         const std::string type = n["type"].str();
         const bool text = type == "TEXT";
         SourceNode out;
@@ -367,16 +369,37 @@ struct FigmaReader {
         Rect box = bounds;
         f64 turned = 0.0;
         if (const std::vector<Json>& t = n["relativeTransform"].array; t.size() == 2 && t[0].array.size() == 3 && t[1].array.size() == 3) turned = std::atan2(t[1].array[0].num(), t[0].array[0].num()) * 57.29577951308232;
-        if (std::fabs(turned) > 0.05 && n["size"]["x"].num() > 0.0) {
+        if ((std::fabs(turned) > 0.05 || outerTurn != 0.0) && n["size"]["x"].num() > 0.0) {
             box.w = n["size"]["x"].num(), box.h = n["size"]["y"].num();
             box.x = bounds.x + (bounds.w - box.w) * 0.5, box.y = bounds.y + (bounds.h - box.h) * 0.5;
         } else turned = 0.0;
+
+        // Only a line, as icons are: Figma gives its outline as strokeGeometry, which reaches past the box
+        VectorPath lineShape;
+        if (type == "VECTOR" && n["fillGeometry"].array.empty()) {
+            std::string data;
+            for (const Json& g : n["strokeGeometry"].array) data += (data.empty() ? "" : " ") + g["path"].str();
+            if (data.empty() || !parsePathData(data, lineShape)) lineShape.subs.clear();
+        }
+        if (!lineShape.subs.empty()) {
+            f32 b[4];
+            tightBounds(lineShape, b);
+            for (VectorPath::Sub& s : lineShape.subs)
+                for (size_t i = 0; i + 1 < s.points.size(); i += 2) s.points[i] -= b[0], s.points[i + 1] -= b[1];
+            const f64 all = (outerTurn + turned) / 57.29577951308232, co = std::cos(all), si = std::sin(all);
+            const f64 ox = (static_cast<f64>(b[0]) + b[2] - box.w) * 0.5, oy = (static_cast<f64>(b[1]) + b[3] - box.h) * 0.5; // between the middles
+            const f64 midX = box.x + box.w * 0.5 + ox * co - oy * si, midY = box.y + box.h * 0.5 + ox * si + oy * co;
+            box.w = std::max(static_cast<f64>(b[2]) - b[0], 0.01), box.h = std::max(static_cast<f64>(b[3]) - b[1], 0.01);
+            box.x = midX - box.w * 0.5, box.y = midY - box.h * 0.5;
+        }
 
         const std::string around = parent ? (*parent)["layoutMode"].str("NONE") : "NONE";
         const bool placed = (around == "HORIZONTAL" || around == "VERTICAL") && n["layoutPositioning"].str() != "ABSOLUTE";
         if (parent && !placed) {
             if (around == "HORIZONTAL" || around == "VERTICAL") line(out, "absolute");
-            line(out, "pos " + num(box.x - originX) + " " + num(box.y - originY));
+            const f64 back = -outerTurn / 57.29577951308232, co = std::cos(back), si = std::sin(back);
+            const f64 dx = box.x + box.w * 0.5 - outer.x - outer.w * 0.5, dy = box.y + box.h * 0.5 - outer.y - outer.h * 0.5;
+            line(out, "pos " + num(outer.w * 0.5 + dx * co - dy * si - box.w * 0.5) + " " + num(outer.h * 0.5 + dx * si + dy * co - box.h * 0.5));
         }
         if (type == "LINE") box.h = std::max(n["strokeWeight"].num(1.0), 0.5);
         const std::string resize = text ? n["style"]["textAutoResize"].str("NONE") : std::string();
@@ -403,20 +426,21 @@ struct FigmaReader {
             if (hole > 0.001 || std::fabs(to - from) < 6.28) line(out, "shape ring " + fraction(1.0 - hole) + " " + num(from * 57.29577951308232 + 90.0) + " " + num((to - from) * 57.29577951308232));
             else line(out, "shape ellipse");
         } else if (type == "VECTOR" || type == "STAR" || type == "REGULAR_POLYGON" || type == "BOOLEAN_OPERATION") {
-            if (!outline(n, box, out)) {
+            if (!lineShape.subs.empty()) line(out, "shape path " + num(box.w) + " " + num(box.h) + " " + writePathData(lineShape, std::max(box.w, box.h) < 40.0 ? 3 : 2));
+            else if (!outline(n, box, out)) {
                 if (type == "REGULAR_POLYGON") line(out, "shape polygon 3");
                 else if (type == "STAR") line(out, "shape star 5 0.38");
                 else note("shapes without their outline: save the file with geometry=paths");
             }
         }
-        look(n, out, text);
+        look(n, out, text, !lineShape.subs.empty());
         if (n["clipsContent"].flag() && !n["children"].array.empty()) line(out, n["cornerRadius"].num() > 0.0 ? "clip round" : "clip");
         if (type == "BOOLEAN_OPERATION" || text) return out; // its parts are in the outline
         layout(n, out);
         for (const Json& c : n["children"].array) {
             if (hidden(c)) continue;
             if (c["isMask"].flag()) note("a mask layer: left out");
-            else if (c["type"].str() != "SLICE") child(out, read(c, &n, bounds.x, bounds.y));
+            else if (c["type"].str() != "SLICE") child(out, read(c, &n, box, outerTurn + turned));
         }
         return out;
     }
@@ -433,7 +457,7 @@ struct FigmaReader {
         ImportedNode made;
         const Rect box = rectOf(n["absoluteBoundingBox"]);
         made.width = static_cast<f32>(box.w), made.height = static_cast<f32>(box.h);
-        made.node = read(n, nullptr, box.x, box.y);
+        made.node = read(n, nullptr, box, 0.0);
         out.push_back(std::move(made));
     }
 };

@@ -498,6 +498,8 @@ struct AnimBlock {
             }
         if (!timed && last > 0.0f) a.duration = last;
         else if (last > a.duration + 1e-4f) error(line, "animation '" + name + "' has a key after its duration");
+        for (const AnimEvent& e : a.events)
+            if (e.time > a.duration + 1e-4f) error(line, "animation '" + name + "' has an event after its duration");
         if (a.tracks.empty() && a.path.empty() && a.events.empty()) return error(line, "animation '" + name + "' animates nothing"), void();
         std::stable_sort(a.events.begin(), a.events.end(), [](const AnimEvent& x, const AnimEvent& y) { return x.time < y.time; });
         out.push_back(std::move(a));
@@ -687,7 +689,9 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
     if (anim.open) report(anim.line, "animate without end");
     for (const std::string& variant : variants) {
         std::vector<std::string> begun; // a shadow's first line of a variant replaces the plain layers, its next ones add to it
-        for (const auto& [at, t] : varied) {
+        for (const auto& entry : varied) {
+            const u32 at = entry.first; // names a lambda can take
+            const std::vector<std::string>& t = entry.second;
             if (t[1] != variant) continue;
             const std::string &kind = t[2], &name = t[3];
             const auto put = [&](auto& list, const auto& value) {
@@ -856,11 +860,12 @@ Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme) {
     Node n = base;
     for (const AtRule& rule : base.ats) {
         if (!rule.holds(screenAspect)) continue;
-        bool shadows = false;
+        bool shadows = false, inner = false;
         for (const std::string& line : rule.lines) {
             const std::string word = split(line)[0];
             if (word == "layout") n.reverse = n.wrap = false; // the whole line replaces the node's own
             if (word == "shadow" && !std::exchange(shadows, true)) n.visual.shadows.clear();
+            if (word == "innerShadow" && !std::exchange(inner, true)) n.visual.innerShadows.clear();
             applyProperty(n, line, theme); // checked when it was read
         }
     }
@@ -920,7 +925,7 @@ bool parseEase(const std::string& s, Ease& out) {
         return out = easeWith(Ease::Bezier, v[0], v[1], v[2], v[3]), true;
     }
     if (s == "spring") return out = easeWith(Ease::Spring, 1.5f), true;
-    if (callNumbers(s, "spring", v, 1) == 1 && v[0] > 0.0f && v[0] <= 4.0f) return out = easeWith(Ease::Spring, v[0]), true;
+    if (callNumbers(s, "spring", v, 1) == 1 && v[0] >= 0.01f && v[0] <= 4.0f) return out = easeWith(Ease::Spring, v[0]), true;
     if (callNumbers(s, "steps", v, 1) == 1 && v[0] >= 1.0f && v[0] <= 400.0f) return out = easeWith(Ease::Steps, std::floor(v[0]) / 100.0f), true;
     return false;
 }
@@ -1372,6 +1377,14 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.direction = t[1] == "ltr" ? TextDirection::LeftToRight : t[1] == "rtl" ? TextDirection::RightToLeft : TextDirection::Auto;
         return true;
     }
+    if (k == "textFill" && theme && args == 1 && t[1].size() > 1 && t[1][0] == '$')
+        for (const Resource& r : theme->resources)
+            if (r.kind == "paint" && r.name == t[1].substr(1)) {
+                Node probe;
+                if (!applyProperty(probe, resourceLine(r), r.args.size() == 1 ? nullptr : theme, error)) return false;
+                n.textFill = probe.visual.fill;
+                return true;
+            }
     if (k == "textFill") return parsePaint(t, theme, n.textFill) || fail("textFill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ... | radial ... | conic ... | none");
     if (k == "span") {
         f32 tag = 0;

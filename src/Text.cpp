@@ -169,7 +169,7 @@ void shapeRuby(const std::vector<u32>& cps, size_t from, size_t to, u32 begin, A
 void shapeRightToLeft(const Node& d, Atlas& atlas, Shaped& out) {
     std::vector<ShapedGlyph>& glyphs = out.glyphs;
     out.codepoints.resize(glyphs.size()); // as they were written: the forms are told from these
-    for (size_t i = 0; i < glyphs.size(); ++i) out.codepoints[i] = glyphs[i].cp;
+    for (size_t i = 0; i < glyphs.size(); ++i) out.codepoints[i] = glyphs[i].cap ? kObjectReplacement : glyphs[i].cp; // a keycap is one neutral thing
     const auto before = [&](size_t i) -> u32 { // marks don't come between
         while (i-- > 0)
             if (!isArabicMark(out.codepoints[i])) return out.codepoints[i];
@@ -413,11 +413,11 @@ void justifyLine(Shaped& s, ShapedLine& line, f32 width) {
     const f32 room = width - line.width;
     if (room <= 0.0f || end <= line.begin + 1) return;
     u32 spaces = 0, gaps = 0;
-    for (u32 i = line.begin; i + 1 < end; ++i) spaces += s.glyphs[i].cp == ' ' ? 1u : 0u, gaps += sticks(s, i + 1) ? 0u : 1u;
+    for (u32 i = line.begin; i + 1 < end; ++i) spaces += s.glyphs[i].cp == ' ' && !s.glyphs[i].cap ? 1u : 0u, gaps += sticks(s, i + 1) ? 0u : 1u;
     if (!spaces && !gaps) return;
     const f32 more = room / static_cast<f32>(spaces ? spaces : gaps);
     for (u32 i = line.begin; i + 1 < end; ++i)
-        if (spaces ? s.glyphs[i].cp == ' ' : !sticks(s, i + 1)) s.glyphs[i].advance += more;
+        if (spaces ? s.glyphs[i].cp == ' ' && !s.glyphs[i].cap : !sticks(s, i + 1)) s.glyphs[i].advance += more;
     line.width = width;
 }
 

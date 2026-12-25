@@ -176,7 +176,6 @@ void App::drawScreens() {
         });
         if (!p.running) {
             const bool all = p.language != m_language;
-            p.language = m_language;
             std::vector<ScreensPanel::Job> jobs;
             for (const auto& [file, picture] : p.pictures)
                 if (all || picture.stamp != picture.wanted) jobs.push_back({file, picture.wanted});
@@ -185,7 +184,10 @@ void App::drawScreens() {
                 std::lock_guard<std::mutex> lock(p.mutex);
                 waiting = !p.ready.empty(); // taken below: not made twice
             }
-            if (!jobs.empty() && !waiting) p.start(m_project, std::move(jobs));
+            if (!waiting) {
+                p.language = m_language;
+                if (!jobs.empty()) p.start(m_project, std::move(jobs));
+            }
         }
     }
     std::vector<std::pair<ScreensPanel::Job, Canvas>> ready;
@@ -389,7 +391,7 @@ void App::drawFlowMap(const std::vector<std::string>& screens, const std::vector
         ImGui::SetCursorScreenPos(lo);
         ImGui::SetNextItemAllowOverlap();
         ImGui::InvisibleButton("##card", ImVec2(half.x * 2.0f, half.y * 2.0f));
-        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_AllowWhenOverlappedByItem);
         if (hovered) over = q.screen;
         if (ImGui::IsItemActivated()) p.picked = q.screen, p.dragging = q.screen, p.grabX = q.x - io.MousePos.x / unit, p.grabY = q.y - io.MousePos.y / unit;
         if (ImGui::IsItemActive() && p.dragging == q.screen && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {

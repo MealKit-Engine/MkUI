@@ -30,6 +30,11 @@ void straighten(Sub& s, size_t piece) {
         p[axis + 4] = a + (b - a) * 2.0f / 3.0f;
     }
 }
+bool isLine(const Sub& s, size_t piece) { // its handles lie on the straight way
+    const f32* p = &s.points[pointOf(piece)];
+    const f32 dx = p[6] - p[0], dy = p[7] - p[1], slack = (dx * dx + dy * dy) * 1e-3f;
+    return std::fabs((p[2] - p[0]) * dy - (p[3] - p[1]) * dx) <= slack && std::fabs((p[4] - p[0]) * dy - (p[5] - p[1]) * dx) <= slack;
+}
 void at(const f32* p, f32 t, f32& x, f32& y) {
     const f32 u = 1.0f - t, a = u * u * u, b = 3.0f * u * u * t, c = 3.0f * u * t * t, d = t * t * t;
     x = a * p[0] + b * p[2] + c * p[4] + d * p[6];
@@ -129,13 +134,19 @@ void removeAnchor(VectorPath& path, size_t sub, size_t anchor) {
     std::vector<f32>& p = s.points;
     const auto erase = [&](size_t from, size_t to) { p.erase(p.begin() + static_cast<std::ptrdiff_t>(from), p.begin() + static_cast<std::ptrdiff_t>(to)); };
     if (anchor == 0) {
-        const bool round = joined(s);
+        const bool round = joined(s), lines = round && isLine(s, 0) && isLine(s, n - 1);
+        const f32 inX = p[4], inY = p[5]; // how the first piece arrives at the second point
         erase(0, 6); // starts at the second point
-        if (round) { // and ends there: the last piece keeps how it leaves
-            p[p.size() - 2] = p[0], p[p.size() - 1] = p[1];
+        if (round) { // and ends there
+            p[p.size() - 4] = inX, p[p.size() - 3] = inY, p[p.size() - 2] = p[0], p[p.size() - 1] = p[1];
+            if (lines) straighten(s, pieces(s) - 1);
         }
     } else if (anchor == n) erase(pointOf(anchor) - 4, p.size()); // the last one
-    else erase(pointOf(anchor) - 2, pointOf(anchor) + 4); // the outer handles of both pieces stay
+    else {
+        const bool lines = isLine(s, anchor - 1) && isLine(s, anchor);
+        erase(pointOf(anchor) - 2, pointOf(anchor) + 4); // the outer handles of both pieces stay
+        if (lines) straighten(s, anchor - 1);
+    }
 }
 
 bool nearestPlace(const VectorPath& path, f32 x, f32 y, PathPlace& out) {

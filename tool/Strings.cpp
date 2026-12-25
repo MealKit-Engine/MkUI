@@ -161,7 +161,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"%d rows", "%d줄"},
     {"No answer", "응답 없음"},
     {"Bad answer", "잘못된 응답"},
-    {"Took %d values of %s", "%s의 값 %d개를 가져왔어요"},
+    {"Took %d values of %s", "값 %d개를 %s에서 가져왔어요"},
     {"Following (values update twice a second)", "따라가는 중 (값을 1초에 두 번 갱신해요)"},
     {"Follow stopped: the screen isn't open there", "따라가기를 멈췄어요. 그 화면이 열려 있지 않아요"},
     {"From a running game", "실행 중인 게임에서"},

@@ -72,7 +72,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 
 // Panels in the world (mkui::PanelDraw): draw(6 * panelColumns, quads of the panel) with VSPanel and PSPanel, depth test as the panel asks, no
 // depth writes. quadOffset is where the panel's list starts
-cbuffer Panel : register(b1)
+[[vk::binding(5)]] cbuffer Panel : register(b1)
 {
     row_major float4x4 panelTransform; // PanelDraw::transform
     float panelWidth;                  // PanelDraw::width

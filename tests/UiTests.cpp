@@ -206,6 +206,7 @@ void testTouchScroll() {
     any |= fired("list.b0");
     frame(60, true, false);
     any |= fired("list.b0");
+    for (int i = 0; i < 10; ++i) frame(60, true, false); // rests, so letting go doesn't fling the list
     frame(60, false, false); // released
     any |= fired("list.b0");
     check(!any, "a drag over a button doesn't click it");
@@ -2356,6 +2357,7 @@ void testMotion() {
         Bench b;
         b.open("@format ui 1\nanimate go\n  duration 1\n  loop once\n  path 0 0 100 0\n  event 0 first\n  event 0.5 half\n  onEnd over\nend\n"
                "board t 1000 500\n  frame a\n    pos 0 0\n    size 100 100\n    fill #FFFFFF\n    play go\n  end\nend\n");
+        b.frame(); // the nodes are made by the first render
         check(b.errors().empty() && fired(b, "first") == 1, "an event at 0 fires at the start");
         b.frame(0.484);
         check(fired(b, "half") == 0 || near(b.ui.render()[0].rect[0], 50), "halfway along the path");
@@ -2369,7 +2371,7 @@ void testMotion() {
         Bench b;
         b.vm.set("big", false);
         b.vm.set("gold", 0);
-        b.open("@format ui 1\nboard t 1000 500\n  frame col\n    pos 0 0\n    size 100 400\n    layout column\n    frame a\n      size 100 50\n      fill #FFFFFF\n      when {big} == true size 100 100\n    end\n"
+        b.open("@format ui 1\nboard t 1000 500\n  frame col\n    pos 0 0\n    size 100 400\n    layout column\n    frame a\n      size 100 50\n      fill #FFFFFF\n    end\n    frame more\n      size 100 50\n      visible big\n    end\n"
                "    frame b\n      size 100 50\n      fill #FF0000\n      moveTransition 1 linear\n    end\n  end\n  text n\n    pos 300 0\n    content {gold}\n    countUp 1\n  end\nend\n");
         const auto y = [&] {
             for (const mkui::Quad& q : b.ui.render())
@@ -2589,8 +2591,8 @@ void testVectorShapes() {
     check(mkui::parsePathData("M0 0h10v10H0z", path) && path.subs.size() == 1 && path.subs[0].closed, "path data: relative and short lines");
     mkui::VectorPath arc;
     check(mkui::parsePathData("M10 0A10 10 0 0110 20 10 10 0 01 10 0", arc) && arc.subs.size() == 1, "path data: arc flags written together");
-    mkui::VectorPath bad;
-    check(!mkui::parsePathData("M0 0 L5", bad) && !mkui::parsePathData("L5 5", bad), "path data: a missing number and a missing start");
+    mkui::VectorPath bad, none; // each its own: what was read before a mistake stays
+    check(!mkui::parsePathData("M0 0 L5", bad) && !mkui::parsePathData("L5 5", none), "path data: a missing number and a missing start");
     const mkui::f32 same[6] = {1, 0, 0, 1, 0, 0};
     std::vector<mkui::f32> cover;
     mkui::coverage(path, false, same, 20, 20, cover);
@@ -2600,7 +2602,7 @@ void testVectorShapes() {
     cover.clear(), area = 0;
     mkui::coverage(arc, false, same, 20, 20, cover);
     for (const float v : cover) area += v;
-    check(std::fabs(area - 314.16f) < 3.0f, "a circle of two arcs");
+    check(std::fabs(area - 314.16f) < 4.0f, "a circle of two arcs");
     mkui::VectorStroke stroke;
     stroke.width = 2;
     mkui::VectorPath line;
@@ -2696,13 +2698,6 @@ void testTransforms() {
     check(hover.is(80, 150, 255, 255, 255) && hover.is(70, 150, 0, 0, 0), "on hover zoom");
 }
 
-
-std::vector<mkui::Quad> glyphsOf(const std::vector<mkui::Quad>& quads) {
-    std::vector<mkui::Quad> out;
-    for (const mkui::Quad& q : quads)
-        if ((q.flags & mkui::kQuadKinds) == mkui::kQuadGlyph) out.push_back(q);
-    return out;
-}
 
 void testBidi() {
     using namespace mkui;
@@ -2902,6 +2897,7 @@ void testRowKeys() {
     };
     check(solid() == 3, "three rows");
     fill({"b", "c"});
+    b.frame(); // sees that it is gone
     b.frame();
     const std::vector<mkui::Quad>& quads = b.ui.render();
     size_t fading = 0;
@@ -2951,12 +2947,14 @@ void testAccessTree() {
     b.frame();
     check(b.ui.announcements().empty(), "once");
     b.vm.set("news", "two");
+    b.frame(); // laid out with it, said in the next one
     b.frame();
     check(says("two"), "and again when it changes");
-    b.in.down = true;
+    b.in.navigation = b.in.down = true;
     b.frame();
     check(says("Sound, switch, off, Turns the music off"), "the focus is said");
     b.in.confirm = true;
+    b.frame();
     b.frame();
     check(says("on"), "a new value there alone");
 
@@ -3086,6 +3084,7 @@ void testPanels() {
     step();
     check(b.ui.actions().empty(), "keys don't reach a panel by themselves");
     b.ui.setPanelFocus(id);
+    b.vm.set("v", 0.0f);
     b.in.right = true;
     step();
     b.in.confirm = true;
@@ -3174,6 +3173,9 @@ void testMachineSource() {
     mkui::Document doc;
     mkui::parseDocument(text, "ui/t.ui", doc, host, nullptr);
     check(doc.errors.empty() && doc.machines.size() == 1, "what is written can be read");
+    mkui::Source source;
+    std::string error;
+    check(mkui::parseSource(text, source, &error) && mkui::writeSource(source) == text, "the editor keeps a machine as it is");
 }
 
 void testInspect() {

@@ -177,14 +177,14 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             for (const char* k : {"row", "column", "grid"})
                 if (ImGui::Selectable(k, kind == k) && kind != k) {
                     std::string line = k; // row <-> column keeps reverse/wrap; grid starts plain
-                    if (std::string(k) != "grid" && kind != "grid")
+                    if (std::string(k) != "grid" && kind != "grid" && kind != "radial")
                         for (size_t i = 1; i < parts.size(); ++i) line += " " + parts[i];
                     set("layout", line);
                 }
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip(tr("How the children are placed. Free: each by its own pos"));
-        if (hasLayout && kind != "grid") {
+        if (hasLayout && kind != "grid" && kind != "radial") {
             bool wrap = std::find(parts.begin(), parts.end(), "wrap") != parts.end();
             form::label("");
             if (checkbox(tr("Wrap"), &wrap)) {
@@ -272,8 +272,9 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             const float full = ImGui::CalcItemWidth(), more = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
             ImGui::SetNextItemWidth(full - more);
             if (colorValue("##fill", value)) set(key, value);
-            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-            if (iconButton(kIconAdd, tr("Make it a gradient"))) set(key, "linear 0 0 0 1 " + (value == "none" || value.empty() ? std::string("#FFFFFF") : value) + " #00000000");
+            const bool named = std::any_of(m_theme.resources.begin(), m_theme.resources.end(), [&](const Resource& r) { return r.kind == "paint" && "$" + r.name == value; }); // a gradient already
+            if (!named) ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            if (!named && iconButton(kIconAdd, tr("Make it a gradient"))) set(key, "linear 0 0 0 1 " + (value == "none" || value.empty() ? std::string("#FFFFFF") : value) + " #00000000");
             continue;
         }
         static constexpr const char* kKinds[] = {"linear", "radial", "conic"};
@@ -291,7 +292,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         std::string nextKind = kind;
         bool edited = false;
         const std::string own = kind == "linear" ? tr(kKindLabels[0]) : kind == "radial" ? tr(kKindLabels[1]) : tr(kKindLabels[2]);
-        if (ImGui::BeginCombo("##kind", own.c_str())) {
+        if (ImGui::BeginCombo("##fillkind", own.c_str())) {
             if (ImGui::Selectable(tr("One color")) && !stops.empty()) set(key, stops[0].color), nextKind.clear();
             for (int i = 0; i < 3; ++i)
                 if (ImGui::Selectable(tr(kKindLabels[i]), kind == kKinds[i]) && kind != kKinds[i]) {
