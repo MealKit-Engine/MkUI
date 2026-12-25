@@ -74,9 +74,26 @@ ScreenChecker::ScreenChecker(const std::string& project) : m_project(project), m
     rules = readRules(project);
 }
 
-std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyResolution) const {
+const MadeUp& ScreenChecker::madeUp(const std::string& file) {
+    if (const auto at = m_madeUp.find(file); at != m_madeUp.end()) return at->second;
+    const CheckResult r = run({file, m_hasLanguage ? m_language : language, std::string(1, kPageMark), kResolutions[0].w, kResolutions[0].h}, false);
+    return m_madeUp[file] = madeUpOf(r.doc, r.boxes);
+}
+
+std::vector<std::string> ScreenChecker::sets(const std::string& file) {
     std::vector<std::string> sets = valueSetsOf(m_project, file);
-    if (sets.empty()) sets.emplace_back(); // no file: every flag on
+    if (sets.empty()) sets = madeUp(file).pages;
+    if (sets.empty()) sets.emplace_back(); // everything on, and nothing in the way of anything else
+    return sets;
+}
+
+Values ScreenChecker::valuesOf(const std::string& file, const std::string& set) {
+    if (set.empty() || set[0] != kPageMark) return readValues(valuesPath(m_project, file, set));
+    return set.size() == 1 ? Values{} : madeUp(file).of(set);
+}
+
+std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyResolution) {
+    const std::vector<std::string> sets = this->sets(file);
     // The shapes few games have are asked of the screens that were made for them
     std::string text;
     bool shapes = false;
@@ -100,6 +117,7 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
 
 CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     CheckResult out;
+    Values values = valuesOf(view.file, view.set); // first: may run the view with everything on
     if (!m_hasLanguage || m_language != view.language) {
         m_host.loadStrings(view.language);
         m_language = view.language, m_hasLanguage = true;
@@ -115,7 +133,6 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     Theme theme;
     loadTheme(theme, m_host);
     parseDocument(text, view.file, doc, m_host, &theme);
-    Values values = readValues(valuesPath(m_project, view.file, view.set));
     ValueModel model = modelOf(fieldsOf(doc, m_host), values);
     const ScreenId screen = m_ui.open(view.file);
     if (view.file == m_draftFile) m_ui.setDraft(screen, &m_draft);
@@ -160,6 +177,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
         }
     if (measure) flatten(m_picture, kGameColor);
     m_ui.bind(screen, Model{}); // model goes away here
+    out.doc = std::move(doc);
     return out;
 }
 

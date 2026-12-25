@@ -380,8 +380,10 @@ files the game reads as they are.
 - **Value sets** (the list above the values and at the right end of the row above the picture) keep one screen in several
   situations, such as a HUD during play, in a chase and with the map open. Default is
   `<project>/art/ui/samples/<screen>.values`, a named set `<screen>.<set>.values` beside it (not shipped); **+** saves the
-  values on screen as a new set. **Everything on** shows the made-up defaults, so every part of the screen at once; it is what a
-  screen without saved values starts with, and it is read-only once there are sets.
+  values on screen as a new set. Under **Made up** are the pages of the screen with made-up values: things whose `visible` flags put them in
+  the same place (tabs, windows, a question over a window) never show together, and the Designer finds them by where they land
+  (`tool/MadeUp.cpp`). A screen without saved values starts with the first page; **Everything on** shows every part at once. Made-up
+  values are read-only once there are sets.
 - **Checks** (a tab beside Preview) shows the screen in every resolution, language and value set at once (ultrawide and phones only for screens
   with `at` or `safeArea` lines). Marked are texts that are cut or
   run over the edge, and on a 1920×1080 screen texts under 18 px or with too little contrast (WCAG: 4.5, 3 from 24 px). Contrast is
@@ -393,7 +395,8 @@ files the game reads as they are.
   per value set in the game's language on a 1920×1080 screen; right-click any other view to approve that too.
 - **From a running game** (bottom of Values): a game or editor of the same project started with the live connection
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
-  bound to this screen, **Follow** keeps copying twice a second. Saved `.ui` files reload in the running game by themselves.
+  bound to this screen, **Follow** keeps copying twice a second. `MkUI --take [<set>]` does the same without a window, for one screen
+  (`--file`) or all the game has open: real names, pictures and lengths to design with. Saved `.ui` files reload in the running game by themselves.
 - A file changed on disk reloads by itself when there are no edits. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo and redo.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
@@ -402,6 +405,7 @@ Without a project it starts on the suite's recent projects and [Open folder...].
 ```
 MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
 MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
+MkUI --take [<set>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures

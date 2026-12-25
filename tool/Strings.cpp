@@ -148,6 +148,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Use these values", "이 값 쓰기"},
     {"Default", "기본"},
     {"Everything on", "모두 켜기"},
+    {"Made up", "지어낸 값"},
+    {"Made-up values: one page of the screen, without what lies in the same place", "지어낸 값이에요. 같은 자리에 겹치는 것은 빼고 화면의 한 페이지만 보여요"},
     {"Made-up values: every part of the screen shows at once, also parts the game never shows together", "지어낸 값이에요. 게임에서는 함께 나오지 않는 부분까지 화면의 모든 부분이 한꺼번에 보여요"},
     {"The values the screen is shown with: one set for each situation it is seen in", "화면을 보여 줄 때 쓰는 값이에요. 화면이 나오는 상황마다 하나씩 만들어요"},
     {"New value set", "새 값 세트"},

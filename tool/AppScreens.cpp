@@ -77,7 +77,7 @@ struct App::ScreensPanel {
             ScreenChecker checker(project);
             for (const Job& j : jobs) {
                 if (stop) break;
-                checker.run({j.file, language, {}, kResolutions[0].w, kResolutions[0].h}, false);
+                checker.run({j.file, language, checker.sets(j.file).front(), kResolutions[0].w, kResolutions[0].h}, false);
                 Canvas c = checker.thumbnail(kPictureSize);
                 std::lock_guard<std::mutex> lock(mutex);
                 ready.emplace_back(j, std::move(c));
@@ -168,7 +168,11 @@ void App::drawScreens() {
         u64 shared = timeOf(m_host.assets / pathOf(kThemeFile)) + 1;
         for (const std::string& f : m_files)
             if (isComponent(f)) shared = shared * 1099511628211ull ^ timeOf(m_host.assets / pathOf(f));
-        for (const std::string& f : m_files) p.pictures[f].wanted = (shared * 1099511628211ull ^ timeOf(m_host.assets / pathOf(f)) ^ timeOf(valuesPath(m_project, f, {})) * 31ull) | 1ull;
+        for (const std::string& f : m_files) {
+            const std::vector<std::string> sets = valueSetsOf(m_project, f); // the first is shown
+            const u64 values = sets.empty() ? 0ull : timeOf(valuesPath(m_project, f, sets.front()));
+            p.pictures[f].wanted = (shared * 1099511628211ull ^ timeOf(m_host.assets / pathOf(f)) ^ values * 31ull) | 1ull;
+        }
         std::erase_if(p.pictures, [&](const auto& entry) {
             const bool gone = std::find(m_files.begin(), m_files.end(), entry.first) == m_files.end();
             if (gone && entry.second.texture) SDL_DestroyTexture(entry.second.texture);
@@ -506,13 +510,14 @@ bool App::drawBefore(ImDrawList& draw, ImVec2 pos, ImVec2 size, bool hovered) {
         m_before.on = true, m_before.split = split, m_before.file = m_file;
     }
     const std::string& text = m_before.pinned.empty() ? m_savedText : m_before.pinned;
-    const std::string key = std::to_string(res.w) + "x" + std::to_string(res.h) + " " + m_language + " " + m_valueSet + "\n" + m_themeSaved + "\n" + text;
+    const std::string set = m_everythingOn ? std::string(1, kPageMark) : m_valueSet;
+    const std::string key = std::to_string(res.w) + "x" + std::to_string(res.h) + " " + m_language + " " + set + "\n" + m_themeSaved + "\n" + text;
     if (key != m_before.key) {
         m_before.key = key;
         ScreenChecker checker(m_project);
         checker.setDraft(m_file, text);
         if (m_hasTheme) checker.setTheme(m_themeSaved);
-        checker.run({m_file, m_language, m_valueSet, res.w, res.h}, true);
+        checker.run({m_file, m_language, set, res.w, res.h}, true);
         if (m_before.texture) SDL_DestroyTexture(m_before.texture);
         m_before.texture = textureOf(m_renderer, checker.picture());
         SDL_GetTextureSize(m_before.texture, &m_before.width, &m_before.height);

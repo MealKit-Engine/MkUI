@@ -280,7 +280,9 @@ private:
     void buildModel();
     void loadValues();
     void saveValues();
-    bool canSaveValues() const { return !m_everythingOn || m_valueSets.empty(); }
+    void pickMadeUp();
+    bool onMadeUpPage() const;
+    bool canSaveValues() const { return (!m_everythingOn && !onMadeUpPage()) || m_valueSets.empty(); }
     bool newValueSet(const std::string& name); // a copy of the values shown now
     void valueSetCombo(const char* id);
     std::vector<std::string> otherWarnings() const; // log lines Problems doesn't show in another form
@@ -377,7 +379,9 @@ private:
     bool m_valuesOn = true;
     std::vector<std::string> m_valueSets; // of the open screen: "" is <screen>.values, "tagger" <screen>.tagger.values
     std::string m_valueSet;               // the one shown
-    bool m_everythingOn = false;          // no set: made-up values with every flag on
+    bool m_everythingOn = false;          // made-up values with every flag on
+    std::shared_ptr<struct MadeUp> m_madeUp; // the pages of the open screen: sets called "@<flag>"
+    std::string m_madeUpKey;              // what they were made from
     std::vector<mkcontract::live::Instance> m_live; // running games/editors of this project
     std::vector<std::string> m_liveScreens;         // per instance: its open screens ("ui/hud.ui (HudVm)")
     double m_liveCheck = -10.0, m_followTime = 0.0;
