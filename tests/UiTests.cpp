@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <tuple>
 #include <sstream>
 #include <string>
 
@@ -2794,7 +2795,120 @@ void testTextFeatures() {
 }
 
 
+void testLocale() {
+    using namespace mkui;
+    const auto grouped = [](const Locale& l, f64 x, int decimals) { std::string out; appendGrouped(out, l, x, decimals); return out; };
+    const auto brief = [](const Locale& l, f64 x) { std::string out; appendShort(out, l, x, 1); return out; };
+    const auto date = [](const Locale& l, i64 at, const char* pattern) { std::string out; appendDate(out, l, at, pattern); return out; };
+    const auto plural = [](const Locale& l, f64 n, const char* choices) { std::string out; appendPlural(out, l, n, choices); return out; };
+    const Locale en = localeOf("en"), ko = localeOf("ko-KR"), de = localeOf("de"), hi = localeOf("hi"), ru = localeOf("ru"), ar = localeOf("ar");
+    check(grouped(en, 1234567.891, 2) == "1,234,567.89" && grouped(en, -0.001, 1) == "0.0" && grouped(en, 999.0, 0) == "999", "numbers in English");
+    check(grouped(de, 1234567.5, 1) == "1.234.567,5" && grouped(hi, 1234567, 0) == "12,34,567", "other separators and groups");
+    check(brief(en, 1234) == "1.2K" && brief(en, 999999) == "999.9K" && brief(en, 2000000) == "2M" && brief(en, 12) == "12", "short numbers");
+    check(brief(ko, 12345) == "1.2\xEB\xA7\x8C" && brief(ko, 9999) == "9,999", "short numbers by ten thousands");
+    check(date(en, 0, "YYYY-MM-DD ddd HH:mm:ss") == "1970-01-01 Thu 00:00:00", "the first second");
+    check(date(en, 1709208000, "D MMMM YY, h:mm A") == "29 February 24, 12:00 PM", "a leap day");
+    check(date(en, -1, "YYYY/M/D HH:mm") == "1969/12/31 23:59" && date(en, 0, "'at' H") == "at 0", "before 1970, and letters that stay");
+    Locale seoul = ko;
+    seoul.offsetMinutes = 540;
+    check(date(seoul, 1709208000, "M/D HH") == "2/29 21", "the player's clock");
+    check(plural(en, 1, "one=# item;other=# items") == "1 item" && plural(en, 1500, "one=# item;other=# items") == "1,500 items", "plural in English");
+    check(plural(en, 0, "0=nothing;one=# item;other=# items") == "nothing" && plural(ko, 1, "one=a;other=b") == "b", "a number's own words; no plural forms");
+    check(std::string(pluralForm(ru.plural, 21)) == "one" && std::string(pluralForm(ru.plural, 3)) == "few" && std::string(pluralForm(ru.plural, 12)) == "many", "plural in Russian");
+    check(std::string(pluralForm(ar.plural, 2)) == "two" && std::string(pluralForm(ar.plural, 103)) == "few" && ar.rightToLeft, "plural in Arabic");
+
+    Bench b;
+    b.vm.set("gold", 12345), b.vm.set("rate", 0.256f), b.vm.set("items", 1), b.vm.set("who", "female"), b.vm.set("up", 5), b.vm.set("left", 3725);
+    b.open("@format ui 1\nboard t 1000 500\n  text a\n    content {gold:n} {gold:short} {rate:pct1} {items:plural one=# item;other=# items} {who:select male=he;female=she} {up:+n} {up:pad3} {left:hours}\n  end\nend\n");
+    check(b.ui.textOf(b.screen, "a") == "12,345 12.3K 25.6% 1 item she +5 005 1:02:05", "formats in a text");
+    b.ui.setLocale(de);
+    b.frame();
+    check(b.ui.textOf(b.screen, "a").rfind("12.345 ", 0) == 0, "the language can change while the screen is open");
+}
+
+// "name:text name:text ...": what the texts of the open screen show, from the first to the last
+std::string textsOf(Bench& b, const char* only = nullptr) {
+    std::map<std::string, int> seen;
+    std::string out;
+    for (const mkui::NodeBox& n : b.ui.boxes(b.screen)) {
+        if (!n.text) continue;
+        const std::string text = b.ui.textOf(b.screen, n.name + "#" + std::to_string(seen[n.name]++));
+        if (!n.visible || (only && n.name != only)) continue;
+        out += only ? text + " " : n.name + ":" + text + " ";
+    }
+    return out;
+}
+
+void testListViews() {
+    Bench b;
+    const auto fill = [&](std::initializer_list<std::tuple<const char*, const char*, int>> rows) {
+        std::vector<mkui::ValueModel>& list = b.vm.list("items");
+        list.clear();
+        list.resize(rows.size());
+        size_t i = 0;
+        for (const auto& [name, kind, price] : rows) list[i].set("name", name), list[i].set("kind", kind), list[i++].set("price", price);
+    };
+    const auto shown = [&](const char* node) { return textsOf(b, node); };
+    fill({{"Sword", "weapon", 30}, {"apple", "food", 5}, {"Bow", "weapon", 20}, {"Bread", "food", 5}});
+    b.vm.set("tab", ""), b.vm.set("find", ""), b.vm.set("by", "name"), b.vm.set("down", false);
+    const std::string head = "@format ui 1\nboard t 1000 500\n  frame list\n    size 300 hug\n    layout column\n    list items\n",
+                      row = "    text row\n      content {name}\n      size hug 20\n", tail = "  end\nend\n";
+    b.open(head + "    sort price descending name\n    filterBy kind tab\n    search find name\n" + row + "    end\n    text none\n      rowFor empty\n      content nothing\n    end\n" + tail);
+    check(b.ui.info(b.screen).errors.empty(), "list lines are read");
+    check(shown("row") == "Sword Bow apple Bread ", "sorted by two fields, one downwards");
+    b.vm.set("tab", "Food");
+    b.frame();
+    check(shown("row") == "apple Bread ", "filterBy a field of the view model");
+    b.vm.set("find", "BRE");
+    b.frame();
+    check(shown("row") == "Bread " && shown("none").empty(), "search doesn't mind the case");
+    b.vm.set("find", "xyz");
+    b.frame();
+    check(shown("row").empty() && shown("none") == "nothing ", "no rows: the empty template");
+
+    Bench g;
+    std::swap(b.vm, g.vm);
+    g.open(head + "    group kind\n    sortBy by down\n    filter {price} < 30\n    text title\n      rowFor header\n      content {kind}\n    end\n    text cheap\n      rowFor {price} <= 5\n      content {name}\n    end\n" + row + "    end\n" + tail);
+    check(textsOf(g) == "title:food cheap:apple cheap:Bread title:weapon row:Bow ", "groups with headers, a template by a condition, a filter");
+    g.vm.set("down", true);
+    g.frame();
+    check(textsOf(g, "cheap") == "Bread apple ", "sorted by the field the view model names, downwards");
+}
+
+void testRowKeys() {
+    Bench b;
+    std::vector<mkui::ValueModel>& list = b.vm.list("items");
+    const auto fill = [&](std::initializer_list<const char*> ids) {
+        list.clear();
+        list.resize(ids.size());
+        size_t i = 0;
+        for (const char* id : ids) list[i++].set("id", id);
+    };
+    fill({"a", "b", "c"});
+    b.open("@format ui 1\nboard t 1000 500\n  frame list\n    size 300 hug\n    layout column\n    list items\n    rowKey id\n"
+           "    frame row\n      size 200 40\n      button pick\n      fill #FF0000\n      leave 0.2 40 0\n    end\n  end\nend\n");
+    const auto solid = [&] {
+        size_t k = 0;
+        for (const mkui::Quad& q : b.ui.render())
+            if (q.rect[3] == 40.0f && (q.color0 >> 24) == 255) ++k;
+        return k;
+    };
+    check(solid() == 3, "three rows");
+    fill({"b", "c"});
+    b.frame();
+    const std::vector<mkui::Quad>& quads = b.ui.render();
+    size_t fading = 0;
+    for (const mkui::Quad& q : quads) fading += (q.color0 >> 24) > 0 && (q.color0 >> 24) < 255;
+    check(solid() == 2 && fading == 1, "the row that went away fades");
+    for (int i = 0; i < 20; ++i) b.frame();
+    check(b.ui.render().size() == 2, "and is gone after that");
+}
+
+
 int main() {
+    testLocale();
+    testListViews();
+    testRowKeys();
     testBidi();
     testTextFeatures();
     testVectorShapes();

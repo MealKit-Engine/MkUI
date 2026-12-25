@@ -693,6 +693,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
+    "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
     "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
@@ -1588,6 +1589,62 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (n.widget == WidgetKind::Scroll) return fail("scroll and list on one frame: put the list in a child frame of the scroll area");
         n.widget = WidgetKind::List;
         n.field = t[1];
+        return true;
+    }
+    if (k == "sort") {
+        if (args < 1) return fail("sort <row field> [descending] [<row field> [descending] ...]");
+        n.view.sort.clear();
+        for (size_t i = 1; i < t.size(); ++i) {
+            if (t[i] == "ascending" || t[i] == "descending") {
+                if (n.view.sort.empty()) return fail("sort <row field> [descending] [<row field> [descending] ...]");
+                n.view.sort.back().descending = t[i] == "descending";
+            } else n.view.sort.push_back({t[i], false});
+        }
+        return true;
+    }
+    if (k == "sortBy") {
+        if (args < 1 || args > 2) return fail("sortBy <field with the name of a row field> [<field: descending>]");
+        n.view.sortField = t[1];
+        n.view.sortDownField = args == 2 ? t[2] : std::string();
+        return true;
+    }
+    if (k == "filter") {
+        const char* usage = "filter {row field} [<op> <value>] [and {row field} ...]";
+        n.view.filters.clear();
+        for (size_t i = 1; i < t.size();) {
+            WhenRule w;
+            const size_t next = parseCondition(t, i, w, &usage);
+            if (!next || (next < t.size() && (t[next] != "and" || next + 1 == t.size()))) return fail(usage);
+            n.view.filters.push_back(std::move(w));
+            i = next + 1;
+        }
+        return !n.view.filters.empty() || fail(usage);
+    }
+    if (k == "filterBy") return args == 2 ? (n.view.sameRow = t[1], n.view.sameField = t[2], true) : fail("filterBy <row field> <field>");
+    if (k == "search") {
+        if (args < 2) return fail("search <field> <row field> [<row field> ...]");
+        n.view.searchField = t[1];
+        n.view.searchIn.assign(t.begin() + 2, t.end());
+        return true;
+    }
+    if (k == "group") return args == 1 ? (n.view.group = t[1], true) : fail("group <row field>");
+    if (k == "rowKey") return args == 1 ? (n.view.rowKey = t[1], true) : fail("rowKey <row field>");
+    if (k == "rowFor") {
+        const char* usage = "rowFor {row field} [<op> <value>] | header | empty";
+        if (args == 1 && (t[1] == "header" || t[1] == "empty")) {
+            n.rowFor = t[1] == "header" ? RowFor::Header : RowFor::Empty;
+            return true;
+        }
+        WhenRule w;
+        if (parseCondition(t, 1, w, &usage) != t.size()) return fail(usage);
+        n.rowWhen = std::move(w);
+        n.rowFor = RowFor::When;
+        return true;
+    }
+    if (k == "leave") {
+        f32 time = 0, x = 0, y = 0;
+        if ((args != 1 && args != 3) || !num(1, time) || time < 0 || (args == 3 && (!num(2, x) || !num(3, y)))) return fail("leave <seconds> [<x> <y>]");
+        n.leaveTime = time, n.leaveShift[0] = x, n.leaveShift[1] = y;
         return true;
     }
     if (k == "virtual") return args == 0 ? (n.virtualRows = true) : fail("virtual takes no arguments");

@@ -56,10 +56,14 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     NodeBox drawn{};
     const bool hasBox = !style && selectedBox(drawn);
     std::string parentLayout;
-    bool placedByLayout = false;
+    bool placedByLayout = false, inList = false;
     if (!style && !m_selected.empty()) {
         const Path up(m_selected.begin(), m_selected.end() - 1);
-        if (const SourceNode* p = findNode(m_source, up)) placedByLayout = get(*p, "layout", parentLayout);
+        if (const SourceNode* p = findNode(m_source, up)) {
+            std::string field;
+            placedByLayout = get(*p, "layout", parentLayout);
+            inList = get(*p, "list", field);
+        }
     }
 
     // ---- Layout: position, size modes, anchors
@@ -638,7 +642,18 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                     else unset("virtual");
                 }
                 ImGui::SetItemTooltip("%s", tr("Inside a scroll area, with rows of one size: hundreds of rows cost as much as the ones on the screen"));
+                wordsRow(tr("Sort by"), "sort", {tr("Row field"), "descending"}, tr("Several fields: rank descending name"));
+                wordsRow(tr("Sort by a field"), "sortBy", {tr("Field"), tr("Field: descending")}, tr("View model fields: the name of the row field to sort by, and whether downwards. For the headers of a table"));
+                wordsRow(tr("Filter"), "filter", {tr("{field} == value and ...")}, tr("Only the rows all these hold for: {price} < 30 and {owned}"));
+                wordsRow(tr("Filter by a field"), "filterBy", {tr("Row field"), tr("Field")}, tr("Only the rows whose field reads like that field of the view model (a tab). An empty one shows all"));
+                wordsRow(tr("Search"), "search", {tr("Field"), tr("Row fields")}, tr("Only the rows with that text in one of these fields"));
+                wordsRow(tr("Group by"), "group", {tr("Row field")}, tr("Rows with the same value go together, under a child with \"rowFor header\""));
+                wordsRow(tr("Row key"), "rowKey", {tr("Row field")}, tr("What tells rows apart (an id): they keep their state and glide when the list changes"));
             }
+        }
+        if (inList) {
+            wordsRow(tr("Row for"), "rowFor", {"{kind} == shop"}, tr("A condition: this child is the template of the rows it holds for. header: before each group. empty: when there are no rows"));
+            wordsRow(tr("Leaves"), "leave", {tr("Seconds"), "x", "y"}, tr("A row that goes away fades this long, moving by x and y. Needs a row key on the list"));
         }
         wordsRow(tr("Tooltip"), "tooltip", {tr("Frame"), tr("Text or key")},
                  tr("The frame that shows after pointing at this node for a moment, and what {tooltip} in it says"));

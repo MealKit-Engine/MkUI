@@ -2,6 +2,7 @@
 
 #include "mkui/Atlas.h"
 #include "mkui/Document.h"
+#include "mkui/Locale.h"
 #include "mkui/Text.h"
 #include "mkui/Vector.h"
 
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -215,6 +217,9 @@ struct RNode {
         };
         std::vector<Count> counts;
     } motion;
+    u64 rowKey = 0;            // of the row it is in ("rowKey")
+    i32 place = -1;            // of the row it is in, among the shown ones
+    u32 rowsAt = 0, rowsCount = 0; // a list with a view: its part of Screen::rows
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     f32 turnBy = 0.0f;    // "turnField", as last drawn
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
@@ -227,6 +232,22 @@ struct NodeKey {
     i32 listIndex = -1;
     explicit operator bool() const { return screen != kNoScreen; }
     bool operator==(const NodeKey&) const = default;
+};
+
+struct RowView { // one row a list shows
+    static constexpr u32 kNoItem = 0xFFFFFFFFu;
+    u32 index = 0; // in the array (kNoItem: the "rowFor empty" node)
+    u32 src = 0;   // the template's doc node
+    u64 key = 0;   // "rowKey" (0: told by its index)
+    bool operator==(const RowView&) const = default;
+};
+
+struct Leaving { // a row that went away, as it was last drawn
+    u32 listSrc = 0;
+    i32 listIndex = -1;
+    u32 src = 0;
+    f32 x = 0, y = 0, age = 0; // where its list was, pixels; seconds
+    std::vector<Quad> quads, masks; // a mask number is one of these masks
 };
 
 struct RowWindow { // the rows a "virtual" list has now
@@ -306,6 +327,11 @@ struct Screen {
     Model vm;
     std::vector<RNode> nodes;
     std::vector<u32> listCounts; // re-expanded when list counts change
+    std::vector<u8> hasView;     // doc nodes: a list that sorts, filters, groups or has several row templates
+    std::vector<RowView> rows;   // of those lists, one after the other (RNode::rowsAt)
+    std::vector<Leaving> leaving;
+    u32 builds = 0, drawnBuild = 0; // times nodes was made, and at the last render
+    size_t quadFrom = 0, quadTo = 0; // its quads of the last render
     bool rebuild = true;
     bool bends = false; // some node is turned, slanted or zoomed by its own lines: points go through toLocal
     std::vector<std::string> bindingErrors;
@@ -393,28 +419,45 @@ void writeNumber(const Value& v, f64 value) {
     }
 }
 
-// Appends v with thousands separators
-void appendThousands(std::string& out, i64 v) {
-    char digits[32];
-    const int n = std::snprintf(digits, sizeof(digits), "%lld", static_cast<long long>(v < 0 ? -v : v));
-    if (v < 0) out += '-';
-    for (int i = 0; i < n; ++i) {
-        if (i > 0 && (n - i) % 3 == 0) out += ',';
-        out += digits[i];
-    }
+// The order of two texts, not minding the case of Latin letters
+int compareNoCase(const std::string& a, const std::string& b) {
+    const auto lower = [](char c) { return static_cast<unsigned char>(c >= 'A' && c <= 'Z' ? c + 32 : c); };
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+        if (lower(a[i]) != lower(b[i])) return lower(a[i]) < lower(b[i]) ? -1 : 1;
+    return a.size() == b.size() ? 0 : a.size() < b.size() ? -1 : 1;
 }
 
-// Formats: none, n (thousands), n1/f1 (decimal places), time (min:sec), pct (0..1 → %). Appends without temporary strings
-void appendValue(std::string& out, const Value& v, std::string_view spec, const Binder& binder) {
+// The digits at the end of a format name ("n2"), else none
+int digitsAfter(std::string_view spec, size_t at, int none) {
+    int out = 0;
+    if (at >= spec.size()) return none;
+    for (; at < spec.size(); ++at) {
+        if (spec[at] < '0' || spec[at] > '9') return none;
+        out = std::min(out * 10 + (spec[at] - '0'), 20);
+    }
+    return out;
+}
+
+// Formats: none, n (thousands), n1/f1 (decimal places), +n (with its sign), short (1.2K), pad3 (007), pct/pct1 (0..1 → %), time (min:sec),
+// hours (h:mm:ss), date, clock, datetime and "date <pattern>" (seconds since 1970), "plural one=..;other=..", "select word=..;other=..".
+// Appends without temporary strings
+void appendValue(std::string& out, const Value& v, std::string_view spec, const Binder& binder, const Locale& locale) {
     if (v.kind == ValueKind::String) {
-        out += *static_cast<const std::string*>(v.data);
+        if (spec.substr(0, 7) == "select ") appendChoice(out, *static_cast<const std::string*>(v.data), spec.substr(7));
+        else out += *static_cast<const std::string*>(v.data);
         return;
     }
     char buf[64];
     auto put = [&](int n) { out.append(buf, static_cast<size_t>(std::clamp(n, 0, static_cast<int>(sizeof(buf)) - 1))); };
+    if (spec.substr(0, 7) == "select " && (v.kind == ValueKind::Bool || !v.enumNames || v.enumNames->empty())) {
+        std::snprintf(buf, sizeof(buf), "%g", numberOf(v));
+        appendChoice(out, v.kind == ValueKind::Bool ? (truthy(v) ? "true" : "false") : buf, spec.substr(7));
+        return;
+    }
     if (v.enumNames && !v.enumNames->empty()) {
         const u64 index = static_cast<u64>(numberOf(v));
-        if (index < v.enumNames->size()) out += (*v.enumNames)[index];
+        if (spec.substr(0, 7) == "select ") appendChoice(out, index < v.enumNames->size() ? std::string_view((*v.enumNames)[index]) : std::string_view(), spec.substr(7));
+        else if (index < v.enumNames->size()) out += (*v.enumNames)[index];
         else put(std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(index)));
         return;
     }
@@ -426,9 +469,33 @@ void appendValue(std::string& out, const Value& v, std::string_view spec, const 
             put(std::snprintf(buf, sizeof(buf), "%lld:%02lld", static_cast<long long>(total / 60), static_cast<long long>(total % 60)));
             return;
         }
-        if (spec == "pct") {
-            put(std::snprintf(buf, sizeof(buf), "%.0f%%", x * 100.0));
+        if (spec == "hours") {
+            const i64 total = static_cast<i64>(std::floor(std::clamp(x, 0.0, 1e15)));
+            put(std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", static_cast<long long>(total / 3600), static_cast<long long>(total / 60 % 60), static_cast<long long>(total % 60)));
             return;
+        }
+        if (spec.substr(0, 3) == "pct") {
+            for (const char c : locale.percent) {
+                if (c == '#') appendGrouped(out, locale, x * 100.0, digitsAfter(spec, 3, 0));
+                else out += c;
+            }
+            return;
+        }
+        if (spec.substr(0, 5) == "short") return appendShort(out, locale, x, digitsAfter(spec, 5, 1));
+        if (spec.substr(0, 7) == "plural ") return appendPlural(out, locale, x, spec.substr(7));
+        if (spec.substr(0, 4) == "date" || spec == "clock") {
+            if (!std::isfinite(x)) return;
+            const std::string_view pattern = spec == "clock" ? std::string_view(locale.clock) : spec == "datetime" ? std::string_view(locale.dateTime)
+                                           : spec.size() > 5 && spec[4] == ' ' ? spec.substr(5) : std::string_view(locale.date);
+            return appendDate(out, locale, static_cast<i64>(std::clamp(x, -1e14, 1e14)), pattern);
+        }
+        if (spec.substr(0, 3) == "pad") {
+            put(std::snprintf(buf, sizeof(buf), "%0*lld", std::min(digitsAfter(spec, 3, 2), 20), static_cast<long long>(std::llround(std::clamp(x, -1e15, 1e15)))));
+            return;
+        }
+        if (spec.substr(0, 2) == "+n") {
+            if (x > 0.0) out += '+';
+            return appendGrouped(out, locale, x, digitsAfter(spec, 2, 0));
         }
         int decimals = -1;
         bool group = false;
@@ -442,17 +509,8 @@ void appendValue(std::string& out, const Value& v, std::string_view spec, const 
             else put(std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(x)));
             return;
         }
-        if (group && decimals == 0) {
-            appendThousands(out, static_cast<i64>(std::llround(x)));
-            return;
-        }
-        const int n = std::snprintf(buf, sizeof(buf), "%.*f", decimals, x);
-        if (!group) {
-            put(n);
-            return;
-        }
-        appendThousands(out, static_cast<i64>(std::trunc(x)));
-        if (const char* dot = std::strchr(buf, '.')) out += dot;
+        if (group) return appendGrouped(out, locale, x, decimals);
+        put(std::snprintf(buf, sizeof(buf), "%.*f", decimals, x));
         return;
     }
     binder.format(v, out);
@@ -843,6 +901,18 @@ struct System::Impl {
     std::vector<VectorStop> textStops; // of the "textFill" drawn now
     u16 overLink = 0, keyLink = 0;     // Shaped::links index + 1: under the pointer (of the hovered node), chosen with the keyboard (of the focused one)
     bool calm = false; // System::setReducedMotion
+    Locale locale;     // System::setLocale
+    // Making a list's rows
+    RNode probe;       // looks fields up in a row that has no node yet
+    struct RowPick { u32 index, group; };
+    struct SortCell { f64 number; const std::string* text; };
+    std::vector<RowPick> picks;
+    std::vector<SortCell> cells;
+    std::vector<u64> groupsSeen;
+    std::vector<RowView> rowsNow;
+    std::string needle, hay;
+    std::vector<u8> stays; // rebuild: old nodes that are still there
+    bool quadsWhole = false; // quads are those of the last whole frame
     std::vector<u8> bakePixels;
     std::vector<f32> bakeCover, bakeOther;
     u32 mapped = 0;     // how many of the nodes around what is drawn now are turned, slanted or stretched
@@ -898,6 +968,7 @@ struct System::Impl {
         startLocals(s);
         s.isTip.assign(s.doc.nodes.size(), 0);
         s.windows.clear();
+        s.leaving.clear();
         s.lostFocus = {};
         s.tip = s.tipOwner = -1;
         s.popups.clear();
@@ -961,6 +1032,12 @@ struct System::Impl {
     void prepareNodes(Screen& s) {
         // A virtual list needs a scroll area around it and rows of one size
         s.isVirtual.assign(s.doc.nodes.size(), 0);
+        s.hasView.assign(s.doc.nodes.size(), 0);
+        for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
+            const Node& d = s.doc.nodes[i];
+            if (d.widget == WidgetKind::List && d.view.any()) s.hasView[i] = 1;
+            if (d.rowFor != RowFor::Row && d.parent >= 0 && s.doc.nodes[static_cast<size_t>(d.parent)].widget == WidgetKind::List) s.hasView[static_cast<size_t>(d.parent)] = 2;
+        }
         for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
             const Node& d = s.doc.nodes[i];
             if (!d.virtualRows) continue;
@@ -970,6 +1047,7 @@ struct System::Impl {
             const char* problem = nullptr;
             if (d.widget != WidgetKind::List) problem = "is for lists";
             else if (area < 0) problem = "needs a scroll area around the list";
+            else if (s.hasView[i] == 2) problem = "needs rows of one template (no \"rowFor\")";
             else if (d.layout != LayoutKind::Flex || d.reverse) problem = "needs \"layout column\", \"layout row\" or \"layout row wrap\"";
             else if (s.doc.nodes[static_cast<size_t>(area)].scrollHorizontal != (!d.column && !d.wrap) || (d.column && d.wrap)) problem = "needs a layout that grows the way its scroll area scrolls";
             else if (row && ((d.column || d.wrap) ? row->hMode : row->wMode) != SizeMode::Fixed) problem = "needs rows with a fixed size along the scrolling";
@@ -1089,7 +1167,7 @@ struct System::Impl {
         if (d.playStagger > 0.0f && n.parent >= 0) {
             const RNode& pn = s.nodes[static_cast<size_t>(n.parent)];
             for (i32 c = n.parent + 1; c < index; c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) before += s.nodes[static_cast<size_t>(c)].visible ? 1 : 0;
-            if (n.listIndex >= 0 && s.doc.nodes[pn.src].widget != WidgetKind::List) before = n.listIndex; // inside a row
+            if (n.listIndex >= 0 && s.doc.nodes[pn.src].widget != WidgetKind::List) before = n.place; // inside a row
         }
         return d.playDelay + d.playStagger * static_cast<f32>(before);
     }
@@ -1238,7 +1316,7 @@ struct System::Impl {
     // and there is no "*" entry
     void appendMapped(Screen& s, std::string& out, const Value& v, std::string_view mapName) {
         mapKey.clear();
-        appendValue(mapKey, v, {}, binder);
+        appendValue(mapKey, v, {}, binder, locale);
         const MapEntry* star = nullptr;
         bool known = false;
         for (const MapEntry& e : theme.maps) {
@@ -1294,7 +1372,7 @@ struct System::Impl {
         if (!isNumber(v)) return nullptr;
         if (editing) return &edit.buffer;
         fieldBuf.clear();
-        appendValue(fieldBuf, v, {}, binder);
+        appendValue(fieldBuf, v, {}, binder, locale);
         return &fieldBuf;
     }
     InputType inputTypeOf(Screen& s, const RNode& n, const Node& d) {
@@ -1313,7 +1391,7 @@ struct System::Impl {
         const RNode& n = s.nodes[static_cast<size_t>(s.editing)];
         const Node& d = s.doc.nodes[n.src];
         Value v;
-        if (resolve(s, n, d.field, v) && isNumber(v)) appendValue(edit.buffer, v, {}, binder);
+        if (resolve(s, n, d.field, v) && isNumber(v)) appendValue(edit.buffer, v, {}, binder, locale);
         if (const std::string* text = inputText(s, n, d, true)) edit.caret = edit.anchor = text->size();
     }
 
@@ -1580,7 +1658,7 @@ struct System::Impl {
                     if (resolve(s, n, name, v)) {
                         if (spec.size() > 4 && spec.compare(0, 4, "map ") == 0) appendMapped(s, out, v, spec.substr(4));
                         else if (d.countTime > 0.0f && !inTip && isNumber(v)) appendCounting(out, n, d, counted++, v, spec);
-                        else appendValue(out, v, spec, binder);
+                        else appendValue(out, v, spec, binder, locale);
                         i = close;
                         continue;
                     }
@@ -1610,7 +1688,7 @@ struct System::Impl {
         i64 whole = static_cast<i64>(std::llround(c.shown));
         if (v.kind == ValueKind::Float) shown.data = &real;
         else shown.kind = ValueKind::Int, shown.size = 8, shown.data = &whole;
-        appendValue(out, shown, spec, binder);
+        appendValue(out, shown, spec, binder, locale);
     }
 
     // "<action:name>": the inputs bound to the action, each as the theme's picture or text for it, or its name on a keycap
@@ -1679,13 +1757,148 @@ struct System::Impl {
         return count;
     }
 
-    void buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex) {
+    // ---- The rows a list with a view shows ("sort", "filter", "group", "rowFor" ...)
+
+    static Model itemOf(const Value& list, u32 k) { return Model{list.elementType, static_cast<u8*>(list.data) + static_cast<size_t>(k) * list.elementSize}; }
+    static u64 keyWith(u64 key, u64 more) { // never 0
+        key = (key ^ more) * 0x9E3779B97F4A7C15ull;
+        key ^= key >> 29;
+        return key ? key : 1;
+    }
+    // The key of row k of a list without a "rowKey": only needed when the list is itself in a row that has one
+    static u64 rowKeyIn(const RNode& list, u32 k) { return list.rowKey ? keyWith(list.rowKey, k + 1ull) : 0; }
+
+    // The value of a field as text, in lower case (Latin letters)
+    void readLower(Screen& s, const RNode& n, const std::string& field, std::string& out) {
+        out.clear();
+        Value v;
+        if (!resolve(s, n, field, v)) return missingField(s, field);
+        appendValue(out, v, {}, binder, locale);
+        for (char& c : out) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    }
+
+    void makeRows(Screen& s, const RNode& n, const Node& d, const Value& list, u32 count, std::vector<RowView>& out) {
+        if (list.elementKind != ValueKind::Struct) count = 0;
+        const ListView& w = d.view;
+        picks.clear(), cells.clear(), groupsSeen.clear();
+        // The templates
+        u32 header = 0, empty = 0;
+        for (u32 c = n.src + 1; c < d.end; c = s.doc.nodes[c].end) {
+            if (s.doc.nodes[c].rowFor == RowFor::Header) header = c;
+            else if (s.doc.nodes[c].rowFor == RowFor::Empty) empty = c;
+        }
+        // What passes
+        Value same, sought, by;
+        const bool sames = !w.sameRow.empty() && resolve(s, n, w.sameField, same);
+        const bool searches = !w.searchField.empty() && resolve(s, n, w.searchField, sought);
+        if (!w.sameRow.empty() && !sames) missingField(s, w.sameField);
+        if (!w.searchField.empty() && !searches) missingField(s, w.searchField);
+        std::string& wanted = mapKey;
+        wanted.clear();
+        if (sames) {
+            appendValue(wanted, same, {}, binder, locale);
+            for (char& c : wanted) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+        }
+        const std::string* sortField = nullptr;
+        bool sortDown = false;
+        if (!w.sortField.empty()) {
+            if (resolve(s, n, w.sortField, by) && by.kind == ValueKind::String) sortField = static_cast<const std::string*>(by.data);
+            else missingField(s, w.sortField);
+            if (sortField && sortField->empty()) sortField = nullptr;
+            sortDown = !w.sortDownField.empty() && flag(s, n, w.sortDownField);
+        }
+        const size_t perRow = w.sort.size() + (sortField ? 1 : 0);
+        needle.clear();
+        if (searches) readLower(s, n, w.searchField, needle);
+        for (u32 k = 0; k < count; ++k) {
+            probe.item = itemOf(list, k);
+            bool passes = true;
+            for (size_t i = 0; i < w.filters.size() && passes; ++i) passes = whenHolds(s, probe, w.filters[i]);
+            if (passes && !wanted.empty()) readLower(s, probe, w.sameRow, hay), passes = hay == wanted;
+            if (passes && !needle.empty()) {
+                passes = false;
+                for (size_t i = 0; i < w.searchIn.size() && !passes; ++i) readLower(s, probe, w.searchIn[i], hay), passes = hay.find(needle) != std::string::npos;
+            }
+            if (!passes) continue;
+            RowPick pick{k, 0};
+            if (!w.group.empty()) {
+                readLower(s, probe, w.group, hay);
+                const u64 group = std::hash<std::string>{}(hay);
+                const auto at = std::find(groupsSeen.begin(), groupsSeen.end(), group);
+                pick.group = static_cast<u32>(at - groupsSeen.begin());
+                if (at == groupsSeen.end()) groupsSeen.push_back(group);
+            }
+            // cells: by the row's index, so sorting the picks leaves them where they are
+            for (size_t i = 0; i < perRow; ++i) {
+                const std::string& field = sortField ? (i == 0 ? *sortField : w.sort[i - 1].field) : w.sort[i].field;
+                Value v;
+                SortCell cell{0.0, nullptr};
+                if (!resolve(s, probe, field, v)) missingField(s, field);
+                else if (v.kind == ValueKind::String) cell.text = static_cast<const std::string*>(v.data);
+                else if (cell.number = numberOf(v); std::isnan(cell.number)) cell.number = 0.0; // an order needs numbers that compare
+                cells.resize(std::max(cells.size(), (static_cast<size_t>(k) + 1) * perRow), {0.0, nullptr});
+                cells[static_cast<size_t>(k) * perRow + i] = cell;
+            }
+            picks.push_back(pick);
+        }
+        probe.item = {};
+        const auto down = [&](size_t i) { return sortField ? (i == 0 ? sortDown : w.sort[i - 1].descending) : w.sort[i].descending; };
+        if (perRow || !w.group.empty())
+            std::sort(picks.begin(), picks.end(), [&](const RowPick& a, const RowPick& b) {
+                if (a.group != b.group) return a.group < b.group;
+                for (size_t i = 0; i < perRow; ++i) {
+                    const SortCell &x = cells[static_cast<size_t>(a.index) * perRow + i], &y = cells[static_cast<size_t>(b.index) * perRow + i];
+                    int order = 0;
+                    if (x.text && y.text) order = compareNoCase(*x.text, *y.text);
+                    else if (x.text || y.text) order = x.text ? 1 : -1; // numbers before words
+                    else order = x.number < y.number ? -1 : x.number > y.number ? 1 : 0;
+                    if (order) return down(i) ? order > 0 : order < 0;
+                }
+                return a.index < b.index;
+            });
+        // The rows, each with the first template that fits it
+        u32 lastGroup = 0xFFFFFFFFu;
+        for (const RowPick& pick : picks) {
+            probe.item = itemOf(list, pick.index);
+            if (header && !w.group.empty() && pick.group != lastGroup) out.push_back({pick.index, header, keyWith(keyWith(n.rowKey, 3), groupsSeen[pick.group])});
+            lastGroup = pick.group;
+            u32 fits = 0;
+            for (u32 c = n.src + 1; c < d.end; c = s.doc.nodes[c].end) {
+                const Node& t = s.doc.nodes[c];
+                if (t.rowFor == RowFor::When && whenHolds(s, probe, t.rowWhen)) {
+                    fits = c;
+                    break;
+                }
+                if (t.rowFor == RowFor::Row && !fits) fits = c;
+            }
+            if (!fits) continue;
+            u64 key = rowKeyIn(n, pick.index);
+            if (!w.rowKey.empty()) {
+                readLower(s, probe, w.rowKey, hay);
+                key = keyWith(keyWith(n.rowKey, 5), std::hash<std::string>{}(hay));
+            }
+            out.push_back({pick.index, fits, key});
+        }
+        probe.item = {};
+        if (picks.empty() && empty) out.push_back({RowView::kNoItem, empty, 0});
+    }
+
+    // The rows of a list with a view are still those its nodes were made for
+    bool sameRows(Screen& s, const RNode& n, const Node& d, const Value& list, u32 count) {
+        rowsNow.clear();
+        makeRows(s, n, d, list, count, rowsNow);
+        return rowsNow.size() == n.rowsCount && n.rowsAt + rowsNow.size() <= s.rows.size() && std::equal(rowsNow.begin(), rowsNow.end(), s.rows.begin() + n.rowsAt);
+    }
+
+    void buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex, u64 rowKey = 0, i32 rowPlace = -1) {
         const u32 index = static_cast<u32>(s.nodes.size());
         RNode r;
         r.src = docIndex;
         r.parent = parent;
         r.item = item;
         r.listIndex = listIndex;
+        r.rowKey = rowKey;
+        r.place = rowPlace;
         s.nodes.push_back(r);
         const Node& d = s.doc.nodes[docIndex];
         if (s.isTip[docIndex]) s.nodes[index].visible = false;
@@ -1699,8 +1912,15 @@ struct System::Impl {
         }
         if (d.widget == WidgetKind::List) {
             Value list;
-            const u32 count = listCount(s, s.nodes[index], d, list);
+            u32 count = listCount(s, s.nodes[index], d, list);
             s.listCounts.push_back(count);
+            const bool view = s.hasView[docIndex] != 0;
+            const u32 rowsAt = static_cast<u32>(s.rows.size());
+            if (view) {
+                makeRows(s, s.nodes[index], d, list, count, s.rows);
+                count = static_cast<u32>(s.rows.size()) - rowsAt;
+                s.nodes[index].rowsAt = rowsAt, s.nodes[index].rowsCount = count;
+            }
             const u32 templ = docIndex + 1;
             u32 first = 0, last = count;
             if (s.isVirtual[docIndex]) {
@@ -1708,13 +1928,17 @@ struct System::Impl {
                 first = std::min(w.first, count), last = std::min(first + w.count, count);
                 s.nodes[index].virtualFirst = first, s.nodes[index].virtualTotal = count;
             }
-            if (templ < d.end && list.elementKind == ValueKind::Struct)
+            if (view)
+                for (u32 k = first; k < last; ++k) {
+                    const RowView row = s.rows[rowsAt + k]; // a copy: lists inside it add theirs
+                    const bool none = row.index == RowView::kNoItem;
+                    buildSubtree(s, row.src, static_cast<i32>(index), none ? item : itemOf(list, row.index), none ? listIndex : static_cast<i32>(row.index), row.key, static_cast<i32>(k));
+                }
+            else if (templ < d.end && list.elementKind == ValueKind::Struct)
                 for (u32 k = first; k < last; ++k)
-                    buildSubtree(s, templ, static_cast<i32>(index),
-                                 Model{list.elementType, static_cast<u8*>(list.data) + static_cast<size_t>(k) * list.elementSize},
-                                 static_cast<i32>(k));
+                    buildSubtree(s, templ, static_cast<i32>(index), itemOf(list, k), static_cast<i32>(k), rowKeyIn(s.nodes[index], k), static_cast<i32>(k));
         } else {
-            for (u32 c = docIndex + 1; c < d.end; c = s.doc.nodes[c].end) buildSubtree(s, c, static_cast<i32>(index), item, listIndex);
+            for (u32 c = docIndex + 1; c < d.end; c = s.doc.nodes[c].end) buildSubtree(s, c, static_cast<i32>(index), item, listIndex, rowKey, rowPlace);
         }
         s.nodes[index].end = static_cast<u32>(s.nodes.size());
     }
@@ -1737,21 +1961,94 @@ struct System::Impl {
         return {s.id, n.src, n.listIndex};
     }
 
-    void rebuild(Screen& s) {
+    // The same node after the rows were made anew: by the key of its row, else by the row's index
+    static bool sameNode(const RNode& a, const RNode& b) { return a.src == b.src && a.rowKey == b.rowKey && (a.rowKey || a.listIndex == b.listIndex); }
+
+    // Keeps the quads of a row that went away: its data may be gone, so it can't be drawn again
+    void keepLeaving(Screen& s, const std::vector<RNode>& old, u32 index) {
+        const RNode& n = old[index];
+        const RNode& list = old[static_cast<size_t>(n.parent)];
+        Leaving out;
+        out.listSrc = list.src, out.listIndex = list.listIndex, out.src = n.src;
+        out.x = s.originX + list.rect.x * s.scale, out.y = s.originY + list.rect.y * s.scale;
+        const auto maskOf = [&](auto& self, u32 number) -> u32 { // the ones around it first
+            if (!number || number > quads.size() || out.masks.size() >= 64) return 0;
+            Quad mask = quads[number - 1];
+            const u32 around = self(self, quadMask(mask.flags));
+            mask.flags = (mask.flags & ~(kMaxMasks << kQuadMaskShift)) | (around << kQuadMaskShift);
+            for (size_t i = 0; i < out.masks.size(); ++i)
+                if (std::memcmp(&out.masks[i], &mask, sizeof(Quad)) == 0) return static_cast<u32>(i + 1);
+            out.masks.push_back(mask);
+            return static_cast<u32>(out.masks.size());
+        };
+        for (size_t i = s.quadFrom; i < std::min({s.quadTo, quads.size(), quadBoxes.size()}); ++i) {
+            if (quadBoxes[i] < index || quadBoxes[i] >= n.end) continue;
+            Quad q = quads[i];
+            const u32 mask = maskOf(maskOf, quadMask(q.flags));
+            q.flags = (q.flags & ~(kMaxMasks << kQuadMaskShift)) | (mask << kQuadMaskShift);
+            out.quads.push_back(q);
+        }
+        if (!out.quads.empty() && s.leaving.size() < 32) s.leaving.push_back(std::move(out));
+    }
+    void emitLeaving(Screen& s, i32 index, const f32 clip[4], f32 opacity) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        for (const Leaving& l : s.leaving) {
+            if (l.listSrc != n.src || l.listIndex != n.listIndex || l.src >= s.doc.nodes.size()) continue;
+            const Node& row = s.doc.nodes[l.src];
+            const f32 t = row.leaveTime > 0.0f ? std::min(1.0f, l.age / row.leaveTime) : 1.0f, gone = 1.0f - (1.0f - t) * (1.0f - t);
+            const f32 x = s.originX + n.rect.x * s.scale - l.x, y = s.originY + n.rect.y * s.scale - l.y; // the list has moved this far
+            const f32 dx = x + row.leaveShift[0] * gone * s.scale, dy = y + row.leaveShift[1] * gone * s.scale;
+            u32 numbers[65] = {};
+            for (size_t i = 0; i < l.masks.size(); ++i) {
+                Quad q = l.masks[i];
+                q.rect[0] += x, q.rect[1] += y;
+                const u32 around = numbers[quadMask(q.flags)];
+                q.flags &= ~(kMaxMasks << kQuadMaskShift);
+                numbers[i + 1] = addMask(q, around, index);
+            }
+            for (Quad q : l.quads) {
+                q.rect[0] += dx, q.rect[1] += dy;
+                for (int i = 0; i < 4; ++i) q.clip[i] = i < 2 ? std::max(q.clip[i] + (i ? y : x), clip[i]) : std::min(q.clip[i] + (i == 3 ? y : x), clip[i]);
+                const f32 left = (1.0f - t) * opacity;
+                q.color0 = withAlpha(q.color0, left), q.color1 = withAlpha(q.color1, left), q.strokeColor = withAlpha(q.strokeColor, left);
+                q.flags = (q.flags & ~(kMaxMasks << kQuadMaskShift)) | (numbers[quadMask(q.flags)] << kQuadMaskShift);
+                quads.push_back(q);
+            }
+        }
+        quadBoxes.resize(quads.size(), static_cast<u32>(index));
+    }
+
+    // dataChanged: the lists are others now (the screen's file and view model are the same): rows that went away may "leave"
+    void rebuild(Screen& s, bool dataChanged = false) {
+        const RNode* focused = s.focus >= 0 ? &s.nodes[static_cast<size_t>(s.focus)] : nullptr;
         const NodeKey dragged = drag.screen == s.id && drag.node >= 0 && static_cast<size_t>(drag.node) < s.nodes.size() ? keyOf(s, drag.node) : NodeKey{};
         const NodeKey held = s.pressed >= 0 && static_cast<size_t>(s.pressed) < s.nodes.size() ? keyOf(s, s.pressed) : NodeKey{};
-        const u32 keepFocus = s.focus >= 0 ? s.nodes[static_cast<size_t>(s.focus)].src : 0xFFFFFFFFu;
-        const i32 keepList = s.focus >= 0 ? s.nodes[static_cast<size_t>(s.focus)].listIndex : -1;
+        const u32 keepFocus = focused ? focused->src : 0xFFFFFFFFu;
+        const i32 keepList = focused ? focused->listIndex : -1;
         const NodeKey typedIn = s.editing >= 0 && static_cast<size_t>(s.editing) < s.nodes.size() ? keyOf(s, s.editing) : NodeKey{};
+        const i32 oldFocus = s.focus, oldEditing = typedIn ? s.editing : -1, oldPressed = held ? s.pressed : -1, oldDrag = dragged ? drag.node : -1;
         std::vector<RNode> old = std::move(s.nodes);
         s.nodes.clear();
         s.listCounts.clear();
+        s.rows.clear();
         if (!s.doc.nodes.empty()) buildSubtree(s, 0, -1, {}, -1);
-        s.focus = s.hover = s.pressed = -1;
+        s.focus = s.hover = s.pressed = s.editing = -1;
+        if (dragged) drag.node = -1;
+        const bool leaves = dataChanged && quadsWhole && !calm && !s.worldTemplate && s.drawnBuild == s.builds;
+        stays.assign(old.size(), 0);
+        ++s.builds;
+        size_t hint = 0; // mostly the nodes come in the order they had
         for (size_t i = 0; i < s.nodes.size(); ++i) { // focus/scroll carry over to the same node
-            if (s.nodes[i].src == keepFocus && s.nodes[i].listIndex == keepList) s.focus = static_cast<i32>(i);
-            for (const RNode& o : old)
-                if (o.src == s.nodes[i].src && o.listIndex == s.nodes[i].listIndex) {
+            for (size_t tries = 0; tries < old.size(); ++tries)
+                if (const size_t from = (hint + tries) % old.size(); sameNode(old[from], s.nodes[i])) {
+                    const RNode& o = old[from];
+                    hint = from + 1;
+                    stays[from] = 1;
+                    const i32 was = static_cast<i32>(from), now = static_cast<i32>(i);
+                    if (was == oldFocus) s.focus = now;
+                    if (was == oldEditing) s.editing = now;
+                    if (was == oldPressed) s.pressed = now;
+                    if (was == oldDrag) drag.node = now;
                     s.nodes[i].scroll = o.scroll;
                     s.nodes[i].scrollTarget = o.scrollTarget;
                     s.nodes[i].scrollSpeed = o.scrollSpeed;
@@ -1770,10 +2067,14 @@ struct System::Impl {
                     break;
                 }
         }
-        s.editing = typedIn ? indexOf(s, typedIn) : -1;
+        if (s.editing >= 0 && edit.at == typedIn) edit.at = keyOf(s, s.editing); // its row may have another index now
         for (Popup& p : s.popups) p.node = -1;
-        if (held) s.pressed = indexOf(s, held);
-        if (dragged) drag.node = indexOf(s, dragged);
+        if (leaves)
+            for (size_t i = 0; i < old.size(); ++i) {
+                const RNode& o = old[i];
+                if (stays[i] || !o.visible || o.parent < 0 || o.src >= s.doc.nodes.size() || s.doc.nodes[o.src].leaveTime <= 0.0f) continue;
+                if (s.doc.nodes[old[static_cast<size_t>(o.parent)].src].widget == WidgetKind::List) keepLeaving(s, old, static_cast<u32>(i));
+            }
         if (s.focus >= 0) s.lostFocus = {};
         else if (keepFocus != 0xFFFFFFFFu) s.lostFocus = {s.id, keepFocus, keepList};
         s.tip = s.tipOwner = -1;
@@ -1796,10 +2097,13 @@ struct System::Impl {
             const u32 count = listCount(s, s.nodes[index], d, v);
             if (list >= s.listCounts.size() || s.listCounts[list] != count) return false;
             ++list;
+            const bool view = s.hasView[s.nodes[index].src] != 0;
+            if (view && !sameRows(s, s.nodes[index], d, v, count)) return false;
             u32 k = s.nodes[index].virtualFirst;
-            for (u32 c = index + 1; c < end; c = s.nodes[c].end, ++k)
-                if (!rebindSubtree(s, c, Model{v.elementType, static_cast<u8*>(v.data) + static_cast<size_t>(k) * v.elementSize}, list))
-                    return false;
+            for (u32 c = index + 1; c < end; c = s.nodes[c].end, ++k) {
+                const u32 at = view ? s.rows[s.nodes[index].rowsAt + k].index : k;
+                if (!rebindSubtree(s, c, at == RowView::kNoItem ? item : itemOf(v, at), list)) return false;
+            }
             return true;
         }
         for (u32 c = index + 1; c < end; c = s.nodes[c].end)
@@ -1815,6 +2119,7 @@ struct System::Impl {
             Value list;
             const u32 count = listCount(s, s.nodes[i], d, list);
             if (k >= s.listCounts.size() || s.listCounts[k] != count) return true;
+            if (s.hasView[s.nodes[i].src] && !sameRows(s, s.nodes[i], d, list, count)) return true;
             ++k;
         }
         return false;
@@ -3999,6 +4304,7 @@ struct System::Impl {
         }
         for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end))
             if (s.nodes[static_cast<size_t>(c)].visible && !s.isTip[s.nodes[static_cast<size_t>(c)].src]) emitNode(s, c, opacity, childClip, mask);
+        if (d.widget == WidgetKind::List && !s.leaving.empty() && !ghost && !mapped) emitLeaving(s, index, childClip, 1.0f);
         leave();
     }
 
@@ -4046,7 +4352,8 @@ struct System::Impl {
         const f32 viewportW = s.hasPart ? std::max(1.0f, s.part.width) : viewW, viewportH = s.hasPart ? std::max(1.0f, s.part.height) : viewH;
         const f32* covered = s.hasPart ? s.part.safe : viewSafe;
         applyShape(s, viewportW / std::max(1.0f, viewportH));
-        if (s.rebuild || listsChanged(s)) rebuild(s);
+        if (s.rebuild) rebuild(s);
+        else if (listsChanged(s)) rebuild(s, true);
         const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);
         s.scale = std::min(viewportW / bw, viewportH / bh) * uiScale;
         if (s.scale <= 0.0f) s.scale = 1.0f;
@@ -5043,6 +5350,10 @@ struct System::Impl {
         for (Screen& s : screens) s.fresh = false;
         updateTip(in, clicked, step);
         for (Screen& s : screens) glide(s, step);
+        for (Screen& s : screens) {
+            for (Leaving& l : s.leaving) l.age += step;
+            std::erase_if(s.leaving, [&](const Leaving& l) { return l.src >= s.doc.nodes.size() || l.age >= s.doc.nodes[l.src].leaveTime; });
+        }
 
         // State blending (hover/pressed/focus/disabled/on)
         for (Screen& s : screens)
@@ -5129,7 +5440,15 @@ struct System::Impl {
     i32 bringBack(Screen& s, const NodeKey& key) {
         for (size_t i = 0; i < s.nodes.size(); ++i) {
             const RNode& n = s.nodes[i];
-            if (!s.isVirtual[n.src] || key.src <= n.src || key.src >= s.doc.nodes[n.src].end || key.listIndex < 0 || static_cast<u32>(key.listIndex) >= n.virtualTotal) continue;
+            if (!s.isVirtual[n.src] || key.src <= n.src || key.src >= s.doc.nodes[n.src].end || key.listIndex < 0) continue;
+            u32 place = static_cast<u32>(key.listIndex);
+            if (s.hasView[n.src]) {
+                const auto from = s.rows.begin() + n.rowsAt, to = from + n.rowsCount;
+                const auto row = std::find_if(from, to, [&](const RowView& r) { return r.index == place; });
+                if (row == to) continue; // it doesn't pass now
+                place = static_cast<u32>(row - from);
+            }
+            if (place >= n.virtualTotal) continue;
             i32 a = n.parent;
             while (a >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(a)].src].widget != WidgetKind::Scroll) a = s.nodes[static_cast<size_t>(a)].parent;
             if (a < 0) continue;
@@ -5137,7 +5456,7 @@ struct System::Impl {
             const Node& d = s.doc.nodes[n.src];
             const Rows r = rowsOf(s, static_cast<i32>(i), n.rect.w - d.padding[1] - d.padding[3]);
             const bool vertical = d.column || d.wrap;
-            const f32 at = static_cast<f32>(static_cast<u32>(key.listIndex) / r.perLine) * (vertical ? r.stepY : r.stepX);
+            const f32 at = static_cast<f32>(place / r.perLine) * (vertical ? r.stepY : r.stepX);
             const f32 start = vertical ? n.rect.y + d.padding[0] - area.rect.y + area.scroll : n.rect.x + d.padding[3] - area.rect.x + area.scroll;
             const f32 view = vertical ? area.rect.h : area.rect.w;
             area.gliding = false, area.scrollSpeed = 0.0f;
@@ -5375,8 +5694,10 @@ struct System::Impl {
     void syncAtlas() {
         if (atlas.rebuilds() == atlasRebuilds) return;
         atlasRebuilds = atlas.rebuilds();
-        for (Screen& s : screens)
+        for (Screen& s : screens) {
             for (RNode& n : s.nodes) n.shapedWidth = -2.0f;
+            s.leaving.clear(); // their pictures are elsewhere now
+        }
     }
 
     void reloadChanged() {
@@ -5546,6 +5867,7 @@ const std::vector<Quad>& System::render() {
         m->atlas.beginFrame();
         m->syncAtlas();
         const u32 rebuildsBefore = m->atlas.rebuilds();
+        m->quadsWhole = false;
         m->quads.clear();
         m->quadBoxes.clear();
         m->masks.clear();
@@ -5589,6 +5911,7 @@ const std::vector<Quad>& System::render() {
             m->prepare(*s);
             const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
             const f32* clip = s->hasPart ? part : noClip;
+            s->quadFrom = m->quads.size(), s->drawnBuild = s->builds;
             if (s->nodes[0].visible) m->emitNode(*s, 0, 1.0f, clip);
             for (const Popup& p : s->popups) {
                 if (p.node < 0 || !s->nodes[static_cast<size_t>(p.node)].visible) continue;
@@ -5606,6 +5929,7 @@ const std::vector<Quad>& System::render() {
                 m->emitNode(*s, p.node, 1.0f, clip);
             }
             if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) m->emitNode(*s, s->tip, 1.0f, clip);
+            s->quadTo = m->quads.size();
         }
         m->emitCarried();
         if (m->atlas.rebuilds() == rebuildsBefore) break;
@@ -5613,7 +5937,9 @@ const std::vector<Quad>& System::render() {
     if (!m->masks.empty()) { // the masks go first: number n is quads[n - 1]
         m->quads.insert(m->quads.begin(), m->masks.begin(), m->masks.end());
         m->quadBoxes.insert(m->quadBoxes.begin(), m->maskBoxes.begin(), m->maskBoxes.end());
+        for (Screen* s : order) s->quadFrom += m->masks.size(), s->quadTo += m->masks.size();
     }
+    m->quadsWhole = true;
     m->lastQuadCount = static_cast<u32>(m->quads.size());
     return m->quads;
 }
@@ -5770,17 +6096,12 @@ FocusMap System::focusMap(ScreenId screen) {
     return map;
 }
 
+void System::setLocale(const Locale& locale) { m->locale = locale; }
+const Locale& System::locale() const { return m->locale; }
+
 void System::setFocusVisible(bool always) { m->focusAlways = always; }
 u32 System::quadCount() const { return m->lastQuadCount; }
 const std::vector<u32>& System::quadBoxes() const { return m->quadBoxes; }
-
-std::string System::textOf(ScreenId screen, const std::string& nodeName) const {
-    const Screen* s = m->find(screen);
-    if (!s) return {};
-    for (const RNode& n : s->nodes)
-        if (s->doc.nodes[n.src].name == nodeName) return n.text;
-    return {};
-}
 
 // "name#k": the k-th (from 0) node of that name, for list items that share their template's name
 static std::string_view numbered(const std::string& name, size_t& k) {
@@ -5788,6 +6109,15 @@ static std::string_view numbered(const std::string& name, size_t& k) {
     if (hash == std::string::npos || hash + 1 >= name.size()) return name;
     k = static_cast<size_t>(std::strtoul(name.c_str() + hash + 1, nullptr, 10));
     return std::string_view(name).substr(0, hash);
+}
+
+std::string System::textOf(ScreenId screen, const std::string& nodeName) const {
+    const Screen* s = m->find(screen);
+    size_t k = 0;
+    const std::string_view name = numbered(nodeName, k);
+    for (size_t i = 0; s && i < s->nodes.size(); ++i)
+        if (s->doc.nodes[s->nodes[i].src].name == name && k-- == 0) return s->nodes[i].text;
+    return {};
 }
 
 bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth) {

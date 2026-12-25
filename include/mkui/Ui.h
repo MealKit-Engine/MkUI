@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mkui/Host.h"
+#include "mkui/Locale.h"
 #include "mkui/Types.h"
 
 #include <string>
@@ -197,6 +198,9 @@ public:
     void bind(ScreenId screen, Model viewModel); // must live while the screen is open
     void setSafeMargin(f32 share); // a TV cuts the edges: "safeArea" nodes keep this share of the width and height free on each side (0 to 0.2)
     void setScale(f32 uiScale);
+    // How numbers, dates and plurals are written: setLocale(localeOf("ko")). English until then
+    void setLocale(const Locale& locale);
+    const Locale& locale() const;
     f32 scale() const;
 
     void update(const FrameInput& in, const Viewport& viewport, f64 dt);
@@ -242,7 +246,7 @@ public:
     u32 quadCount() const;
     // Tools: for each quad of the last render, which node drew it, as an index in boxes() of its screen (one screen open)
     const std::vector<u32>& quadBoxes() const;
-    // The text the first node of that name shows after the last layout, bindings resolved (empty when there is none)
+    // The text the first node of that name ("name#2": the third) shows after the last layout, bindings resolved (empty when there is none)
     std::string textOf(ScreenId screen, const std::string& nodeName) const;
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);

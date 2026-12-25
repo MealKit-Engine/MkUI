@@ -93,6 +93,24 @@ struct WhenRule {
     std::string text;
 };
 
+// What a list shows of its array. Fields are those of a row unless they say otherwise
+struct ListView {
+    struct Sort {
+        std::string field;
+        bool descending = false;
+    };
+    std::vector<Sort> sort;
+    std::string sortField, sortDownField;  // "sortBy": view model fields: the name of the row field to sort by, and whether downwards
+    std::vector<WhenRule> filters;         // all of them must hold
+    std::string sameRow, sameField;        // "filterBy": rows whose field reads like this view model field (an empty one lets all pass)
+    std::string searchField;               // "search": a view model string ...
+    std::vector<std::string> searchIn;     // ... some of these row fields must contain
+    std::string group;                     // rows with the same value go together, in the order the values first appear
+    std::string rowKey;                    // what tells rows apart when the array changes (else their place in it)
+    bool any() const { return !sort.empty() || !sortField.empty() || !filters.empty() || !sameRow.empty() || !searchField.empty() || !group.empty() || !rowKey.empty(); }
+};
+enum class RowFor : u8 { Row, When, Header, Empty }; // any row, rows its condition holds for, before each group, instead of no rows
+
 // Color: sRGB RGBA8 (rgba()) or a theme token name
 struct ColorValue {
     u32 rgba = 0;
@@ -487,6 +505,10 @@ struct Node {
     ColorValue shade;
     bool radialPick = false;          // "radialPick": the pointer or stick chooses among the children by its direction from the middle
     bool scrollHorizontal = false;
+    ListView view;            // on a list: which rows show, and in what order
+    RowFor rowFor = RowFor::Row; // on a child of a list: the rows it is the template of
+    WhenRule rowWhen;            // RowFor::When
+    f32 leaveTime = 0.0f, leaveShift[2] = {}; // "leave": a row that went away fades this long, moving by this much
     bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
     std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused
     std::string dragGroup, dragField; // "drag <group> [field]": can be carried to a "drop" node of the group (while the field holds)

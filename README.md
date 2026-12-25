@@ -95,6 +95,35 @@ pressing the bar beside it goes a page further. The wheel moves the area around 
 **Several players.** `System::setPlayer(screen, player, part)` gives a screen to one player's input and a part of the display;
 `System::update(players, count, ...)` takes everyone's `FrameInput`, and `Action::player` says who fired it.
 
+**Lists.** Lines on a `list`; the fields are those of a row.
+
+| Lines | What they do |
+|---|---|
+| `sort <field> [descending] [<field> ...]` | `sort rank descending name` |
+| `sortBy <field> [<field: descending>]` | The view model (or a `local`) names the field: the headers of a table |
+| `filter {field} <op> <value> [and {field} ...]` | Only the rows all of it holds for |
+| `filterBy <row field> <field>` | Only the rows that read like that field of the view model; an empty one shows all |
+| `search <field> <row field> ...` | Only the rows with that text in one of the fields |
+| `group <field>` | Rows with the same value together, in the order the values first come |
+| `rowKey <field>` | What tells rows apart. When the array changes, a row keeps its focus and state, and glides with `moveTransition` |
+| on a child: `rowFor {field} <op> <value>\|header\|empty` | A template for some rows, for the head of a group, for a list without rows. A child without it is for the rest |
+| on a child: `leave <seconds> [<x> <y>]` | A row that went away fades. New ones come in with `on show` |
+
+An action's `listIndex` is always the place in the array, not on the screen. The rows are worked out every frame (about one field lookup per row and
+line), so sort very long arrays in the game. Rows in something turned or tilted go away at once.
+
+**Numbers, dates and plurals.** `System::setLocale(mkui::localeOf("ko"))` sets how they are written (`mkui/Locale.h`; every part can be changed).
+
+| In a text | Shows (English) |
+|---|---|
+| `{x:n}`, `{x:n2}`, `{x:+n}`, `{x:f1}` | 12,345; 12,345.68; +5; 3.1 (never grouped) |
+| `{x:short}`, `{x:short2}` | 12.3K; 12.34K (Korean: 1.2만) |
+| `{x:pct}`, `{x:pct1}`, `{x:pad3}` | 26%; 25.6%; 007 |
+| `{x:time}`, `{x:hours}` | 2:05; 1:02:05 |
+| `{x:date}`, `{x:clock}`, `{x:datetime}`, `{x:date YYYY.MM.DD HH:mm}` | Seconds since 1970; `Locale::offsetMinutes` is the player's clock |
+| `{x:plural 0=none;one=# item;other=# items}` | By the language's plural forms (zero, one, two, few, many, other) |
+| `{x:select male=he;female=she;other=they}` | By a word, an enum or a bool (`true`, `false`) |
+
 **More widgets.** The library of the Designer has a ready one of each.
 
 | Lines | What they do |
