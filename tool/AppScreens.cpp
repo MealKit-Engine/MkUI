@@ -170,7 +170,7 @@ void App::drawScreens() {
             if (isComponent(f)) shared = shared * 1099511628211ull ^ timeOf(m_host.assets / pathOf(f));
         for (const std::string& f : m_files) {
             const std::vector<std::string> sets = valueSetsOf(m_project, f); // the first is shown
-            const u64 values = sets.empty() ? 0ull : timeOf(valuesPath(m_project, f, sets.front()));
+            const u64 values = sets.empty() ? 0ull : timeOf(valuesPath(m_project, f, sets.front())) * 3ull ^ (m_language.empty() ? 0ull : timeOf(valuesPath(m_project, f, sets.front(), m_language)));
             p.pictures[f].wanted = (shared * 1099511628211ull ^ timeOf(m_host.assets / pathOf(f)) ^ values * 31ull) | 1ull;
         }
         std::erase_if(p.pictures, [&](const auto& entry) {
@@ -517,9 +517,11 @@ bool App::drawBefore(ImDrawList& draw, ImVec2 pos, ImVec2 size, bool hovered) {
         ScreenChecker checker(m_project);
         checker.setDraft(m_file, text);
         if (m_hasTheme) checker.setTheme(m_themeSaved);
+        checker.seeThrough = true;
         checker.run({m_file, m_language, set, res.w, res.h}, true);
         if (m_before.texture) SDL_DestroyTexture(m_before.texture);
         m_before.texture = textureOf(m_renderer, checker.picture());
+        SDL_SetTextureBlendMode(m_before.texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
         SDL_GetTextureSize(m_before.texture, &m_before.width, &m_before.height);
     }
     if (!m_before.texture) return false;
@@ -532,6 +534,12 @@ bool App::drawBefore(ImDrawList& draw, ImVec2 pos, ImVec2 size, bool hovered) {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_before.drag = false;
     if (m_before.drag) m_before.split = std::clamp((mouse.x - pos.x) / std::max(size.x, 1.0f), 0.0f, 1.0f);
     draw.PushClipRect(pos, ImVec2(x, pos.y + size.y), true);
+    draw.AddRectFilled(pos, ImVec2(pos.x + shown.x, pos.y + shown.y), IM_COL32(38, 40, 46, 255)); // as in renderPreview
+    if (SDL_FRect part; backdropPart(res.w, res.h, part)) {
+        const float w = static_cast<float>(m_backdrop.texture->w), h = static_cast<float>(m_backdrop.texture->h);
+        const ImVec2 from(part.x / w, part.y / h), to((part.x + part.w * shown.x / size.x) / w, (part.y + part.h * shown.y / size.y) / h);
+        draw.AddImage(imageOf(m_backdrop.texture), pos, ImVec2(pos.x + shown.x, pos.y + shown.y), from, to);
+    }
     draw.AddImage(imageOf(m_before.texture), pos, ImVec2(pos.x + shown.x, pos.y + shown.y));
     draw.PopClipRect();
     const ImU32 white = IM_COL32(255, 255, 255, 230), shade = IM_COL32(0, 0, 0, 140);

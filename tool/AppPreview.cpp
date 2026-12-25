@@ -1,5 +1,6 @@
 // MkUI window: preview rendering, picking and dragging.
 #include "AppShared.h"
+#include "Checks.h"
 
 #include "mkui/Raster.h"
 
@@ -59,6 +60,28 @@ void App::drawPanels() {
     }
 }
 
+void App::loadBackdrop() {
+    if (m_backdrop.look >= 0.0 && m_time - m_backdrop.look < 0.5) return;
+    m_backdrop.look = m_time;
+    const std::filesystem::path path = backdropPath(m_project, m_file, m_everythingOn ? std::string() : m_valueSet);
+    std::error_code ec;
+    const auto time = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
+    const std::string key = path.empty() ? std::string() : utf8Of(path) + " " + std::to_string(time.time_since_epoch().count());
+    if (key == m_backdrop.key) return;
+    m_backdrop.key = key;
+    if (m_backdrop.texture) SDL_DestroyTexture(m_backdrop.texture), m_backdrop.texture = nullptr;
+    if (Canvas picture; !path.empty() && readPicture(path, picture)) m_backdrop.texture = textureOf(m_renderer, picture);
+}
+
+// A picture of another shape fills the preview and loses its edges
+bool App::backdropPart(int width, int height, SDL_FRect& part) const {
+    if (!m_backdrop.on || !m_backdrop.texture || width <= 0 || height <= 0) return false;
+    const float w = static_cast<float>(m_backdrop.texture->w), h = static_cast<float>(m_backdrop.texture->h);
+    const float k = std::min(w / static_cast<float>(width), h / static_cast<float>(height));
+    part = {(w - static_cast<float>(width) * k) * 0.5f, (h - static_cast<float>(height) * k) * 0.5f, static_cast<float>(width) * k, static_cast<float>(height) * k};
+    return true;
+}
+
 void App::renderPreview(int width, int height) {
     if (!m_target || m_targetW != width || m_targetH != height) {
         if (m_target) SDL_DestroyTexture(m_target);
@@ -71,6 +94,8 @@ void App::renderPreview(int width, int height) {
     SDL_SetRenderTarget(m_renderer, m_target);
     SDL_SetRenderDrawColor(m_renderer, 38, 40, 46, 255); // stands in for the game behind the UI
     SDL_RenderClear(m_renderer);
+    loadBackdrop();
+    if (SDL_FRect part; backdropPart(width, height, part)) SDL_RenderTexture(m_renderer, m_backdrop.texture, &part, nullptr);
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     drawPanels();
     // Triangles know boxes, corners and sweeps; what is under a picture mask is drawn by the CPU, in its place between the others

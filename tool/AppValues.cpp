@@ -193,9 +193,55 @@ std::string screenStem(const std::string& uiFile) {
     return stem;
 }
 
-std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set) {
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language) {
     if (uiFile.empty()) return {};
-    return pathOf(project) / "art" / "ui" / "samples" / pathOf(screenStem(uiFile) + (set.empty() ? "" : "." + set) + ".values");
+    return pathOf(project) / "art" / "ui" / "samples" / pathOf(screenStem(uiFile) + (set.empty() ? "" : "." + set) + (language.empty() ? "" : "@" + language) + ".values");
+}
+
+bool hasLanguageValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language) {
+    std::error_code ec;
+    return !uiFile.empty() && !language.empty() && std::filesystem::exists(valuesPath(project, uiFile, set, language), ec);
+}
+
+Values savedValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language) {
+    Values values = readValues(valuesPath(project, uiFile, set));
+    if (hasLanguageValues(project, uiFile, set, language))
+        for (auto& [key, value] : readValues(valuesPath(project, uiFile, set, language))) values[key] = value;
+    return values;
+}
+
+bool saveValuesOf(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language, const Values& values) {
+    if (!hasLanguageValues(project, uiFile, set, language)) return writeValues(valuesPath(project, uiFile, set), uiFile, values);
+    const Values base = readValues(valuesPath(project, uiFile, set));
+    Values own;
+    for (const auto& [key, value] : values)
+        if (const auto at = base.find(key); at == base.end() || at->second != value) own[key] = value;
+    return writeValues(valuesPath(project, uiFile, set, language), uiFile, own);
+}
+
+std::vector<std::filesystem::path> sampleFilesOf(const std::string& project, const std::string& uiFile) {
+    std::vector<std::filesystem::path> files;
+    if (uiFile.empty()) return files;
+    const std::string stem = screenStem(uiFile);
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(pathOf(project) / "art" / "ui" / "samples", ec)) {
+        const std::string name = utf8Of(e.path().filename());
+        if (name.size() > stem.size() && name.rfind(stem, 0) == 0 && (name[stem.size()] == '.' || name[stem.size()] == '@')) files.push_back(e.path());
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+std::filesystem::path backdropPath(const std::string& project, const std::string& uiFile, const std::string& set) {
+    if (uiFile.empty()) return {};
+    std::error_code ec;
+    const bool own = !set.empty() && set[0] != kPageMark;
+    for (const std::string& name : {own ? set : std::string(), std::string()}) {
+        std::filesystem::path p = valuesPath(project, uiFile, name);
+        p.replace_extension(".png");
+        if (std::filesystem::exists(p, ec)) return p;
+    }
+    return {};
 }
 
 std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile) {
@@ -207,7 +253,7 @@ std::vector<std::string> valueSetsOf(const std::string& project, const std::stri
     for (const auto& e : std::filesystem::directory_iterator(base.parent_path(), ec)) {
         const std::string name = utf8Of(e.path().filename());
         if (name == stem + "values") sets.emplace_back();
-        else if (name.size() > stem.size() + extension.size() && name.rfind(stem, 0) == 0 && name.ends_with(extension))
+        else if (name.size() > stem.size() + extension.size() && name.rfind(stem, 0) == 0 && name.ends_with(extension) && name.find('@') == std::string::npos) // "@en": a language of a set
             sets.push_back(name.substr(stem.size(), name.size() - stem.size() - extension.size()));
     }
     std::sort(sets.begin(), sets.end());
@@ -278,7 +324,7 @@ int focusCheck(const std::string& project, const std::string& only) {
         const std::vector<std::string> sets = made.sets(f);
         bool widgets = false, bad = false;
         for (const std::string& set : sets) {
-            Values values = made.valuesOf(f, set);
+            Values values = made.valuesOf(f, set, made.language);
             ValueModel model = modelOf(fields, values);
             System ui(host, valueBinder());
             const ScreenId screen = ui.open(f);
@@ -354,7 +400,7 @@ void App::loadValues() {
     if (!m_madeUp) m_madeUp = std::make_shared<MadeUp>();
     m_valueSets = valueSetsOf(m_project, m_file);
     if (!m_everythingOn && !m_valueSets.empty() && !onMadeUpPage() && std::find(m_valueSets.begin(), m_valueSets.end(), m_valueSet) == m_valueSets.end()) m_valueSet = m_valueSets.front();
-    m_values = m_everythingOn || m_valueSets.empty() || onMadeUpPage() ? Values{} : readValues(valuesPath(m_project, m_file, m_valueSet)); // a page's come with the fields
+    m_values = m_everythingOn || m_valueSets.empty() || onMadeUpPage() ? Values{} : savedValues(m_project, m_file, m_valueSet, m_language); // a page's come with the fields
     m_fields.clear();
 }
 
@@ -370,7 +416,7 @@ bool App::pickValueSet(const std::string& name) {
 }
 
 bool App::newValueSet(const std::string& name) {
-    if (std::find(m_valueSets.begin(), m_valueSets.end(), name) != m_valueSets.end()) {
+    if (name.find('@') != std::string::npos || std::find(m_valueSets.begin(), m_valueSets.end(), name) != m_valueSets.end()) {
         notify(trf("%s exists already", name.c_str()), true);
         return false;
     }
@@ -398,6 +444,12 @@ void App::valueSetCombo(const char* id) {
         ImGui::SetItemTooltip("%s", tr("Made-up values: every part of the screen shows at once, also parts the game never shows together"));
         ImGui::Separator();
         if (ImGui::Selectable(tr("New value set..."))) m_nameDialog = 3;
+        if (!m_language.empty() && !m_valueSets.empty() && canSaveValues() && m_language != gameLanguage(m_project, m_languages)) {
+            const bool own = hasLanguageValues(m_project, m_file, m_valueSet, m_language);
+            if (ImGui::Selectable(trf("Own values in %s", m_language.c_str()).c_str(), own) && !own && !writeValues(valuesPath(m_project, m_file, m_valueSet, m_language), m_file, {}))
+                notify(trf("Cannot write %s", utf8Of(valuesPath(m_project, m_file, m_valueSet, m_language)).c_str()), true);
+            ImGui::SetItemTooltip("%s", tr("What you change while the preview shows this language is kept for it alone: names and texts the game itself translates"));
+        }
         ImGui::EndCombo();
         if (pick) pickValueSet(picked);
     }
@@ -408,8 +460,7 @@ void App::valueSetCombo(const char* id) {
 void App::saveValues() {
     if (m_file.empty() || !canSaveValues()) return;
     if (m_everythingOn || onMadeUpPage()) m_everythingOn = false, m_valueSet.clear(); // the first edit makes the default set
-    const std::filesystem::path p = valuesPath(m_project, m_file, m_valueSet);
-    if (!writeValues(p, m_file, m_values)) notify(trf("Cannot write %s", utf8Of(p).c_str()), true);
+    if (!saveValuesOf(m_project, m_file, m_valueSet, m_language, m_values)) notify(trf("Cannot write %s", utf8Of(valuesPath(m_project, m_file, m_valueSet)).c_str()), true);
     m_valueSets = valueSetsOf(m_project, m_file);
 }
 
@@ -578,13 +629,14 @@ bool App::takeLiveValues(const mkcontract::live::Instance& from, bool quiet) {
     return true;
 }
 
-int takeValues(const std::string& project, const std::string& file, const std::string& set) {
+int takeValues(const std::string& project, const std::string& file, const std::string& set, const std::string& language) {
     DesignerHost host;
     host.assets = pathOf(project) / "assets";
     host.quiet = true;
     std::error_code ec;
     for (const auto& module : std::filesystem::directory_iterator(pathOf(project) / "modules", ec)) host.moduleAssets.push_back(module.path() / "assets");
-    host.loadStrings(gameLanguage(project, gameLanguages(host)));
+    const std::string own = gameLanguage(project, gameLanguages(host));
+    host.loadStrings(own);
     host.loadBindings();
     int saved = 0;
     bool failed = false;
@@ -603,8 +655,12 @@ int takeValues(const std::string& project, const std::string& file, const std::s
             parseDocument(text, path, doc, host, &theme);
             Values values;
             const int taken = liveValues(in, path, fieldsOf(doc, host), values, what, 5000);
-            const bool ok = taken >= 0 && writeValues(valuesPath(project, path, set), path, values);
-            std::printf("TAKE %s %s%s: %s\n", ok ? "ok" : "FAIL", path.c_str(), set.empty() ? "" : (" (" + set + ")").c_str(), taken < 0 ? what.c_str() : (std::to_string(taken) + " values of " + what).c_str());
+            std::error_code none;
+            bool ok = taken >= 0;
+            if (ok && !language.empty() && language != own && std::filesystem::exists(valuesPath(project, path, set), none) && !hasLanguageValues(project, path, set, language))
+                ok = writeValues(valuesPath(project, path, set, language), path, {}); // the next line fills it
+            ok = ok && saveValuesOf(project, path, set, language, values);
+            std::printf("TAKE %s %s%s%s: %s\n", ok ? "ok" : "FAIL", path.c_str(), set.empty() ? "" : (" (" + set + ")").c_str(), language.empty() ? "" : (" " + language).c_str(), taken < 0 ? what.c_str() : (std::to_string(taken) + " values of " + what).c_str());
             if (ok) ++saved;
             else failed = true;
         }
@@ -613,6 +669,46 @@ int takeValues(const std::string& project, const std::string& file, const std::s
     if (!saved && !failed) std::printf("TAKE FAIL no running game has %s open\n", file.empty() ? "a screen" : file.c_str());
     std::fflush(stdout);
     return saved && !failed ? 0 : 1;
+}
+
+namespace {
+
+// The game draws a few frames without its UI meanwhile. "" when the picture is written
+std::string takeBackdropFrom(const mkcontract::live::Instance& in, const std::string& project, const std::string& file, const std::string& set) {
+    using mkcontract::live::request;
+    if (in.kind != "game") return tr("Only a game that runs in a window of its own can give its picture");
+    if (request(in, "POST", "ui/hide", "frames=60", 1000).status != 200) return tr("This game's engine is too old to give its picture");
+    const std::string name = "mkui_" + std::to_string(std::filesystem::file_time_type::clock::now().time_since_epoch().count());
+    const mkcontract::live::HttpResult r = request(in, "POST", "agent/capture", "name=" + name, 1000);
+    mkcontract::Json json;
+    if (r.status != 200 || !mkcontract::Json::parse(r.body, json)) return tr("The game gave no picture");
+    std::filesystem::path from = pathOf(json["path"].str());
+    if (from.is_relative()) from = pathOf(project) / from;
+    if (utf8Of(from.filename()) != name + ".png") return tr("The game gave no picture");
+    Canvas picture;
+    bool got = false;
+    for (int i = 0; i < 60 && !got; ++i) { // half written ones don't load
+        SDL_Delay(50);
+        got = readPicture(from, picture);
+    }
+    std::error_code ec;
+    std::filesystem::remove(from, ec);
+    if (!got) return tr("The game gave no picture");
+    for (size_t i = 3; i < picture.pixels.size(); i += 4) picture.pixels[i] = 255;
+    std::filesystem::path to = valuesPath(project, file, set.empty() || set[0] == kPageMark ? std::string() : set);
+    to.replace_extension(".png");
+    return writePicture(to, picture) ? std::string() : trf("Cannot write %s", utf8Of(to).c_str());
+}
+
+} // namespace
+
+int takeBackdrop(const std::string& project, const std::string& file, const std::string& set) {
+    std::string why = "no running game";
+    for (const mkcontract::live::Instance& in : mkcontract::live::findInstances(project))
+        if (why = takeBackdropFrom(in, project, file, set); why.empty()) break;
+    std::printf("BACKDROP %s %s%s%s\n", why.empty() ? "ok" : "FAIL", file.c_str(), set.empty() ? "" : (" (" + set + ")").c_str(), why.empty() ? "" : (": " + why).c_str());
+    std::fflush(stdout);
+    return why.empty() ? 0 : 1;
 }
 
 void App::drawLive() {
@@ -669,6 +765,13 @@ void App::drawLive() {
             m_follow = follow ? static_cast<int>(i) : -1;
             m_liveStatus = follow ? tr("Following (values update twice a second)") : "";
         }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Take picture"))) {
+            const std::string why = takeBackdropFrom(in, m_project, m_file, m_everythingOn ? std::string() : m_valueSet);
+            m_liveStatus = why.empty() ? tr("The preview shows the game's picture behind the screen") : why;
+            m_backdrop.on = true, m_backdrop.look = -1.0;
+        }
+        ImGui::SetItemTooltip("%s", tr("The game as it is now, without its UI, goes behind this screen in the preview"));
         ImGui::TextDisabled(tr("  open: %s"), m_liveScreens[i].empty() ? tr("no screens") : m_liveScreens[i].c_str());
         ImGui::PopID();
     }

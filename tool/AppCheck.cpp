@@ -37,7 +37,8 @@ u64 diskStamp(const std::string& project, const std::string& file) {
         const auto t = std::filesystem::last_write_time(p, ec);
         stamp = (stamp ^ (ec ? 0ull : static_cast<u64>(t.time_since_epoch().count()))) * 1099511628211ull;
     };
-    for (const std::string& set : valueSetsOf(project, file)) add(valuesPath(project, file, set));
+    for (const std::filesystem::path& p : sampleFilesOf(project, file))
+        if (p.extension() == ".values") add(p);
     for (const CheckView& v : approvedViews(project, file)) add(approvedPath(project, v));
     std::vector<std::string> strings;
     listAssets(pathOf(project) / "assets" / "strings", "assets/strings/", {".txt"}, true, strings);

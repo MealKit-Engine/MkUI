@@ -1,8 +1,9 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
-//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang ko|en]
+//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang ko|en] [--game-lang <language>]
 //         [--command <name>] [--palette <text>] [--frames N --capture <png>]
 //   MkUI --focus-check|--theme-check --project <project folder>
-//   MkUI --take [<set>] --project <project folder> [--file ui/menu.ui]
+//   MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]
+//   MkUI --take-backdrop [<set>] --project <project folder> --file ui/menu.ui
 //   MkUI [--layout-check] [--text-check] [--image-check [--approve] [--out <folder>]] --project <project folder> [--file ui/menu.ui]
 #include "App.h"
 #include "Checks.h"
@@ -22,8 +23,8 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string project, file, show, values, take;
-    bool follow = false, taking = false, focusCheck = false, themeCheck = false;
+    std::string project, file, show, values, take, gameLang;
+    bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false;
     mkui::tool::CheckOptions checks;
     float zoom = 1.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
@@ -35,8 +36,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--show") == 0 && i + 1 < argc) show = argv[++i];
         else if (std::strcmp(argv[i], "--values") == 0 && i + 1 < argc) values = argv[++i];
         else if (std::strcmp(argv[i], "--follow") == 0) follow = true;
-        else if (std::strcmp(argv[i], "--take") == 0) {
-            taking = true;
+        else if (std::strcmp(argv[i], "--game-lang") == 0 && i + 1 < argc) gameLang = argv[++i];
+        else if (std::strcmp(argv[i], "--take") == 0 || std::strcmp(argv[i], "--take-backdrop") == 0) {
+            (std::strcmp(argv[i], "--take") == 0 ? taking : backdrop) = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') take = argv[++i];
         }
         else if (std::strcmp(argv[i], "--focus-check") == 0) focusCheck = true;
@@ -58,7 +60,14 @@ int main(int argc, char** argv) {
             std::printf("--take needs --project <folder>\n");
             return 1;
         }
-        return mkui::tool::takeValues(project, file, take);
+        return mkui::tool::takeValues(project, file, take, gameLang);
+    }
+    if (backdrop) {
+        if (project.empty() || file.empty()) {
+            std::printf("--take-backdrop needs --project <folder> and --file ui/<screen>.ui\n");
+            return 1;
+        }
+        return mkui::tool::takeBackdrop(project, file, take);
     }
     if (focusCheck || themeCheck) {
         if (project.empty()) {
@@ -84,6 +93,7 @@ int main(int argc, char** argv) {
         app.init(host.renderer, project, file, resolution, common.userDir("MkUI"));
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.select.empty() && !app.selectByName(common.select)) SDL_Log("No node named %s", common.select.c_str());
+        if (!gameLang.empty()) app.setGameLanguage(gameLang);
         if (!values.empty() && !app.pickValueSet(values)) SDL_Log("No value set named %s", values.c_str());
         if (zoom > 0.0f) app.setZoom(zoom);
         if (!show.empty()) app.showWindow(show);

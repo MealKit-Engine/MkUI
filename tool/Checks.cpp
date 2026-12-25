@@ -87,8 +87,8 @@ std::vector<std::string> ScreenChecker::sets(const std::string& file) {
     return sets;
 }
 
-Values ScreenChecker::valuesOf(const std::string& file, const std::string& set) {
-    if (set.empty() || set[0] != kPageMark) return readValues(valuesPath(m_project, file, set));
+Values ScreenChecker::valuesOf(const std::string& file, const std::string& set, const std::string& language) {
+    if (set.empty() || set[0] != kPageMark) return savedValues(m_project, file, set, language);
     return set.size() == 1 ? Values{} : madeUp(file).of(set);
 }
 
@@ -117,7 +117,7 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
 
 CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     CheckResult out;
-    Values values = valuesOf(view.file, view.set); // first: may run the view with everything on
+    Values values = valuesOf(view.file, view.set, view.language); // first: may run the view with everything on
     if (!m_hasLanguage || m_language != view.language) {
         m_host.loadStrings(view.language);
         m_language = view.language, m_hasLanguage = true;
@@ -175,7 +175,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
             if (box != out.boxes.end() && std::none_of(out.notes.begin(), out.notes.end(), [&](const CheckIssue& i) { return i.issue == Issue::Label && i.docNode == box->node; }))
                 out.notes.push_back({Issue::Label, a.name, box->node, {}, {}});
         }
-    if (measure) flatten(m_picture, kGameColor);
+    if (measure && !seeThrough) flatten(m_picture, kGameColor);
     m_ui.bind(screen, Model{}); // model goes away here
     out.doc = std::move(doc);
     return out;

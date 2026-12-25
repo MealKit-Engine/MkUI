@@ -383,7 +383,12 @@ files the game reads as they are.
   values on screen as a new set. Under **Made up** are the pages of the screen with made-up values: things whose `visible` flags put them in
   the same place (tabs, windows, a question over a window) never show together, and the Designer finds them by where they land
   (`tool/MadeUp.cpp`). A screen without saved values starts with the first page; **Everything on** shows every part at once. Made-up
-  values are read-only once there are sets.
+  values are read-only once there are sets. **Own values in <language>** (in the list, while the preview shows another language than the
+  project's) keeps what that language shows differently, such as names the game translates itself, in `<screen>[.<set>]@<language>.values`;
+  the preview, the gallery and the checks read it over the set.
+- **The game behind it**: a picture `<screen>.png` (or `<screen>.<set>.png` for one set) beside the values is drawn behind the screen in Preview
+  instead of the gray. **Take picture** under a running game saves it from the game without its UI (engine module `ui` 0.3.1 or later), `--take-backdrop` does the
+  same without a window. **View > Show the game behind it** hides it. The checks and approved pictures don't use it.
 - **Checks** (a tab beside Preview) shows the screen in every resolution, language and value set at once (ultrawide and phones only for screens
   with `at` or `safeArea` lines). Marked are texts that are cut or
   run over the edge, and on a 1920×1080 screen texts under 18 px or with too little contrast (WCAG: 4.5, 3 from 24 px). Contrast is
@@ -403,9 +408,10 @@ files the game reads as they are.
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects and files (unsaved edits are asked about first) and opens this one in the editor or another tool. The status bar at the bottom shows unsaved work, problems, the open file, live connections and the selected node.
 
 ```
-MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
+MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--game-lang <language>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
 MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
-MkUI --take [<set>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
+MkUI --take-backdrop [<set>] --project <project folder> --file ui/menu.ui   # no window: a running game's picture without its UI, shown behind the screen in Preview
+MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures

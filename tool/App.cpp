@@ -207,7 +207,7 @@ void App::shutdown() {
     for (const MaskedRun& r : m_maskedRuns)
         if (r.texture) SDL_DestroyTexture(r.texture);
     m_maskedRuns.clear();
-    for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture})
+    for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture, m_backdrop.texture})
         if (t) SDL_DestroyTexture(t);
 }
 
@@ -682,6 +682,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
         {.name = trn("Gamepad prompts"), .enabled = open, .run = [this] { m_host.gamepad = !m_host.gamepad; }, .section = trn("View")},
         {.name = trn("Show covered edges"), .enabled = open, .run = [this] { m_showSafe = !m_showSafe; }, .section = trn("View")},
+        {.name = trn("Show the game behind it"), .enabled = open, .run = [this] { m_backdrop.on = !m_backdrop.on; }, .section = trn("View")},
         {.name = trn("Smart guides"), .enabled = open, .run = [this] { m_guides = !m_guides; }, .section = trn("View")},
         window(trn("Files")),
         window(trn("Library")),
@@ -788,6 +789,7 @@ void App::drawMenu() {
         c.menuItem("Show gamepad focus", m_showFocus);
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);
+        c.menuItem("Show the game behind it", m_backdrop.on && m_backdrop.texture);
         c.menuItem("Smart guides", m_guides);
         drawSpaceMenu();
         drawEyesMenu();
@@ -864,6 +866,7 @@ void App::setGameLanguage(const std::string& language) {
     m_host.loadStrings(language);
     m_ui->setLocale(localeOf(language));
     m_ui->reload();
+    loadValues();
     textChanged(); // {field} in the new language's texts
 }
 

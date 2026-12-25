@@ -106,7 +106,8 @@ public:
     void setPendingImport(const std::string& file); // from the file dialog thread
     bool selectByName(const std::string& name);     // first node with this name (command line --select)
     void setZoom(float zoom) { m_zoom = zoom; }
-    bool pickValueSet(const std::string& name);      // a value set of the open screen (command line --values)
+    bool pickValueSet(const std::string& name);
+    void setGameLanguage(const std::string& language); // the string table the preview reads      // a value set of the open screen (command line --values)
     void showWindow(const std::string& name) { m_showWindow = name; } // brings a docked tab forward on the next frame
     void followFirstGame() { m_followFirst = true; }                 // follow the first running game found (--follow)
     void* window = nullptr;                          // SDL_Window* (dialog parent)
@@ -204,7 +205,6 @@ private:
     void approvePictures(std::vector<int> cards); // as the screens look now
     void closeChecks();                        // stops the work, frees the pictures
     bool dockBeside(const char* panel) const;  // before Begin of a panel a saved layout doesn't have yet
-    void setGameLanguage(const std::string& language);
     std::shared_ptr<ChecksPanel> m_checks;
     // Timeline panel (tool/AppTimeline.cpp)
     void drawTimeline(double dt);
@@ -482,6 +482,14 @@ private:
         bool on = false;
         float yaw = 25.0f, pitch = -10.0f, curve = 0.0f; // degrees; curve: degrees the panel bends over
     } m_space;
+    struct { // View > Show the game behind it: art/ui/samples/<screen>[.<set>].png
+        bool on = true;
+        SDL_Texture* texture = nullptr;
+        std::string key;     // the file and its time
+        double look = -1.0;  // when it was looked for
+    } m_backdrop;
+    void loadBackdrop();
+    bool backdropPart(int width, int height, SDL_FRect& part) const; // of the picture that covers the preview; false: none is shown
     void drawSpaceMenu();
     void placeInSpace(int width, int height);
     void drawPanels();

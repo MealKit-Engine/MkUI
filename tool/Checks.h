@@ -21,7 +21,15 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host); // the vi
 Values readValues(const std::filesystem::path& path);
 ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values); // adds the made-up value of what values doesn't have
 // set: "" for <screen>.values, else <screen>.<set>.values
-std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set);
+// language: "" for the set itself, else <screen>[.<set>]@<language>.values with only what that language shows differently
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language = {});
+bool hasLanguageValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language);
+Values savedValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language); // with that language's over them
+// Into the language's file when it has one, else into the set itself. false: cannot write
+bool saveValuesOf(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language, const Values& values);
+std::vector<std::filesystem::path> sampleFilesOf(const std::string& project, const std::string& uiFile); // every file of the screen in art/ui/samples
+// The game behind the screen: <screen>.<set>.png beside the values, else <screen>.png, else ""
+std::filesystem::path backdropPath(const std::string& project, const std::string& uiFile, const std::string& set);
 std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile); // "" first
 bool writeValues(const std::filesystem::path& path, const std::string& uiFile, const Values& values);
 
@@ -40,7 +48,10 @@ struct MadeUp {
 MadeUp madeUpOf(const Document& doc, const std::vector<NodeBox>& boxes); // boxes: of the screen with everything on
 
 // --take: the values of the screens a running game has open, saved as value sets. Exit code 1 when there are none
-int takeValues(const std::string& project, const std::string& file, const std::string& set);
+// language: only what differs from the saved set goes into that language's file
+int takeValues(const std::string& project, const std::string& file, const std::string& set, const std::string& language);
+// --take-backdrop: the running game without its UI, as the picture behind file
+int takeBackdrop(const std::string& project, const std::string& file, const std::string& set);
 std::string screenStem(const std::string& uiFile); // "ui/hud.ui" -> "hud", "ui/shop/item.ui" -> "shop_item": its files in art/ui
 
 // ---------------------------------------------------------------- Rules: art/ui/checks.txt
@@ -99,10 +110,11 @@ public:
     std::vector<CheckView> views(const std::string& file, bool everyResolution);
     // The value sets of a screen, or its made-up pages when it has none. Never empty
     std::vector<std::string> sets(const std::string& file);
-    Values valuesOf(const std::string& file, const std::string& set);
+    Values valuesOf(const std::string& file, const std::string& set, const std::string& language);
     const MadeUp& madeUp(const std::string& file);
     // Lays the view out and looks for cut texts; measure: also text size and contrast, and draws picture (opaque, over the preview's gray)
     CheckResult run(const CheckView& view, bool measure);
+    bool seeThrough = false; // picture() keeps what the screen leaves open, premultiplied, instead of the gray
     const Canvas& picture() const { return m_picture; } // of the last run with measure
     Canvas thumbnail(u32 width); // of the last run, laid out as the view is and drawn small
 
