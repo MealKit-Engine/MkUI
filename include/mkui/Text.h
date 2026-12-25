@@ -80,7 +80,7 @@ u32 utf8Length(const std::string& s);                          // code point cou
 // Resolves tags (<1>…</1>) into styles, <img:path> into inline pictures, and decides font/size/width per glyph
 // size: the base font size (0 = the node's fontSize; fontSizeField passes its value)
 // plain: the text as it is typed, without tags
-void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size = 0.0f, bool plain = false);
+void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size = 0.0f, bool plain = false, f32 spanZoom = 1.0f);
 // Line breaking (across run boundaries in one pass). If wrapWidth < 0, only at newline characters. If maxHeight < 0, no height limit
 void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& atlas);
 // How a character stands in a column ("writing vertical")

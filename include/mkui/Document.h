@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkui/Access.h"
 #include "mkui/Bidi.h"
 #include "mkui/Types.h"
 #include "mkui/Vector.h"
@@ -505,6 +506,13 @@ struct Node {
     ColorValue shade;
     bool radialPick = false;          // "radialPick": the pointer or stick chooses among the children by its direction from the middle
     bool scrollHorizontal = false;
+    std::string label, hint;  // "label", "hint" (strings key or text): what a screen reader says for it
+    AccessRole role = AccessRole::None; // "role": other than its widget's
+    bool unread = false;      // "unread": a screen reader passes over it and what is in it
+    bool live = false, liveNow = false; // "live [now]": said when it changes
+    enum class MirrorMode : u8 { Follow, Off, Picture } mirror = MirrorMode::Follow; // "mirror off|picture"
+    bool ownTextSize = false; // "textScale off"
+    bool keepMotion = false;  // "keepMotion": moves with reduced motion too
     ListView view;            // on a list: which rows show, and in what order
     RowFor rowFor = RowFor::Row; // on a child of a list: the rows it is the template of
     WhenRule rowWhen;            // RowFor::When
@@ -607,11 +615,13 @@ struct Theme {
     std::vector<Resource> resources;
     std::vector<Animation> animations;
     std::vector<Style> styles;
+    std::vector<std::string> variants; // the names its "variant" lines have
     u32 color(const ColorValue& c, u32 fallback = 0xFFFFFFFFu) const;
     bool number(const std::string& name, f32& out) const;
 };
 inline constexpr const char* kThemeFile = "ui/theme.ui"; // relative to assets
-bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors = nullptr);
+// variants: whose "variant <name> ..." lines count, a later one over an earlier one
+bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors = nullptr, const std::vector<std::string>& variants = {});
 
 // Reads a .ui at a path relative to assets (use rereads that file and inserts it as a subtree). Even on failure uses what was read and puts line numbers in errors.
 bool loadDocument(const std::string& assetPath, Document& out, Host& host, const Theme* theme = nullptr);

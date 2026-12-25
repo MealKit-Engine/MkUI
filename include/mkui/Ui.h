@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkui/Access.h"
 #include "mkui/Host.h"
 #include "mkui/Locale.h"
 #include "mkui/Types.h"
@@ -200,6 +201,29 @@ public:
     void setScale(f32 uiScale);
     // How numbers, dates and plurals are written: setLocale(localeOf("ko")). English until then
     void setLocale(const Locale& locale);
+    // Letters this much larger (0.5 to 3). Boxes that hug their text grow, "autoSize" keeps inside its box; "textScale off" on a text keeps it
+    void setTextScale(f32 scale);
+    f32 textScale() const;
+    // Looks and places change at once and animations only fade and color; "keepMotion" on a node lets it move
+    void setReducedMotion(bool on);
+    bool reducedMotion() const;
+    // For languages from right to left: every screen shows as in a mirror. Letters, pictures ("mirror picture" turns one) and what has "mirror off" stay
+    void setMirrored(bool on);
+    bool mirrored() const;
+    // The "variant <name> ..." lines of the theme that count ("dark"), and "contrast" with setHighContrast
+    void setThemeVariants(const std::vector<std::string>& names);
+    void setHighContrast(bool on);
+    bool highContrast() const;
+    // How color-blind eyes see the screens (to try them), or with assist colors such eyes can tell apart. Pictures keep their own colors
+    void setColorVision(ColorVision vision, bool assist = false);
+
+    // A screen reader: with setScreenReader update() fills announcements() with what to say (the focus, new values, "live" nodes), for a speech
+    // engine. accessTree is the whole screen, for a platform's accessibility interface; perform does what it asks for
+    void setScreenReader(bool on);
+    const std::vector<Announcement>& announcements() const;
+    std::vector<AccessNode> accessTree(ScreenId screen);
+    std::string spoken(const AccessNode& node) const; // "Sound, switch, on"
+    bool perform(ScreenId screen, u32 accessId, AccessAction action, const std::string& text = {});
     const Locale& locale() const;
     f32 scale() const;
 

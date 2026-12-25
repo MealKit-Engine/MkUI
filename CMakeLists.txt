@@ -48,6 +48,7 @@ add_library(mkui STATIC
     src/Atlas.cpp
     src/Text.cpp
     src/Bidi.cpp
+    src/Access.cpp
     src/Locale.cpp
     src/FontTables.h
     src/FontTables.cpp
@@ -63,7 +64,7 @@ target_compile_features(mkui PUBLIC cxx_std_20)
 target_compile_definitions(mkui PUBLIC MKUI_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkui PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkui PRIVATE -Wall -Wextra)

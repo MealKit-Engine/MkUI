@@ -38,7 +38,10 @@ Locale localeOf(std::string_view name) {
         if (name.size() > 2 && name.substr(3) != "US") l.date = "D MMM YYYY", l.clock = "HH:mm", l.dateTime = "D MMM YYYY HH:mm";
         return l;
     }
+    l.roles = {}, l.on = l.off = l.chosen = l.dimmed = l.empty = "", l.rowOf = "{row} / {rows}";
     if (is({"ko"})) {
+        l.roles = {"", "", "", "제목", "그림", "버튼", "스위치", "슬라이더", "선택", "옵션", "입력란", "목록", "", "증감", "패드", "키", "링크", "대화 상자", "진행"};
+        l.on = "켜짐", l.off = "꺼짐", l.chosen = "선택됨", l.dimmed = "사용할 수 없음", l.empty = "비어 있음", l.rowOf = "{rows}개 중 {row}번째";
         l.plural = PluralRule::None;
         l.units = {{1e4, "만"}, {1e8, "억"}, {1e12, "조"}};
         l.date = "YYYY년 M월 D일", l.clock = "A h:mm", l.dateTime = "YYYY년 M월 D일 A h:mm";
@@ -96,7 +99,7 @@ Locale localeOf(std::string_view name) {
         l.plural = PluralRule::ZeroOne;
         numericDates(l, "DD/MM/YYYY");
     } else {
-        return l;
+        return Locale{};
     }
     l.language = language;
     return l;

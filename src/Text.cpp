@@ -234,7 +234,7 @@ void shapeRightToLeft(const Node& d, Atlas& atlas, Shaped& out) {
 } // namespace
 
 // Resolves tags (<1>…</1>) into styles and decides font/size/width per glyph
-void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size, bool plain) {
+void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size, bool plain, f32 spanZoom) {
     out.plain = plain;
     out.runs.clear(); // clear keeps capacity: reshaping changed text allocates nothing once warm
     out.glyphs.clear();
@@ -250,11 +250,11 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
     TextRun base;
     base.font = atlas.font(d.text.font);
     base.size = size > 0.0f ? size : d.text.size;
-    base.letterSpacing = d.text.letterSpacing;
+    base.letterSpacing = d.text.letterSpacing * spanZoom;
     base.underline = d.text.underline;
     base.strike = d.text.strike;
     out.runs.push_back(base);
-    const f32 grow = d.fitMin > 0.0f && size > 0.0f && d.text.size > 0.0f ? size / d.text.size : 1.0f; // "autoSize": its spans go along
+    const f32 grow = d.fitMin > 0.0f && size > 0.0f && d.text.size > 0.0f ? size / d.text.size : spanZoom; // "autoSize", a text scale: its spans go along
     u16 link = 0;
     f32 wait = 0.0f;
     size_t rubyFrom = 0, rubyTo = 0;

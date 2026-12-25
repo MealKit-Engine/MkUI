@@ -668,6 +668,28 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             }
             ImGui::SetItemTooltip("%s", tr("For a background inside a frame that keeps out of covered edges"));
         }
+        form::section(tr("Accessibility"));
+        static constexpr const char* kReads[] = {"button", "heading", "image", "text", "group", "dialog", "progress", "toggle", "choice", "none"};
+        static constexpr const char* kMirror[] = {"off", "picture"};
+        wordsRow(tr("Spoken name"), "label", {tr("Text or key")}, tr("What a screen reader says for this. A button without texts needs one"));
+        wordsRow(tr("Spoken hint"), "hint", {tr("Text or key")}, tr("Said after the name: what it does"));
+        combo(tr("Spoken as"), "role", kReads, std::size(kReads));
+        bool live = get(node, "live", line), quiet = get(node, "unread", line), still = get(node, "keepMotion", line);
+        form::label("");
+        if (checkbox(tr("Said when it changes"), &live)) live ? set("live", "") : unset("live");
+        form::label("");
+        if (checkbox(tr("Not read"), &quiet)) quiet ? set("unread", "") : unset("unread");
+        ImGui::SetItemTooltip("%s", tr("For decoration: a screen reader passes over it and what is in it"));
+        form::label("");
+        if (checkbox(tr("Moves with reduced motion too"), &still)) still ? set("keepMotion", "") : unset("keepMotion");
+        combo(tr("In a mirrored screen"), "mirror", kMirror, std::size(kMirror));
+        ImGui::SetItemTooltip("%s", tr("off: keeps its order from left to right (a map, media keys). picture: turns the picture around too (an arrow)"));
+        if (node.kind == "text") {
+            bool own = get(node, "textScale", line);
+            form::label("");
+            if (checkbox(tr("Keeps its text size"), &own)) own ? set("textScale", "off") : unset("textScale");
+            ImGui::SetItemTooltip("%s", tr("Not larger with the player's text size: for icon fonts and logos"));
+        }
     }
     return changed;
 }

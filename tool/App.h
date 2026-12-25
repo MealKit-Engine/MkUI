@@ -393,6 +393,15 @@ private:
     bool m_textActive = false;
 
     int m_resolution = 0;     // index into the presets in App.cpp
+    // View > Accessibility: how the preview shows the screen
+    struct {
+        float textScale = 1.0f;
+        bool calm = false, mirrored = false, contrast = false;
+        ColorVision vision = ColorVision::Normal;
+        std::vector<std::string> variants;
+    } m_eyes;
+    void applyEyes();
+    void drawEyesMenu();
     bool m_interact = false;
     bool m_typing = false; // the preview has SDL's text input on (a text input of the screen is typed in)
     State m_state = State::Normal; // the state m_stateNode is shown in

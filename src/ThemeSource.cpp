@@ -252,6 +252,8 @@ std::vector<ThemeRef> themeRefs(const std::string& text, bool theme) {
         const std::string& first = l.words[0].text;
         if (theme) { // "paint <name> <fill arguments>", "shadow <name> <shadow arguments>"; the other lines hold plain values
             if (first == "paint" || first == "shadow") refs.arguments(l, first == "paint" ? "fill" : first, 2, number);
+            else if (first == "variant" && l.words.size() > 4 && (l.words[2].text == "paint" || l.words[2].text == "shadow"))
+                refs.arguments(l, l.words[2].text == "paint" ? "fill" : "shadow", 4, number);
             continue;
         }
         if (first == "param") {
@@ -278,6 +280,8 @@ u32 renameThemeName(std::string& text, bool theme, ThemeKind kind, const std::st
         const std::vector<Line> lines = linesOf(text);
         for (const ThemeEntry& e : themeEntries(text))
             if (e.kind == kind && e.name == name) places.push_back(lines[e.line - 1].words[1].at);
+        for (const Line& l : lines) // "variant <variant> <kind> <name> ..."
+            if (isWord(l, 0, "variant") && isWord(l, 2, kThemeKindNames[static_cast<size_t>(kind)]) && isWord(l, 3, name.c_str())) places.push_back(l.words[3].at);
     }
     std::sort(places.begin(), places.end());
     for (size_t i = places.size(); i-- > 0;) text.replace(places[i], name.size(), newName);

@@ -2905,7 +2905,115 @@ void testRowKeys() {
 }
 
 
+void testAccessTree() {
+    using mkui::AccessRole;
+    Bench b;
+    b.vm.set("sound", true), b.vm.set("volume", 0.5f), b.vm.set("hp", 0.25f), b.vm.set("news", "one"), b.vm.set("secret", "abc");
+    std::vector<mkui::ValueModel>& list = b.vm.list("items");
+    list.resize(3);
+    for (size_t i = 0; i < 3; ++i) list[i].set("name", std::string(1, static_cast<char>('a' + i)));
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame sound\n    size 200 40\n    toggle sound\n    hint Turns the music off\n    text caption\n      content <1>Sound</1>\n    end\n  end\n"
+           "  frame volume\n    pos 0 50\n    size 200 20\n    slider volume 0 1 0.1\n    label Volume\n  end\n  frame hp\n    pos 0 80\n    size 200 20\n    label Health\n    widthRatio hp\n  end\n"
+           "  image art\n    pos 0 110\n    size 20 20\n    src ui/a.png\n  end\n  text news\n    pos 0 140\n    content {news}\n    live now\n  end\n  text dots\n    pos 0 170\n    content ...\n    unread\n  end\n"
+           "  frame list\n    pos 0 200\n    size 200 hug\n    layout column\n    list items\n    frame row\n      size 200 20\n      button pick\n      text what\n        content {name}\n      end\n    end\n  end\n"
+           "  text code\n    pos 0 300\n    size 200 30\n    textInput secret\n    inputType password\n    label Code\n  end\nend\n");
+    check(b.ui.info(b.screen).errors.empty(), "accessibility lines are read");
+    const std::vector<mkui::AccessNode> tree = b.ui.accessTree(b.screen);
+    const auto of = [&](const char* name, int which = 0) {
+        for (const mkui::AccessNode& a : tree)
+            if (a.name == name && which-- == 0) return a;
+        return mkui::AccessNode{};
+    };
+    const mkui::AccessNode sound = of("sound"), row = of("row", 1);
+    check(sound.role == AccessRole::Toggle && sound.label == "Sound" && sound.checked && b.ui.spoken(sound) == "Sound, switch, on, Turns the music off", "a toggle is named by the text in it");
+    check(of("caption").name.empty(), "which isn't read again");
+    check(of("volume").adjustable && b.ui.spoken(of("volume")) == "Volume, slider, 50%", "a slider");
+    check(of("hp").role == AccessRole::Progress && of("hp").value == "25%", "a bar");
+    check(of("art").name.empty() && of("dots").name.empty(), "a picture without a name and what is unread are left out");
+    check(row.role == AccessRole::Button && row.row == 1 && row.rows == 3 && b.ui.spoken(row) == "b, button, 2 of 3" && tree[static_cast<size_t>(row.parent)].role == AccessRole::List, "a row knows its place");
+    check(of("code").secret && of("code").value.empty(), "a password isn't said");
+    check(b.ui.perform(b.screen, of("volume").id, mkui::AccessAction::Increase) && std::fabs(b.vm.getFloat("volume") - 0.6f) < 1e-4f, "a reader can turn a slider");
+    check(!b.ui.perform(b.screen, sound.id, mkui::AccessAction::Decrease) && b.ui.perform(b.screen, sound.id, mkui::AccessAction::Press) && !b.vm.getBool("sound"), "and press a toggle");
+
+    b.ui.setScreenReader(true);
+    b.frame();
+    const auto says = [&](const char* text) {
+        return std::any_of(b.ui.announcements().begin(), b.ui.announcements().end(), [&](const mkui::Announcement& a) { return a.text == text; });
+    };
+    check(says("one"), "a live text is said");
+    b.frame();
+    check(b.ui.announcements().empty(), "once");
+    b.vm.set("news", "two");
+    b.frame();
+    check(says("two"), "and again when it changes");
+    b.in.down = true;
+    b.frame();
+    check(says("Sound, switch, off, Turns the music off"), "the focus is said");
+    b.in.confirm = true;
+    b.frame();
+    check(says("on"), "a new value there alone");
+
+    check(mkui::simulateColorVision(0xFF0000FFu, mkui::ColorVision::Normal) == 0xFF0000FFu, "no change without a deficiency");
+    const mkui::u32 red = mkui::simulateColorVision(mkui::rgba(255, 0, 0, 255), mkui::ColorVision::Deuteranopia), white = mkui::simulateColorVision(0xFFFFFFFFu, mkui::ColorVision::Protanopia);
+    check((red & 0xFF) < 200 && ((red >> 8) & 0xFF) > 100 && (white & 0xFF) >= 253, "red turns brownish, white stays");
+    std::string plain;
+    mkui::appendPlainText(plain, "<2>1 < 2</2> <cap:E><img:ui/a.png> <link:x>go</link>");
+    check(plain == "1 < 2 E go", "tags aren't read");
+}
+
+void testMirrored() {
+    Bench b;
+    b.vm.set("v", 0.0f);
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame a\n    pos 100 0\n    size 200 50\n    button left\n    fill #FF0000\n    radius 10 0 0 0\n  end\n"
+           "  frame b\n    pos 400 0\n    size 200 50\n    button right\n  end\n  frame bar\n    pos 0 100\n    size 400 20\n    slider v 0 1 0.01\n  end\n"
+           "  frame map\n    pos 0 200\n    size 300 50\n    mirror off\n    frame pin\n      pos 10 0\n      size 40 40\n      button pin\n    end\n  end\nend\n");
+    b.ui.setMirrored(true);
+    b.frame();
+    check(b.box("a").x == 700 && b.box("b").x == 400 && b.box("bar").x == 600, "boxes stand on the other side");
+    check(b.box("map").x == 700 && b.box("pin").x == 710, "what keeps its order moves as a whole");
+    const mkui::Quad q = b.ui.render()[0];
+    check(q.rect[0] == 700.0f && q.radii[1] == 10.0f && q.radii[0] == 0.0f, "drawn there, its corners too");
+    const auto click = [&](float x, float y) {
+        b.mouse(x, y, true, true);
+        std::string fired = b.ui.actions().empty() ? "" : b.ui.actions()[0].name;
+        b.mouse(x, y, false);
+        for (const mkui::Action& a : b.ui.actions()) fired = a.name;
+        return fired;
+    };
+    check(click(720, 10) == "left" && click(420, 10) == "right" && click(715, 210) == "pin" && click(100, 10).empty(), "and pressed there");
+    click(700, 110);
+    check(std::fabs(b.vm.getFloat("v") - 0.75f) < 0.02f, "a slider grows to the left");
+    b.ui.setMirrored(false);
+    b.frame();
+    check(b.box("a").x == 100, "and back");
+}
+
+void testTextScale() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  text a\n    size hug hug\n    fontSize 20\n    content Hello\n  end\n  text b\n    size hug hug\n    fontSize 20\n    textScale off\n    content Hello\n  end\nend\n");
+    const float before = b.box("a").h;
+    b.ui.setTextScale(1.5f);
+    b.frame();
+    check(std::fabs(b.box("a").h - before * 1.5f) < 0.6f && b.box("a").fontSize == 30.0f && b.box("b").h == before, "text grows, but not where it is off");
+
+    mkui::Theme theme;
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "color ink #111111\nnumber gap 4\nshadow card 0 4 8 0 #000000\nshadow card 0 8 8 0 #000000\n"
+                                "variant contrast color ink #000000\nvariant contrast number gap 8\nvariant contrast shadow card 0 0 2 0 #FFFFFF\nvariant dark color ink #EEEEEE\n";
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.variants.size() == 2 && theme.colors[0].second == mkui::rgba(0x11, 0x11, 0x11, 255) && theme.resources.size() == 2, "variants wait");
+    mkui::loadTheme(theme, host, &errors, {"dark", "contrast"});
+    check(errors.empty() && theme.colors[0].second == mkui::rgba(0, 0, 0, 255) && theme.numbers[0].second == 8.0f && theme.resources.size() == 1, "the later variant wins, and a shadow's layers go together");
+    host.files["ui/theme.ui"] = "variant dark color ink #EEEEEE\n";
+    mkui::loadTheme(theme, host, &errors, {"dark"});
+    check(errors.size() == 1, "a variant changes what is there");
+}
+
+
 int main() {
+    testAccessTree();
+    testMirrored();
+    testTextScale();
     testLocale();
     testListViews();
     testRowKeys();

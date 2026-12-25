@@ -589,7 +589,7 @@ std::string resourceLine(const Resource& r) {
     return line;
 }
 
-bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
+bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const std::vector<std::string>& variants) {
     out = {};
     const std::string path = std::string("assets/") + kThemeFile;
     std::string text;
@@ -604,6 +604,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
     AnimBlock anim;
     std::vector<u32> resourceLines;
     StyleBlock block;
+    std::vector<std::pair<u32, std::vector<std::string>>> varied; // "variant <name> <line>": after the plain lines, whose values they replace
     while (pos < text.size()) {
         size_t end = text.find('\n', pos);
         if (end == std::string::npos) end = text.size();
@@ -633,6 +634,16 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         }
         if (t[0] == "style") {
             block.begin(t, lineNo);
+            continue;
+        }
+        if (t[0] == "variant") {
+            static constexpr const char* kVaried[] = {"color", "number", "paint", "shadow", "font", "image"};
+            if (t.size() < 5 || std::none_of(std::begin(kVaried), std::end(kVaried), [&](const char* k) { return t[2] == k; }))
+                report(lineNo, "variant <name> color|number|paint|shadow|font|image <name> <value>");
+            else {
+                if (std::find(out.variants.begin(), out.variants.end(), t[1]) == out.variants.end()) out.variants.push_back(t[1]);
+                varied.emplace_back(lineNo, t);
+            }
             continue;
         }
         bool ok = t.size() == 3;
@@ -674,6 +685,47 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
     }
     if (block.open) report(block.line, "style without end");
     if (anim.open) report(anim.line, "animate without end");
+    for (const std::string& variant : variants) {
+        std::vector<std::string> begun; // a shadow's first line of a variant replaces the plain layers, its next ones add to it
+        for (const auto& [at, t] : varied) {
+            if (t[1] != variant) continue;
+            const std::string &kind = t[2], &name = t[3];
+            const auto put = [&](auto& list, const auto& value) {
+                for (auto& [n, v] : list)
+                    if (n == name) return void(v = value);
+                report(at, "variant " + variant + ": the theme has no " + kind + " '" + name + "' to change");
+            };
+            ColorValue c;
+            f32 v = 0;
+            if (kind == "color") {
+                if (t.size() == 5 && parseColor(t[4], c) && c.token.empty()) put(out.colors, c.rgba);
+                else report(at, "variant <name> color <name> #RRGGBB");
+            } else if (kind == "number") {
+                if (t.size() == 5 && parseNumber(t[4], nullptr, v)) put(out.numbers, v);
+                else report(at, "variant <name> number <name> <value>");
+            } else {
+                Resource made{kind, name, std::vector<std::string>(t.begin() + 4, t.end())};
+                const auto same = [&](const Resource& r) { return r.kind == kind && r.name == name; };
+                const auto first = std::find_if(out.resources.begin(), out.resources.end(), same);
+                if (first == out.resources.end()) {
+                    report(at, "variant " + variant + ": the theme has no " + kind + " '" + name + "' to change");
+                    continue;
+                }
+                if (std::find(begun.begin(), begun.end(), kind + name) != begun.end()) {
+                    out.resources.push_back(made), resourceLines.push_back(at);
+                    continue;
+                }
+                begun.push_back(kind + name);
+                const size_t keep = static_cast<size_t>(first - out.resources.begin());
+                out.resources[keep] = made, resourceLines[keep] = at;
+                for (size_t i = out.resources.size(); i-- > keep + 1;)
+                    if (same(out.resources[i])) {
+                        out.resources.erase(out.resources.begin() + static_cast<std::ptrdiff_t>(i));
+                        resourceLines.erase(resourceLines.begin() + static_cast<std::ptrdiff_t>(i));
+                    }
+            }
+        }
+    }
     for (AnimBlock& b : anims) b.finish(out.animations, &out, report);
     // Resources are checked like style lines, once every number is known
     for (size_t i = out.resources.size(); i-- > 0;) {
@@ -693,6 +745,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
+    "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread",
     "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
     "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
@@ -1591,6 +1644,29 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.field = t[1];
         return true;
     }
+    if (k == "label" || k == "hint") {
+        if (args < 1) return fail(k == "label" ? "label <strings key or text>" : "hint <strings key or text>");
+        (k == "label" ? n.label : n.hint) = rest(line, 1);
+        return true;
+    }
+    if (k == "role") {
+        for (size_t i = 0; args == 1 && i < std::size(kAccessRoleNames); ++i)
+            if (t[1] == kAccessRoleNames[i]) return n.role = static_cast<AccessRole>(i), true;
+        return fail("role group|text|heading|image|button|toggle|slider|choice|radio|textInput|list|scrollArea|stepper|pad|key|link|dialog|progress");
+    }
+    if (k == "unread") return args == 0 ? (n.unread = true) : fail("unread takes no arguments");
+    if (k == "live") {
+        if (args > 1 || (args == 1 && t[1] != "now")) return fail("live [now]");
+        n.live = true, n.liveNow = args == 1;
+        return true;
+    }
+    if (k == "mirror") {
+        if (args != 1 || (t[1] != "off" && t[1] != "picture")) return fail("mirror off|picture");
+        n.mirror = t[1] == "off" ? Node::MirrorMode::Off : Node::MirrorMode::Picture;
+        return true;
+    }
+    if (k == "textScale") return args == 1 && t[1] == "off" ? (n.ownTextSize = true) : fail("textScale off");
+    if (k == "keepMotion") return args == 0 ? (n.keepMotion = true) : fail("keepMotion takes no arguments");
     if (k == "sort") {
         if (args < 1) return fail("sort <row field> [descending] [<row field> [descending] ...]");
         n.view.sort.clear();

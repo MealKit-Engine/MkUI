@@ -204,6 +204,10 @@ void App::startDrag(int kind, int handle, float mx, float my) {
     m_dragItems.clear(), m_dragOthers.clear();
     m_snap = {};
     if (kind >= 3) return;
+    if (m_eyes.mirrored) { // the boxes aren't where the file puts them
+        m_drag = 0;
+        return;
+    }
     const SourceNode* n = findNode(m_source, m_selected);
     NodeBox b{};
     if (!n || m_selected.empty() || m_source.exported || !m_sourceError.empty() || !selectedBox(b)) {

@@ -272,6 +272,9 @@ bool App::openProject(const std::string& dir) {
     m_timeline = {};
     loadThemeFile();
     m_ui = std::make_unique<System>(m_host, valueBinder());
+    m_ui->setLocale(localeOf(m_language));
+    m_eyes.variants.clear();
+    applyEyes();
     scanFiles();
     startPenpot();
     return true;
@@ -746,6 +749,7 @@ void App::drawMenu() {
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);
         c.menuItem("Smart guides", m_guides);
+        drawEyesMenu();
         ImGui::Separator();
         m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline"});
         ImGui::Separator();
@@ -758,9 +762,49 @@ void App::drawMenu() {
     ImGui::EndMainMenuBar();
 }
 
+void App::applyEyes() {
+    m_ui->setTextScale(m_eyes.textScale);
+    m_ui->setReducedMotion(m_eyes.calm);
+    m_ui->setMirrored(m_eyes.mirrored);
+    m_ui->setThemeVariants(m_eyes.variants);
+    m_ui->setHighContrast(m_eyes.contrast);
+    m_ui->setColorVision(m_eyes.vision);
+}
+
+void App::drawEyesMenu() {
+    if (!ImGui::BeginMenu(tr("Accessibility"), m_ui != nullptr)) return;
+    bool changed = false;
+    ImGui::TextDisabled("%s", tr("Text size"));
+    for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f})
+        if (ImGui::MenuItem((std::to_string(static_cast<int>(scale * 100.0f)) + "%").c_str(), nullptr, m_eyes.textScale == scale)) m_eyes.textScale = scale, changed = true;
+    ImGui::Separator();
+    changed |= ImGui::MenuItem(tr("Reduced motion"), nullptr, &m_eyes.calm);
+    changed |= ImGui::MenuItem(tr("Mirrored (right to left)"), nullptr, &m_eyes.mirrored);
+    ImGui::SetItemTooltip("%s", tr("How the game shows for Arabic and Hebrew. Nodes can't be dragged while it is on"));
+    changed |= ImGui::MenuItem(tr("High contrast"), nullptr, &m_eyes.contrast, std::find(m_theme.variants.begin(), m_theme.variants.end(), "contrast") != m_theme.variants.end());
+    ImGui::SetItemTooltip("%s", tr("The theme's \"variant contrast ...\" lines"));
+    for (const std::string& name : m_theme.variants) {
+        if (name == "contrast") continue;
+        const auto at = std::find(m_eyes.variants.begin(), m_eyes.variants.end(), name);
+        const bool on = at != m_eyes.variants.end();
+        if (!ImGui::MenuItem(trf("Theme variant: %s", name.c_str()).c_str(), nullptr, on)) continue;
+        if (on) m_eyes.variants.erase(at);
+        else m_eyes.variants.push_back(name);
+        changed = true;
+        break; // the list being walked may belong to a theme that is read again
+    }
+    ImGui::Separator();
+    static constexpr const char* kEyes[] = {trn("Normal color vision"), trn("Red-blind (protanopia)"), trn("Green-blind (deuteranopia)"), trn("Blue-blind (tritanopia)"), trn("No colors")};
+    for (size_t i = 0; i < std::size(kEyes); ++i)
+        if (ImGui::MenuItem(tr(kEyes[i]), nullptr, static_cast<size_t>(m_eyes.vision) == i)) m_eyes.vision = static_cast<ColorVision>(i), changed = true;
+    if (changed) applyEyes();
+    ImGui::EndMenu();
+}
+
 void App::setGameLanguage(const std::string& language) {
     m_language = language;
     m_host.loadStrings(language);
+    m_ui->setLocale(localeOf(language));
     m_ui->reload();
     textChanged(); // {field} in the new language's texts
 }

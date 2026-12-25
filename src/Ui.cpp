@@ -222,6 +222,7 @@ struct RNode {
     u32 rowsAt = 0, rowsCount = 0; // a list with a view: its part of Screen::rows
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     f32 turnBy = 0.0f;    // "turnField", as last drawn
+    bool flipped = false; // shows mirrored (setMirrored, and no "mirror off" on or around it)
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
 };
 
@@ -333,6 +334,8 @@ struct Screen {
     u32 builds = 0, drawnBuild = 0; // times nodes was made, and at the last render
     size_t quadFrom = 0, quadTo = 0; // its quads of the last render
     bool rebuild = true;
+    bool mirrored = false; // at the last layout
+    std::vector<std::pair<NodeKey, std::string>> said; // the last text of "live" nodes
     bool bends = false; // some node is turned, slanted or zoomed by its own lines: points go through toLocal
     std::vector<std::string> bindingErrors;
     i32 focus = -1, hover = -1, pressed = -1;
@@ -901,6 +904,17 @@ struct System::Impl {
     std::vector<VectorStop> textStops; // of the "textFill" drawn now
     u16 overLink = 0, keyLink = 0;     // Shaped::links index + 1: under the pointer (of the hovered node), chosen with the keyboard (of the focused one)
     bool calm = false; // System::setReducedMotion
+    f32 textScale = 1.0f;  // System::setTextScale
+    bool mirrored = false; // System::setMirrored
+    bool highContrast = false;
+    std::vector<std::string> variants, usedVariants; // System::setThemeVariants, and with "contrast" for setHighContrast
+    ColorVision vision = ColorVision::Normal;
+    bool assists = false;  // System::setColorVision
+    bool reader = false;   // System::setScreenReader
+    std::vector<Announcement> announcements;
+    std::vector<AccessNode> accessBuf;
+    NodeKey saidAt;        // the focused node that was said last, and what for
+    std::string saidValue;
     Locale locale;     // System::setLocale
     // Making a list's rows
     RNode probe;       // looks fields up in a row that has no node yet
@@ -950,7 +964,7 @@ struct System::Impl {
         if (themeLoaded) return;
         themeLoaded = true;
         std::vector<std::string> errors;
-        loadTheme(theme, host, &errors);
+        loadTheme(theme, host, &errors, usedVariants);
         for (const std::string& e : errors) warn("UI: " + e);
         themeTime = host.fileTime(kThemeFile);
     }
@@ -1066,7 +1080,7 @@ struct System::Impl {
         s.bends = false;
         for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
             Node& d = s.doc.nodes[i];
-            s.bends |= movesPoints(d);
+            s.bends |= movesPoints(d) || d.mirror == Node::MirrorMode::Off;
             maxDepth = std::max(maxDepth, d.depth);
             resolveVisual(d.visual, theme);
             if (d.states.empty()) continue;
@@ -1431,7 +1445,8 @@ struct System::Impl {
         const Rect box = textBox(n, d);
         const f32 room = box.w - width;
         if (n.shaped.plain && room < 0.0f) return box.x;
-        return box.x + (d.textAlign == TextAlign::Center ? room * 0.5f : d.textAlign == TextAlign::Right ? room : 0.0f);
+        const bool right = (d.textAlign == TextAlign::Right) != (n.flipped && !isColumn(n, d)); // the other side in a mirrored screen
+        return box.x + (d.textAlign == TextAlign::Center ? room * 0.5f : right ? room : 0.0f);
     }
     // The glyph at the i-th place of the line, from the left
     static u32 glyphInOrder(const Shaped& sh, u32 i) { return sh.order.empty() ? i : sh.order[i]; }
@@ -1443,6 +1458,7 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         if (d.kind != NodeKind::Text || n.shaped.links.empty()) return 0;
         toLocal(s, index, x, y);
+        if (n.flipped) x = n.rect.x * 2.0f + n.rect.w - x; // letters don't stand in the mirror
         if (isColumn(n, d)) {
             const f32 along = n.rect.x + (y - n.rect.y);
             y = n.rect.y + (n.rect.x + n.rect.w - x), x = along;
@@ -1514,7 +1530,7 @@ struct System::Impl {
 
     // Where the caret stands before a glyph
     static void caretPoint(const RNode& n, const Node& d, u32 glyph, f32& x, f32& y, f32& h) {
-        x = n.rect.x, y = textTop(n, d), h = d.text.size * d.lineHeight;
+        x = n.rect.x, y = textTop(n, d), h = (n.shapedSize > 0.0f ? n.shapedSize : d.text.size) * d.lineHeight;
         const std::vector<ShapedLine>& lines = n.shaped.lines;
         if (lines.empty()) return;
         size_t at = 0;
@@ -1592,6 +1608,7 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         const std::string* text = inputText(s, n, d, true);
         if (!text) return;
+        if (n.flipped) lx = n.rect.x * 2.0f + n.rect.w - lx;
         u32 glyph = n.placeholder ? 0 : glyphAt(n, d, lx + edit.scrollX, ly + edit.scrollY);
         if (!edit.compose.empty() && glyph > edit.composeFrom) glyph = glyph <= edit.composeTo ? edit.composeFrom : glyph - (edit.composeTo - edit.composeFrom);
         const size_t at = byteOf(*text, glyph);
@@ -1970,7 +1987,7 @@ struct System::Impl {
         const RNode& list = old[static_cast<size_t>(n.parent)];
         Leaving out;
         out.listSrc = list.src, out.listIndex = list.listIndex, out.src = n.src;
-        out.x = s.originX + list.rect.x * s.scale, out.y = s.originY + list.rect.y * s.scale;
+        out.x = s.originX + shownX(s, old, n.parent) * s.scale, out.y = s.originY + list.rect.y * s.scale;
         const auto maskOf = [&](auto& self, u32 number) -> u32 { // the ones around it first
             if (!number || number > quads.size() || out.masks.size() >= 64) return 0;
             Quad mask = quads[number - 1];
@@ -1997,7 +2014,7 @@ struct System::Impl {
             const Node& row = s.doc.nodes[l.src];
             const f32 t = row.leaveTime > 0.0f ? std::min(1.0f, l.age / row.leaveTime) : 1.0f, gone = 1.0f - (1.0f - t) * (1.0f - t);
             const f32 x = s.originX + n.rect.x * s.scale - l.x, y = s.originY + n.rect.y * s.scale - l.y; // the list has moved this far
-            const f32 dx = x + row.leaveShift[0] * gone * s.scale, dy = y + row.leaveShift[1] * gone * s.scale;
+            const f32 dx = x + (n.flipped ? -row.leaveShift[0] : row.leaveShift[0]) * gone * s.scale, dy = y + row.leaveShift[1] * gone * s.scale;
             u32 numbers[65] = {};
             for (size_t i = 0; i < l.masks.size(); ++i) {
                 Quad q = l.masks[i];
@@ -2137,10 +2154,12 @@ struct System::Impl {
             if (resolve(s, n, d.fontSizeField, v)) size = std::max(0.0f, static_cast<f32>(numberOf(v)));
             else missingField(s, d.fontSizeField);
         }
+        const f32 zoom = d.ownTextSize ? 1.0f : textScale;
+        if (zoom != 1.0f) size = (size > 0.0f ? size : d.text.size) * zoom;
         const bool plain = d.widget == WidgetKind::TextInput && !n.placeholder, fits = d.fitMin > 0.0f && !plain;
         if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size && n.shaped.plain == plain && (!fits || n.shapedHeight == maxHeight)) return;
         const auto shape = [&](f32 at) {
-            shapeGlyphs(d, n.text, atlas, n.shaped, at, plain);
+            shapeGlyphs(d, n.text, atlas, n.shaped, at, plain, zoom);
             breakLines(d, n.shaped, plain && !d.multiline ? -1.0f : wrapWidth, maxHeight, atlas);
         };
         if (!fits) shape(size);
@@ -2150,7 +2169,7 @@ struct System::Impl {
                 const Shaped& sh = n.shaped;
                 return !sh.truncated && (wrapWidth < 0.0f || sh.width <= wrapWidth + 0.01f) && (maxHeight < 0.0f || sh.height <= maxHeight + 0.01f);
             };
-            const f32 most = std::max(d.fitMin, d.fitMax > 0.0f ? d.fitMax : size > 0.0f ? size : d.text.size);
+            const f32 most = std::max(d.fitMin, d.fitMax > 0.0f ? d.fitMax * zoom : size > 0.0f ? size : d.text.size);
             if (!inside(most)) {
                 i32 low = 0, high = static_cast<i32>(std::ceil((most - d.fitMin) * 2.0f)); // fitMin + low / 2 is taken to fit
                 while (high - low > 1) {
@@ -3018,7 +3037,7 @@ struct System::Impl {
         const i32 frame = docNode(s, d.opens);
         if (frame < 0) return;
         const bool pointer = d.opensAt == PopupSide::Pointer && !focusVisible;
-        openPopup(s, owner, static_cast<u32>(frame), pointer || d.opensAt != PopupSide::Pointer ? d.opensAt : PopupSide::Below, (pointerNowX - s.originX) / s.scale,
+        openPopup(s, owner, static_cast<u32>(frame), pointer || d.opensAt != PopupSide::Pointer ? d.opensAt : PopupSide::Below, boardX(s, pointerNowX),
                   (pointerNowY - s.originY) / s.scale);
     }
     // Closes the open popup number `from` and those over it
@@ -3172,6 +3191,8 @@ struct System::Impl {
         if (s.nodes.empty()) return;
         findPopups(s);
         findTip(s);
+        if (s.mirrored)
+            for (RNode& n : s.nodes) n.flipped = s.doc.nodes[n.src].mirror != Node::MirrorMode::Off && (n.parent < 0 || s.nodes[static_cast<size_t>(n.parent)].flipped);
         // Resolve text bindings first (only changed text is re-broken)
         for (size_t i = 0; i < s.nodes.size(); ++i) {
             RNode& n = s.nodes[i];
@@ -3257,7 +3278,7 @@ struct System::Impl {
             y = o.rect.y + o.rect.h + 8.0f;
             if (y + h > bottom) y = o.rect.y - 8.0f - h;
         } else {
-            const f32 px = (pointerX - s.originX) / s.scale, py = (pointerY - s.originY) / s.scale;
+            const f32 px = boardX(s, pointerX), py = (pointerY - s.originY) / s.scale;
             x = px + 16.0f, y = py + 24.0f;
             if (x + w > right) x = px - 8.0f - w;
             if (y + h > bottom) y = py - 8.0f - h;
@@ -3853,7 +3874,7 @@ struct System::Impl {
             q.flags = kQuadShape;
             quads.push_back(q);
         };
-        f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(v.dashSpeed * k), static_cast<f64>(on + gap)));
+        f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(calm ? 0.0f : v.dashSpeed * k), static_cast<f64>(on + gap)));
         if (moved < 0.0f) moved += on + gap;
         for (f32 i = -1.0f; i < count; i += 1.0f) {
             const f32 from = std::max(i * (on + gap) + moved, 0.0f), to = std::min(i * (on + gap) + moved + on, total);
@@ -3917,12 +3938,26 @@ struct System::Impl {
         const bool shownAnim = s.previewAnimNode == static_cast<i32>(n.src);
         if (shownAnim || !n.playing.empty())
             if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing))
+{
+                const Look still = v;
                 applyAnimation(v, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
+                if (calm && !d.keepMotion && !shownAnim) { // colors and fading stay
+                    v.moveX = still.moveX, v.moveY = still.moveY, v.scale = still.scale, v.turn = still.turn;
+                    v.spin = still.spin, v.lean = still.lean;
+                    std::copy(std::begin(still.zoom), std::end(still.zoom), std::begin(v.zoom));
+                    std::copy(std::begin(still.tilt), std::end(still.tilt), std::begin(v.tilt));
+                }
+            }
         if (n.motion.age < 1.0f) {
             const f32 left = 1.0f - easeCurve(d.moveEase, n.motion.age);
             v.moveX += n.motion.shiftX * left, v.moveY += n.motion.shiftY * left;
         }
         v.moveX += v.shift[0], v.moveY += v.shift[1];
+        if (n.flipped) {
+            v.moveX = -v.moveX;
+            std::swap(v.radii[0], v.radii[1]), std::swap(v.radii[2], v.radii[3]);
+        }
+        const f32 pivotX = n.flipped ? 1.0f - d.pivot[0] : d.pivot[0];
         const bool evenZoom = v.zoom[0] == v.zoom[1];
         if (evenZoom) v.scale *= v.zoom[0];
         n.turnBy = 0.0f;
@@ -3935,7 +3970,7 @@ struct System::Impl {
         const f32 keepScale = s.scale, keepX = s.originX, keepY = s.originY;
         if (v.moveX != 0.0f || v.moveY != 0.0f || v.scale != 1.0f) {
             if (v.scale <= 0.001f) return;
-            const f32 cx = n.rect.x + n.rect.w * d.pivot[0], cy = n.rect.y + n.rect.h * d.pivot[1];
+            const f32 cx = n.rect.x + n.rect.w * pivotX, cy = n.rect.y + n.rect.h * d.pivot[1];
             s.originX += (cx + v.moveX) * keepScale - cx * keepScale * v.scale;
             s.originY += (cy + v.moveY) * keepScale - cy * keepScale * v.scale;
             s.scale *= v.scale;
@@ -3996,7 +4031,7 @@ struct System::Impl {
         }
         const auto leave = [&] {
             if (maps) {
-                const f32 px = r.x + r.w * d.pivot[0], py = r.y + r.h * d.pivot[1];
+                const f32 px = r.x + r.w * pivotX, py = r.y + r.h * d.pivot[1];
                 for (size_t i = mapQuads; i < quads.size(); ++i) {
                     bend(quads[i], map, px, py);
                     if (quads[i].rect[2] > 0.0f) std::memcpy(quads[i].clip, outerClip, sizeof(quads[i].clip));
@@ -4034,6 +4069,7 @@ struct System::Impl {
             std::memcpy(q.clip, clip, sizeof(q.clip));
             q.rotation = rotation;
         };
+        const bool flipX = d.flipX != (n.flipped && d.mirror == Node::MirrorMode::Picture);
         const bool shaped = d.kind == NodeKind::Frame && d.shape.kind != Shape::Kind::Box;
         if (v.blur > 0.0f) {
             Quad q;
@@ -4175,7 +4211,7 @@ struct System::Impl {
                 }
                 if (d.tile) {
                     const auto start = [&](f32 speed, f32 size) { // of the first one, at or before the box's edge
-                        const f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(speed * k), static_cast<f64>(size)));
+                        const f32 moved = static_cast<f32>(std::fmod(time * static_cast<f64>(calm ? 0.0f : speed * k), static_cast<f64>(size)));
                         return moved > 0.0f ? moved - size : moved;
                     };
                     if (v.radii[0] > 0.0f || v.radii[1] > 0.0f || v.radii[2] > 0.0f || v.radii[3] > 0.0f) {
@@ -4188,7 +4224,7 @@ struct System::Impl {
                     for (f32 y = start(d.tileSpeed[1], tileH); y < r.h && quads.size() < before + kMostTiles; y += tileH)
                         for (f32 x = start(d.tileSpeed[0], tileW); x < r.w && quads.size() < before + kMostTiles; x += tileW) {
                             const f32 x0 = std::max(x, 0.0f), y0 = std::max(y, 0.0f), x1 = std::min(x + tileW, r.w), y1 = std::min(y + tileH, r.h);
-                            const f32 ua = d.flipX ? img.u1 : img.u0, ub = d.flipX ? img.u0 : img.u1, va = d.flipY ? img.v1 : img.v0, vb = d.flipY ? img.v0 : img.v1;
+                            const f32 ua = flipX ? img.u1 : img.u0, ub = flipX ? img.u0 : img.u1, va = d.flipY ? img.v1 : img.v0, vb = d.flipY ? img.v0 : img.v1;
                             piece(r.x + x0, r.y + y0, r.x + x1, r.y + y1, ua + (ub - ua) * (x0 - x) / tileW, va + (vb - va) * (y0 - y) / tileH, ua + (ub - ua) * (x1 - x) / tileW,
                                   va + (vb - va) * (y1 - y) / tileH);
                         }
@@ -4199,7 +4235,7 @@ struct System::Impl {
                     for (const GradientStop& g : gradient)
                         if (g.pos > cuts.back() && g.pos < 1.0f) cuts.push_back(g.pos);
                     cuts.push_back(1.0f);
-                    const f32 ua = d.flipX ? img.u1 : img.u0, ub = d.flipX ? img.u0 : img.u1;
+                    const f32 ua = flipX ? img.u1 : img.u0, ub = flipX ? img.u0 : img.u1;
                     for (size_t i = 0; i + 1 < cuts.size(); ++i) {
                         const size_t before = quads.size();
                         piece(to.x + to.w * cuts[i], to.y, to.x + to.w * cuts[i + 1], to.y + to.h, ua + (ub - ua) * cuts[i], d.flipY ? img.v1 : img.v0,
@@ -4213,7 +4249,7 @@ struct System::Impl {
                         for (f32& radius : q.radii) radius = 0.0f;
                     }
                 } else if (!sliced) {
-                    piece(to.x, to.y, to.x + to.w, to.y + to.h, d.flipX ? img.u1 : img.u0, d.flipY ? img.v1 : img.v0, d.flipX ? img.u0 : img.u1,
+                    piece(to.x, to.y, to.x + to.w, to.y + to.h, flipX ? img.u1 : img.u0, d.flipY ? img.v1 : img.v0, flipX ? img.u0 : img.u1,
                           d.flipY ? img.v0 : img.v1);
                 } else { // 9-slice: margins are source pixels = logical units
                     const f32 du = (img.u1 - img.u0) / static_cast<f32>(img.width), dv = (img.v1 - img.v0) / static_cast<f32>(img.height);
@@ -4314,8 +4350,10 @@ struct System::Impl {
         if (!s || s->nodes.empty()) return;
         const i32 index = indexOf(*s, carry.from);
         if (index < 0) return; // its row scrolled out of a virtual list: what it is still goes with the action
+        mirror(*s);
         const Rect r = s->nodes[static_cast<size_t>(index)].rect;
-        f32 x = carry.x - (r.x + carry.grabX) * s->scale - s->originX, y = carry.y - (r.y + carry.grabY) * s->scale - s->originY; // pixels
+        const f32 grabX = s->nodes[static_cast<size_t>(index)].flipped ? r.w - carry.grabX : carry.grabX;
+        f32 x = carry.x - (r.x + grabX) * s->scale - s->originX, y = carry.y - (r.y + carry.grabY) * s->scale - s->originY; // pixels
         if (carry.pad) {
             x = 0.0f, y = -10.0f * s->scale;
             if (const i32 to = s->focus; to >= 0 && to < static_cast<i32>(s->nodes.size())) {
@@ -4329,6 +4367,7 @@ struct System::Impl {
         emitNode(*s, index, 0.9f, noClip);
         ghost = false;
         s->originX = keepX, s->originY = keepY;
+        mirror(*s);
     }
 
     // Lays the screen out; again when a virtual list turns out to need other rows
@@ -4360,6 +4399,8 @@ struct System::Impl {
         s.rootW = viewportW / s.scale;
         s.rootH = viewportH / s.scale;
         for (int i = 0; i < 4; ++i) s.safe[i] = std::max(covered[i], safeMargin * (i % 2 ? viewportW : viewportH)) / s.scale;
+        s.mirrored = mirrored;
+        if (s.mirrored) std::swap(s.safe[1], s.safe[3]);
         arrange(s);
     }
 
@@ -4388,15 +4429,51 @@ struct System::Impl {
 
     // The point is on the node and no clipping parent hides it there
     // A point of the board as the node's own box sees it: back through what turns, slants, zooms or moves the nodes around it
+    // ---- Mirrored screens ("setMirrored"): laid out and used as they are written, from left to right. Only the pointer's x is turned around on the
+    // way in, and every box on the way out
+    static f32 boardX(const Screen& s, f32 pixel) {
+        const f32 x = (pixel - s.originX) / s.scale;
+        return s.mirrored ? s.rootW - x : x;
+    }
+    static bool keepsOrder(const Screen& s, i32 i) { // the outermost "mirror off"
+        const RNode& n = s.nodes[static_cast<size_t>(i)];
+        return s.mirrored && !n.flipped && (n.parent < 0 || s.nodes[static_cast<size_t>(n.parent)].flipped);
+    }
+    static f32 shownX(const Screen& s, const std::vector<RNode>& nodes, i32 i) {
+        const Rect& r = nodes[static_cast<size_t>(i)].rect;
+        if (!s.mirrored) return r.x;
+        if (nodes[static_cast<size_t>(i)].flipped) return s.rootW - r.x - r.w;
+        while (nodes[static_cast<size_t>(i)].parent >= 0 && !nodes[static_cast<size_t>(nodes[static_cast<size_t>(i)].parent)].flipped) i = nodes[static_cast<size_t>(i)].parent;
+        const Rect& block = nodes[static_cast<size_t>(i)].rect; // moves as a whole
+        return r.x + s.rootW - block.x * 2.0f - block.w;
+    }
+    // Every box where it shows; the same again puts them back
+    static void mirror(Screen& s) {
+        if (!s.mirrored) return;
+        for (size_t i = 0; i < s.nodes.size(); ++i) {
+            RNode& n = s.nodes[i];
+            const f32 to = s.rootW - n.rect.x - n.rect.w, by = to - n.rect.x;
+            if (n.flipped) {
+                n.rect.x = to;
+                continue;
+            }
+            const size_t end = n.end;
+            for (size_t k = i; k < end; ++k) s.nodes[k].rect.x += by;
+            i = end - 1;
+        }
+    }
+
     static void toLocal(const Screen& s, i32 i, f32& x, f32& y) {
         if (!s.bends || i < 0) return;
         const RNode& n = s.nodes[static_cast<size_t>(i)];
         const Node& d = s.doc.nodes[n.src];
         toLocal(s, n.parent, x, y);
+        if (keepsOrder(s, i)) x = n.rect.x * 2.0f + n.rect.w - x;
         if (!movesPoints(d)) return;
         const Visual& v = d.visual;
         f32 m[4];
         linearOf(v.turn + n.turnBy, d.kind == NodeKind::Text ? 0.0f : v.lean, v.tilt[0], v.tilt[1], v.zoom[0], v.zoom[1], m);
+        if (n.flipped) m[1] = -m[1], m[2] = -m[2]; // turning goes the other way in a mirror
         const f32 det = m[0] * m[3] - m[1] * m[2], px = n.rect.x + n.rect.w * d.pivot[0], py = n.rect.y + n.rect.h * d.pivot[1];
         if (std::fabs(det) < 1e-6f) {
             x = y = -1e9f; // seen from the side
@@ -4406,9 +4483,9 @@ struct System::Impl {
         x = px + (m[3] * dx - m[2] * dy) / det, y = py + (m[0] * dy - m[1] * dx) / det;
     }
 
-    static bool covers(const Screen& s, i32 i, f32 boardX, f32 boardY) {
+    static bool covers(const Screen& s, i32 i, f32 pointX, f32 pointY) {
         const RNode& n = s.nodes[static_cast<size_t>(i)];
-        f32 x = boardX, y = boardY;
+        f32 x = pointX, y = pointY;
         toLocal(s, i, x, y);
         if (!n.visible || !n.rect.contains(x, y) || inTip(s, i) || (!s.popups.empty() && !reachable(s, i))) return false;
         if (s.isTip[n.src]) return true; // a popup isn't cut by the frames it is written in
@@ -4416,7 +4493,7 @@ struct System::Impl {
             const RNode& an = s.nodes[static_cast<size_t>(a)];
             const Node& ad = s.doc.nodes[an.src];
             if (!ad.clip) continue;
-            x = boardX, y = boardY;
+            x = pointX, y = pointY;
             toLocal(s, a, x, y);
             if (!(ad.clipRound ? insideRound(an.rect, ad.visual.radii, x, y) : an.rect.contains(x, y))) return false;
         }
@@ -4629,7 +4706,7 @@ struct System::Impl {
             else if (start + size > view) next += std::min(start + size - view, start);
             next = std::clamp(next, 0.0f, std::max(0.0f, a.contentExtent - view));
             a.scrollSpeed = 0.0f;
-            a.gliding = smooth || d.scrollSmooth > 0.0f;
+            a.gliding = !calm && (smooth || d.scrollSmooth > 0.0f);
             if (a.gliding) a.scrollTarget = next;
             else a.scroll = next;
         }
@@ -4757,7 +4834,7 @@ struct System::Impl {
                 const f32 to = d.scrollSnap != ScrollSnap::None ? snapPoint(s, a, from, wheel > 0.0f ? -1 : 1) : std::clamp(from - wheel * kScrollStep, 0.0f, mostScroll(n, d));
                 if (to == from) continue;
                 n.scrollSpeed = 0.0f;
-                n.gliding = d.scrollSmooth > 0.0f || d.scrollSnap != ScrollSnap::None;
+                n.gliding = !calm && (d.scrollSmooth > 0.0f || d.scrollSnap != ScrollSnap::None);
                 if (n.gliding) n.scrollTarget = to;
                 else n.scroll = to;
                 break;
@@ -4912,7 +4989,7 @@ struct System::Impl {
         for (const Screen* sp : order) {
             const Screen& s = *sp;
             bool covered = false;
-            const i32 i = nodeAt(s, (in.mouseX - s.originX) / s.scale, (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) {
+            const i32 i = nodeAt(s, boardX(s, in.mouseX), (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) {
                 const RNode& n = s.nodes[static_cast<size_t>(k)];
                 const Node& d = s.doc.nodes[n.src];
                 return !n.disabled && (kind ? gestureOf(d, *kind) != nullptr : !d.gestures.empty());
@@ -4982,7 +5059,7 @@ struct System::Impl {
     void openMenu(const FrameInput& in) {
         for (Screen* sp : order) {
             Screen& s = *sp;
-            const f32 x = (in.mouseX - s.originX) / s.scale, y = (in.mouseY - s.originY) / s.scale;
+            const f32 x = boardX(s, in.mouseX), y = (in.mouseY - s.originY) / s.scale;
             pressOutside(s, x, y);
             bool covered = false;
             const i32 i = nodeAt(s, x, y, covered, [&](i32 k) { return s.doc.nodes[s.nodes[static_cast<size_t>(k)].src].opensAlt; });
@@ -5020,7 +5097,7 @@ struct System::Impl {
             carry = {};
             for (Screen* sp : order) {
                 Screen& s = *sp;
-                const f32 lx = (in.mouseX - s.originX) / s.scale, ly = (in.mouseY - s.originY) / s.scale;
+                const f32 lx = boardX(s, in.mouseX), ly = (in.mouseY - s.originY) / s.scale;
                 bool covered = false;
                 const i32 i = nodeAt(s, lx, ly, covered, [&](i32 k) { return s.nodes[static_cast<size_t>(k)].draggable && !s.nodes[static_cast<size_t>(k)].disabled; });
                 if (i >= 0) {
@@ -5055,7 +5132,7 @@ struct System::Impl {
         carry.over = {};
         for (Screen* sp : order) {
             Screen& s = *sp;
-            const f32 lx = (carry.x - s.originX) / s.scale, ly = (carry.y - s.originY) / s.scale;
+            const f32 lx = boardX(s, carry.x), ly = (carry.y - s.originY) / s.scale;
             bool covered = false;
             const i32 i = nodeAt(s, lx, ly, covered, [&](i32 k) { return accepts(s, k); });
             if (i >= 0) carry.over = keyOf(s, i);
@@ -5099,7 +5176,7 @@ struct System::Impl {
                     break;
                 }
                 if (!in.mouse) break;
-                const i32 i = nodeAt(s, (in.mouseX - s.originX) / s.scale, (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) { return has(s, k); });
+                const i32 i = nodeAt(s, boardX(s, in.mouseX), (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) { return has(s, k); });
                 if (i >= 0) now = keyOf(s, i);
                 if (covered) break;
             }
@@ -5158,8 +5235,9 @@ struct System::Impl {
                 break;
             }
             if (!any) continue;
-            for (int dir = 0; dir < 4; ++dir)
-                if (dirs[dir] && !(dir >= 2 && stepLink(s, dir == 3 ? 1 : -1))) {
+            const bool turned = s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() ? s.nodes[static_cast<size_t>(s.focus)].flipped : s.mirrored;
+            for (int shown = 0; shown < 4; ++shown)
+                if (const int dir = turned && shown >= 2 ? shown ^ 1 : shown; dirs[shown] && !(dir >= 2 && stepLink(s, dir == 3 ? 1 : -1))) {
                     const i32 was = s.focus;
                     stepFocus(s, dir);
                     if (s.focus != was) keyLink = 1;
@@ -5168,7 +5246,7 @@ struct System::Impl {
                 for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
                     const RNode& n = s.nodes[static_cast<size_t>(i)];
                     if (!s.doc.nodes[n.src].radialPick || !n.visible || !reachable(s, i)) continue;
-                    if (const i32 at = radialAt(s, i, in.stickX, in.stickY); at >= 0) s.focus = at, focusVisible = true;
+                    if (const i32 at = radialAt(s, i, n.flipped ? -in.stickX : in.stickX, in.stickY); at >= 0) s.focus = at, focusVisible = true;
                     break;
                 }
             if (in.tab) tabFocus(s, in.tab);
@@ -5254,7 +5332,7 @@ struct System::Impl {
         if (clicked && anyEditing)
             for (Screen* sp : order) {
                 bool covered = false;
-                const i32 h = hit(*sp, (mx - sp->originX) / sp->scale, (my - sp->originY) / sp->scale, covered);
+                const i32 h = hit(*sp, boardX(*sp, mx), (my - sp->originY) / sp->scale, covered);
                 if (h >= 0) onKey = sp->doc.nodes[sp->nodes[static_cast<size_t>(h)].src].widget == WidgetKind::Key;
                 if (h >= 0 || covered) break;
             }
@@ -5264,7 +5342,7 @@ struct System::Impl {
         for (Screen* sp : order) {
             Screen& s = *sp;
             if (s.nodes.empty()) continue;
-            const f32 lx = (mx - s.originX) / s.scale, ly = (my - s.originY) / s.scale;
+            const f32 lx = boardX(s, mx), ly = (my - s.originY) / s.scale;
             bool blocks = false;
             const bool mouseHere = !mouseTaken; // no screen above took the mouse (this screen's own panels set mouseTaken below)
             i32 h = mouseTaken ? -1 : hit(s, lx, ly, blocks);
@@ -5371,8 +5449,8 @@ struct System::Impl {
                     n.motion.placed = false;
                     n.motion.age = 1.0f;
                 }
-                if (n.motion.age < 1.0f) n.motion.age = d.moveTime > 0.0f ? std::min(1.0f, n.motion.age + step / d.moveTime) : 1.0f;
-                for (RNode::Motion::Count& c : n.motion.counts) c.age = std::min(1.0f, c.age + step / std::max(d.countTime, 1e-3f));
+                if (n.motion.age < 1.0f) n.motion.age = d.moveTime > 0.0f && !calm ? std::min(1.0f, n.motion.age + step / d.moveTime) : 1.0f;
+                for (RNode::Motion::Count& c : n.motion.counts) c.age = calm ? 1.0f : std::min(1.0f, c.age + step / std::max(d.countTime, 1e-3f));
                 if (d.typeSpeed > 0.0f) typeOn(s, static_cast<i32>(i), step);
                 if (s.stateIndex[n.src] < 0) {
                     if (d.hasPlay && n.visible) playOn(s, static_cast<i32>(i), d.play, static_cast<f32>(dt)); // a node without states: only its own play line
@@ -5406,7 +5484,7 @@ struct System::Impl {
                     static const std::string kNone;
                     if (n.visible) playOn(s, static_cast<i32>(i), name ? *name : kNone, static_cast<f32>(dt));
                 }
-                auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
+                auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 && (!calm || d.keepMotion) ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);
                 for (int st = 1; st < static_cast<int>(State::Count); ++st)
                     n.mix[st] = std::clamp(n.mix[st] + (target[st] ? rate : -rate), 0.0f, 1.0f);
@@ -5466,6 +5544,200 @@ struct System::Impl {
         }
         return -1;
     }
+
+    // ---------------------------------------------------------------- Screen reader
+
+    static AccessRole roleOf(const Node& d, const RNode& n) {
+        if (d.role != AccessRole::None) return d.role;
+        switch (d.widget) {
+        case WidgetKind::Button: return AccessRole::Button;
+        case WidgetKind::Toggle: return AccessRole::Toggle;
+        case WidgetKind::Select: return AccessRole::Choice;
+        case WidgetKind::Slider: return AccessRole::Slider;
+        case WidgetKind::TextInput: return AccessRole::TextInput;
+        case WidgetKind::Radio: return AccessRole::Radio;
+        case WidgetKind::Step: return AccessRole::Stepper;
+        case WidgetKind::Pad: return AccessRole::Pad;
+        case WidgetKind::Key: return AccessRole::Key;
+        case WidgetKind::List: return AccessRole::List;
+        case WidgetKind::Scroll: return AccessRole::ScrollArea;
+        default: break;
+        }
+        if (d.popup || d.modal) return AccessRole::Dialog;
+        if (d.kind == NodeKind::Text) return n.shaped.links.empty() ? AccessRole::Text : AccessRole::Link;
+        if (d.label.empty()) return AccessRole::None;
+        if (d.kind == NodeKind::Image) return AccessRole::Image;
+        return d.widthRatioField.empty() && d.sweepField.empty() ? AccessRole::Group : AccessRole::Progress;
+    }
+    // A widget says the texts in it as its own
+    static bool speaksForAll(AccessRole r) {
+        return r != AccessRole::None && r != AccessRole::Group && r != AccessRole::Dialog && r != AccessRole::List && r != AccessRole::ScrollArea;
+    }
+    void textsIn(const Screen& s, i32 index, std::string& out) const {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        if (!n.visible || d.unread) return;
+        if (d.kind == NodeKind::Text && d.widget != WidgetKind::TextInput && !n.text.empty()) {
+            if (!out.empty()) out += ' ';
+            appendPlainText(out, n.text);
+        }
+        for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end))
+            if (!s.isTip[s.nodes[static_cast<size_t>(c)].src]) textsIn(s, c, out);
+    }
+    AccessNode accessOf(Screen& s, i32 index) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        AccessNode a;
+        a.id = static_cast<u32>(index);
+        a.role = roleOf(d, n);
+        a.name = d.name;
+        a.x = s.originX + shownX(s, s.nodes, index) * s.scale, a.y = s.originY + n.rect.y * s.scale, a.w = n.rect.w * s.scale, a.h = n.rect.h * s.scale;
+        a.focusable = focusable(s, index), a.focused = s.focus == index, a.disabled = n.disabled;
+        if (!d.label.empty()) expandText(s, index, host.text(d.label), a.label);
+        else if (speaksForAll(a.role)) textsIn(s, index, a.label);
+        if (!d.hint.empty()) expandText(s, index, host.text(d.hint), a.hint);
+        else if (!d.tooltipKey.empty()) {
+            std::string tip;
+            expandText(s, index, host.text(d.tooltipKey), tip, true);
+            appendPlainText(a.hint, tip);
+        }
+        Value v;
+        const auto share = [&](const std::string& field, const FieldRange& range) {
+            if (!resolve(s, n, field, v)) return;
+            const f32 part = static_cast<f32>(std::clamp(range.apply(numberOf(v)), 0.0, 1.0));
+            for (const char c : locale.percent) {
+                if (c == '#') appendGrouped(a.value, locale, static_cast<f64>(part) * 100.0, 0);
+                else a.value += c;
+            }
+        };
+        switch (d.widget) {
+        case WidgetKind::Toggle: a.checkable = true, a.checked = n.checked; break;
+        case WidgetKind::Radio: a.checkable = true, a.checked = n.checked; break;
+        case WidgetKind::Select:
+            a.adjustable = true;
+            if (!d.options.empty()) appendOptionLabel(s, index, a.value);
+            break;
+        case WidgetKind::Slider:
+            a.adjustable = true;
+            if (!resolve(s, n, d.field, v)) break;
+            if (d.sliderMin == 0.0f && d.sliderMax == 1.0f) appendGrouped(a.value, locale, numberOf(v) * 100.0, 0), a.value += '%';
+            else appendGrouped(a.value, locale, numberOf(v), d.sliderStep > 0.0f && d.sliderStep == std::floor(d.sliderStep) ? 0 : 1);
+            break;
+        case WidgetKind::Step:
+            if (resolve(s, n, d.field, v)) appendValue(a.value, v, {}, binder, locale);
+            break;
+        case WidgetKind::TextInput:
+            a.secret = d.inputType == InputType::Password;
+            if (a.label.empty() && !d.placeholderKey.empty()) a.label = host.text(d.placeholderKey);
+            if (const std::string* typed = a.secret ? nullptr : inputText(s, n, d, s.editing == index && edit.at == keyOf(s, index))) a.value = *typed;
+            break;
+        default:
+            if (!d.widthRatioField.empty()) share(d.widthRatioField, d.widthRatioRange);
+            else if (!d.sweepField.empty()) share(d.sweepField, d.sweepRange);
+        }
+        if (n.place >= 0) { // the row, not what is in it
+            const i32 list = n.parent;
+            if (list >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(list)].src].widget == WidgetKind::List) {
+                const RNode& ln = s.nodes[static_cast<size_t>(list)];
+                a.row = n.place;
+                a.rows = s.isVirtual[ln.src] ? static_cast<i32>(ln.virtualTotal) : static_cast<i32>(childCount(s, static_cast<size_t>(list)));
+            }
+        }
+        return a;
+    }
+    void accessIn(Screen& s, i32 index, i32 parent, std::vector<AccessNode>& out) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        if (!n.visible || d.unread || (s.isTip[n.src] && !std::any_of(s.popups.begin(), s.popups.end(), [&](const Popup& p) { return p.node == index; }))) return;
+        AccessNode a = accessOf(s, index);
+        const bool says = a.role != AccessRole::None && !(a.role == AccessRole::Text && a.label.empty()) && (a.role != AccessRole::ScrollArea || a.focusable);
+        const bool whole = says && speaksForAll(a.role);
+        if (says || a.row >= 0) {
+            if (!says) a.role = AccessRole::Group;
+            a.parent = parent;
+            parent = static_cast<i32>(out.size());
+            out.push_back(std::move(a));
+        }
+        for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
+            // In a widget only other widgets are read apart
+            if (whole && !hasWidget(s, c)) continue;
+            accessIn(s, c, parent, out);
+        }
+    }
+    static bool hasWidget(const Screen& s, i32 index) {
+        for (u32 i = static_cast<u32>(index); i < s.nodes[static_cast<size_t>(index)].end; ++i)
+            if (s.doc.nodes[s.nodes[i].src].widget != WidgetKind::None) return true;
+        return false;
+    }
+
+    std::string spoken(const AccessNode& a) const {
+        std::string out;
+        const auto add = [&](const std::string& part) {
+            if (part.empty()) return;
+            if (!out.empty()) out += ", ";
+            out += part;
+        };
+        add(a.label);
+        add(locale.roles[static_cast<size_t>(a.role)]);
+        if (a.checkable) add(a.role == AccessRole::Toggle ? (a.checked ? locale.on : locale.off) : a.checked ? locale.chosen : std::string());
+        add(a.value.empty() && a.role == AccessRole::TextInput && !a.secret ? locale.empty : a.value);
+        if (a.disabled) add(locale.dimmed);
+        if (a.row >= 0 && a.rows > 1) {
+            std::string place;
+            for (size_t i = 0; i < locale.rowOf.size(); ++i) {
+                if (locale.rowOf.compare(i, 5, "{row}") == 0) place += std::to_string(a.row + 1), i += 4;
+                else if (locale.rowOf.compare(i, 6, "{rows}") == 0) place += std::to_string(a.rows), i += 5;
+                else place += locale.rowOf[i];
+            }
+            add(place);
+        }
+        add(a.hint);
+        return out;
+    }
+
+    // What to say this frame: where the focus went, the new value there, and "live" nodes that changed
+    void announce() {
+        order.clear();
+        for (Screen& s : screens)
+            if (!s.worldTemplate && !s.closing) order.push_back(&s);
+        sortByLayer(order, true);
+        Screen* top = nullptr;
+        for (Screen* s : order)
+            if (!top && s->focus >= 0 && static_cast<size_t>(s->focus) < s->nodes.size()) top = s;
+        if (top) {
+            const i32 at = top->focus;
+            AccessNode a = accessOf(*top, at);
+            if (a.row < 0 && top->nodes[static_cast<size_t>(at)].place >= 0) // a widget in a row: the row's place
+                for (i32 p = top->nodes[static_cast<size_t>(at)].parent; p >= 0 && a.row < 0; p = top->nodes[static_cast<size_t>(p)].parent)
+                    if (const AccessNode row = accessOf(*top, p); row.row >= 0) a.row = row.row, a.rows = row.rows;
+            const std::string now = a.value + (a.checked ? "1" : "0");
+            if (!(saidAt == keyOf(*top, at))) announcements.push_back({spoken(a), true});
+            else if (now != saidValue && !typesIn(*top, at)) {
+                announcements.push_back({!a.value.empty() ? a.value : !a.checkable ? std::string() : a.role == AccessRole::Toggle ? (a.checked ? locale.on : locale.off) : a.checked ? locale.chosen : std::string(), true});
+                if (announcements.back().text.empty()) announcements.pop_back();
+            }
+            saidAt = keyOf(*top, at), saidValue = now;
+        } else saidAt = {};
+        for (Screen* s : order)
+            for (size_t i = 0; i < s->nodes.size(); ++i) {
+                const Node& d = s->doc.nodes[s->nodes[i].src];
+                if (!d.live) continue;
+                std::string text;
+                if (s->nodes[i].visible) {
+                    if (!d.label.empty()) expandText(*s, static_cast<i32>(i), host.text(d.label), text);
+                    else textsIn(*s, static_cast<i32>(i), text);
+                }
+                const NodeKey key = keyOf(*s, static_cast<i32>(i));
+                const auto was = std::find_if(s->said.begin(), s->said.end(), [&](const auto& e) { return e.first == key; });
+                if (was == s->said.end()) {
+                    if (!text.empty() && s->said.size() < 256) s->said.emplace_back(key, text), announcements.push_back({text, d.liveNow});
+                } else if (was->second != text) {
+                    was->second = text;
+                    if (!text.empty()) announcements.push_back({text, d.liveNow});
+                }
+            }
+    }
+    static bool typesIn(const Screen& s, i32 at) { return s.editing == at; } // the reader's own key echo says the letters
 
     void stepFocus(Screen& s, int dir) {
         focusVisible = true;
@@ -5706,7 +5978,7 @@ struct System::Impl {
         if (themeChanged) {
             themeTime = tt;
             std::vector<std::string> errors;
-            loadTheme(theme, host, &errors);
+            loadTheme(theme, host, &errors, usedVariants);
             for (const std::string& e : errors) warn("UI: " + e);
         }
         for (Screen& s : screens) {
@@ -5841,6 +6113,8 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
         if (next.vm.data) bind(m->toastScreen, next.vm);
     }
     m->world.clear();
+    m->announcements.clear();
+    if (m->reader) m->announce();
 }
 
 const std::vector<Action>& System::actions() const { return m->actions; }
@@ -5900,10 +6174,13 @@ const std::vector<Quad>& System::render() {
             s->scale = k;
             s->rootW = bw;
             s->rootH = bh;
+            s->mirrored = m->mirrored;
             m->layout(*s, bw, bh);
             s->originX = px - bw * 0.5f * k;
             s->originY = py - bh * 0.5f * k;
+            Impl::mirror(*s);
             m->emitNode(*s, 0, 1.0f, noClip);
+            Impl::mirror(*s);
             s->vm = keep; // nodes keep pointing at this draw's view model until the next draw rebinds them
         }
         for (Screen* s : order) {
@@ -5912,6 +6189,7 @@ const std::vector<Quad>& System::render() {
             const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
             const f32* clip = s->hasPart ? part : noClip;
             s->quadFrom = m->quads.size(), s->drawnBuild = s->builds;
+            Impl::mirror(*s);
             if (s->nodes[0].visible) m->emitNode(*s, 0, 1.0f, clip);
             for (const Popup& p : s->popups) {
                 if (p.node < 0 || !s->nodes[static_cast<size_t>(p.node)].visible) continue;
@@ -5929,6 +6207,7 @@ const std::vector<Quad>& System::render() {
                 m->emitNode(*s, p.node, 1.0f, clip);
             }
             if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) m->emitNode(*s, s->tip, 1.0f, clip);
+            Impl::mirror(*s);
             s->quadTo = m->quads.size();
         }
         m->emitCarried();
@@ -5939,7 +6218,15 @@ const std::vector<Quad>& System::render() {
         m->quadBoxes.insert(m->quadBoxes.begin(), m->maskBoxes.begin(), m->maskBoxes.end());
         for (Screen* s : order) s->quadFrom += m->masks.size(), s->quadTo += m->masks.size();
     }
-    m->quadsWhole = true;
+    if (m->vision != ColorVision::Normal) { // neighbors mostly share their colors
+        u32 last[2] = {0, 0};
+        const auto see = [&](u32& c) {
+            if (c != last[0]) last[0] = c, last[1] = m->assists ? assistColorVision(c, m->vision) : simulateColorVision(c, m->vision);
+            c = last[1];
+        };
+        for (Quad& q : m->quads) see(q.color0), see(q.color1), see(q.strokeColor);
+    }
+    m->quadsWhole = m->vision == ColorVision::Normal; // a row that leaves is drawn from them
     m->lastQuadCount = static_cast<u32>(m->quads.size());
     return m->quads;
 }
@@ -5991,7 +6278,7 @@ std::vector<NodeBox> System::boxes(ScreenId screen) const {
             const Node& d = s->doc.nodes[n.src];
             const bool text = d.kind == NodeKind::Text;
             const bool overflow = text && n.visible && (n.shaped.truncated || (n.shaped.width > n.rect.w + 0.5f && !d.squeeze) || n.shaped.height > n.rect.h + 0.5f);
-            NodeBox b{d.name, d.id, n.rect.x, n.rect.y, n.rect.w, n.rect.h, d.depth, n.visible, text, n.src, overflow};
+            NodeBox b{d.name, d.id, Impl::shownX(*s, s->nodes, static_cast<i32>(out.size())), n.rect.y, n.rect.w, n.rect.h, d.depth, n.visible, text, n.src, overflow};
             if (text)
                 for (const TextRun& r : n.shaped.runs) b.fontSize = b.fontSize > 0.0f ? std::min(b.fontSize, r.size) : r.size;
             b.disabled = n.disabled || (n.parent >= 0 && out[static_cast<size_t>(n.parent)].disabled); // parents come first
@@ -6047,7 +6334,7 @@ FocusMap System::focusMap(ScreenId screen) {
         stop.name = d.name;
         stop.node = n.src;
         stop.listIndex = n.listIndex;
-        stop.x = n.rect.x, stop.y = n.rect.y, stop.w = n.rect.w, stop.h = n.rect.h;
+        stop.x = Impl::shownX(*s, s->nodes, static_cast<i32>(i)), stop.y = n.rect.y, stop.w = n.rect.w, stop.h = n.rect.h;
         stop.adjusts = d.widget == WidgetKind::Slider || d.widget == WidgetKind::Select;
         map.stops.push_back(std::move(stop));
     }
@@ -6055,7 +6342,7 @@ FocusMap System::focusMap(ScreenId screen) {
     for (size_t i = 0; i < map.stops.size(); ++i)
         for (int dir = 0; dir < 4; ++dir) {
             if (dir >= 2 && map.stops[i].adjusts) continue;
-            const i32 to = m->neighbor(*s, nodeOf[i], dir);
+            const i32 to = m->neighbor(*s, nodeOf[i], s->nodes[static_cast<size_t>(nodeOf[i])].flipped && dir >= 2 ? dir ^ 1 : dir);
             map.stops[i].next[dir] = to < 0 ? -1 : stopOf[static_cast<size_t>(to)];
         }
     const i32 named = s->doc.firstFocus.empty() ? -1 : m->findByName(*s, s->doc.firstFocus); // stepFocus starts the same way
@@ -6094,6 +6381,86 @@ FocusMap System::focusMap(ScreenId screen) {
         else if (!stop.returns) map.problems.push_back(label + ": a gamepad can't leave it; add a focusUp, focusDown, focusLeft or focusRight line");
     }
     return map;
+}
+
+void System::setTextScale(f32 scale) {
+    scale = std::clamp(scale, 0.5f, 3.0f);
+    if (scale == m->textScale) return;
+    m->textScale = scale;
+    for (Screen& s : m->screens)
+        for (RNode& n : s.nodes) n.shapedWidth = -2.0f;
+}
+f32 System::textScale() const { return m->textScale; }
+void System::setReducedMotion(bool on) { m->calm = on; }
+bool System::reducedMotion() const { return m->calm; }
+void System::setMirrored(bool on) {
+    if (on == m->mirrored) return;
+    m->mirrored = on;
+    for (Screen& s : m->screens) s.rebuild = true;
+}
+bool System::mirrored() const { return m->mirrored; }
+void System::setThemeVariants(const std::vector<std::string>& names) {
+    m->variants = names;
+    std::vector<std::string> used = names;
+    if (m->highContrast) used.push_back("contrast");
+    if (used == m->usedVariants) return;
+    m->usedVariants = std::move(used);
+    if (m->themeLoaded) reloadTheme();
+}
+void System::setHighContrast(bool on) {
+    m->highContrast = on;
+    setThemeVariants(std::vector<std::string>(m->variants));
+}
+bool System::highContrast() const { return m->highContrast; }
+void System::setColorVision(ColorVision vision, bool assist) { m->vision = vision, m->assists = assist; }
+
+void System::setScreenReader(bool on) {
+    m->reader = on;
+    m->saidAt = {};
+    for (Screen& s : m->screens) s.said.clear();
+    m->announcements.clear();
+}
+const std::vector<Announcement>& System::announcements() const { return m->announcements; }
+std::vector<AccessNode> System::accessTree(ScreenId screen) {
+    std::vector<AccessNode> out;
+    Screen* s = m->find(screen);
+    if (!s) return out;
+    if (s->rebuild) m->prepare(*s);
+    if (s->nodes.empty()) return out;
+    m->accessIn(*s, 0, -1, out);
+    for (const Popup& p : s->popups)
+        if (p.node > 0 && std::none_of(out.begin(), out.end(), [&](const AccessNode& a) { return a.id == static_cast<u32>(p.node); })) m->accessIn(*s, p.node, -1, out);
+    return out;
+}
+std::string System::spoken(const AccessNode& node) const { return m->spoken(node); }
+bool System::perform(ScreenId screen, u32 id, AccessAction action, const std::string& text) {
+    Screen* s = m->find(screen);
+    if (s && s->rebuild) m->prepare(*s);
+    const i32 i = static_cast<i32>(id);
+    if (!s || id >= s->nodes.size() || !m->focusable(*s, i)) return false;
+    const Node& d = s->doc.nodes[s->nodes[id].src];
+    switch (action) {
+    case AccessAction::Focus:
+        s->focus = i;
+        m->focusVisible = true;
+        m->scrollIntoView(*s, i, true);
+        return true;
+    case AccessAction::Press: return m->activate(*s, i), true;
+    case AccessAction::Increase:
+    case AccessAction::Decrease:
+        if (d.widget != WidgetKind::Slider && d.widget != WidgetKind::Select) return false;
+        return m->activate(*s, i, action == AccessAction::Increase ? 1 : -1), true;
+    case AccessAction::SetText: {
+        Value v;
+        if (d.widget != WidgetKind::TextInput || !m->resolve(*s, s->nodes[id], d.field, v) || v.kind != ValueKind::String) return false;
+        if (!allowedText(text, d, d.inputType) || (d.maxLength > 0 && countCharacters(text.data(), text.size()) > static_cast<u32>(d.maxLength))) return false;
+        *static_cast<std::string*>(v.data) = text;
+        if (s->editing == i) m->edit.at = {};
+        m->emit(*s, i, d.action.empty() ? "changed" : d.action, d.field);
+        return true;
+    }
+    }
+    return false;
 }
 
 void System::setLocale(const Locale& locale) { m->locale = locale; }
@@ -6250,6 +6617,7 @@ bool System::textCaret(f32 rect[4]) const {
         const RNode& n = s.nodes[static_cast<size_t>(s.editing)];
         f32 x = 0, y = 0, h = 0;
         Impl::caretPoint(n, s.doc.nodes[n.src], m->edit.caretGlyph, x, y, h);
+        x += Impl::shownX(s, s.nodes, s.editing) - n.rect.x;
         rect[0] = s.originX + (x - m->edit.scrollX) * s.scale, rect[1] = s.originY + (y - m->edit.scrollY) * s.scale;
         rect[2] = std::max(1.0f, 2.0f * s.scale), rect[3] = h * s.scale;
         return true;

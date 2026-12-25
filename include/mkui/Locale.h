@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkui/Access.h"
 #include "mkui/Types.h"
 
 #include <array>
@@ -43,11 +44,14 @@ struct Locale {
     std::array<std::string, 7> daysShort = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     std::string am = "AM", pm = "PM";
     i32 offsetMinutes = 0; // of the player's clock from UTC: times are seconds since 1970 in UTC
-    bool rightToLeft = false;
+    bool rightToLeft = false; // System::setMirrored(locale.rightToLeft) turns the layout around
+    // What a screen reader says besides the screen's own words: one for each AccessRole, empty ones are left out
+    std::array<std::string, static_cast<size_t>(AccessRole::Count)> roles = {"", "", "", "heading", "image", "button", "switch", "slider", "choice", "option", "text field", "list", "", "stepper", "pad", "key", "link", "dialog", "progress"};
+    std::string on = "on", off = "off", chosen = "selected", dimmed = "unavailable", empty = "empty", rowOf = "{row} of {rows}";
 };
 
 // "ko", "ko-KR", "pt_BR" ...; English for a language that isn't known. Month and day names are there for English, Korean, Japanese and Chinese;
-// the others write dates in numbers
+// the others write dates in numbers. A screen reader's words are there for English and Korean, empty for the others
 Locale localeOf(std::string_view language);
 
 // "zero", "one", "two", "few", "many" or "other"

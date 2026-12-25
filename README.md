@@ -124,6 +124,26 @@ line), so sort very long arrays in the game. Rows in something turned or tilted 
 | `{x:plural 0=none;one=# item;other=# items}` | By the language's plural forms (zero, one, two, few, many, other) |
 | `{x:select male=he;female=she;other=they}` | By a word, an enum or a bool (`true`, `false`) |
 
+**Accessibility.** The game's settings call these on the `System`; the Designer has them under View > Accessibility.
+
+| Call | What it does |
+|---|---|
+| `setTextScale(1.5)` | Larger letters; boxes that hug them grow, `autoSize` stays in its box. Not where `textScale off` is |
+| `setReducedMotion(true)` | States and scrolling jump, animations only fade and color, letters stand still, a typewriter is done at once. `keepMotion` lets a node move |
+| `setMirrored(true)` | For right-to-left languages: layout, pointer, sliders, focus and scrolling the other way round. `mirror off` keeps a part as it is, `mirror picture` turns a picture too. Gradients and shapes aren't turned |
+| `setThemeVariants({"dark"})`, `setHighContrast(true)` | The theme's `variant dark color ink #EEEEEE` lines (`color`, `number`, `paint`, `shadow`, `font`, `image`); high contrast is the variant `contrast` |
+| `setColorVision(ColorVision::Deuteranopia, assist)` | How color-blind eyes see it, or with `assist` colors they can tell apart. Pictures keep theirs |
+| `setScreenReader(true)` | `announcements()` has what to say each frame: where the focus went, a new value, `live` nodes |
+| `accessTree(screen)`, `spoken(node)`, `perform(screen, id, action)` | The whole screen for a platform's accessibility interface (roles, names, values, boxes) and what it asks for |
+
+| Lines | What they do |
+|---|---|
+| `label <key or text>`, `hint <key or text>` | What is said for the node (else the texts in it, its tooltip) |
+| `role <kind>` | `heading`, `image`, `dialog`, `progress` ... when the widget doesn't tell |
+| `live [now]`, `unread` | Said when it changes (`now`: at once); never read |
+
+Speaking is the game's part: MkUI gives the sentences (`Locale` has the words around them) and has no voice of its own.
+
 **More widgets.** The library of the Designer has a ready one of each.
 
 | Lines | What they do |
