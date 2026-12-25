@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -376,6 +377,73 @@ void VectorPath::bounds(f32 out[4]) const {
             out[2] = std::max(out[2], s.points[i]), out[3] = std::max(out[3], s.points[i + 1]);
         }
     if (out[2] < out[0]) out[0] = out[1] = out[2] = out[3] = 0.0f;
+}
+
+void tightBounds(const VectorPath& path, f32 out[4]) {
+    out[0] = out[1] = 1e9f, out[2] = out[3] = -1e9f;
+    const auto take = [&](int axis, f32 v) { out[axis] = std::min(out[axis], v), out[axis + 2] = std::max(out[axis + 2], v); };
+    for (const VectorPath::Sub& s : path.subs) {
+        if (s.points.size() < 2) continue;
+        take(0, s.points[0]), take(1, s.points[1]);
+        for (size_t i = 2; i + 5 < s.points.size(); i += 6)
+            for (int axis = 0; axis < 2; ++axis) {
+                const size_t k = i + static_cast<size_t>(axis);
+                const f32 p0 = s.points[k - 2], p1 = s.points[k], p2 = s.points[k + 2], p3 = s.points[k + 4];
+                take(axis, p3);
+                // Where the curve turns: the roots of its derivative
+                const f32 a = -p0 + 3.0f * p1 - 3.0f * p2 + p3, b = 2.0f * (p0 - 2.0f * p1 + p2), c = p1 - p0;
+                f32 roots[2] = {-1.0f, -1.0f};
+                if (std::fabs(a) < 1e-9f) roots[0] = std::fabs(b) > 1e-9f ? -c / b : -1.0f;
+                else if (const f32 d = b * b - 4.0f * a * c; d >= 0.0f) roots[0] = (-b + std::sqrt(d)) / (2.0f * a), roots[1] = (-b - std::sqrt(d)) / (2.0f * a);
+                for (const f32 t : roots)
+                    if (t > 0.0f && t < 1.0f) {
+                        const f32 u = 1.0f - t;
+                        take(axis, u * u * u * p0 + 3.0f * u * u * t * p1 + 3.0f * u * t * t * p2 + t * t * t * p3);
+                    }
+            }
+    }
+    if (out[2] < out[0]) out[0] = out[1] = out[2] = out[3] = 0.0f;
+}
+
+std::string writePathData(const VectorPath& path, int places) {
+    const f64 grain = std::pow(10.0, std::clamp(places, 0, 6));
+    std::string out;
+    bool after = false; // the last thing written was a number
+    const auto number = [&](f32 v) {
+        char text[32];
+        f64 rounded = std::round(static_cast<f64>(v) * grain) / grain;
+        if (rounded == 0.0) rounded = 0.0; // no "-0"
+        std::snprintf(text, sizeof(text), "%.9g", rounded);
+        if (after && text[0] != '-') out += ' ';
+        out += text;
+        after = true;
+    };
+    const auto command = [&](char c) { out += c, after = false; };
+    const auto same = [&](f32 a, f32 b) { return std::round(static_cast<f64>(a) * grain) == std::round(static_cast<f64>(b) * grain); };
+    for (const VectorPath::Sub& s : path.subs) {
+        if (s.points.size() < 2) continue;
+        f32 x = s.points[0], y = s.points[1];
+        command('M'), number(x), number(y);
+        for (size_t i = 2; i + 5 < s.points.size(); i += 6) {
+            const f32* p = &s.points[i];
+            const f32 dx = p[4] - x, dy = p[5] - y, length = std::sqrt(dx * dx + dy * dy);
+            const auto off = [&](f32 px, f32 py) { return length > 1e-6f ? std::fabs((px - x) * dy - (py - y) * dx) / length : std::hypot(px - x, py - y); };
+            const f32 slack = static_cast<f32>(0.25 / grain);
+            if (off(p[0], p[1]) <= slack && off(p[2], p[3]) <= slack) { // a line
+                const bool back = s.closed && i + 6 >= s.points.size() && same(p[4], s.points[0]) && same(p[5], s.points[1]);
+                if (back) break; // Z draws it
+                if (same(p[5], y) && !same(p[4], x)) command('H'), number(p[4]);
+                else if (same(p[4], x) && !same(p[5], y)) command('V'), number(p[5]);
+                else command('L'), number(p[4]), number(p[5]);
+            } else {
+                command('C');
+                for (int k = 0; k < 6; ++k) number(p[k]);
+            }
+            x = p[4], y = p[5];
+        }
+        if (s.closed) command('Z');
+    }
+    return out;
 }
 
 bool parsePathData(std::string_view data, VectorPath& out) {

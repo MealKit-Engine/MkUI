@@ -479,6 +479,12 @@ inline bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags,
     return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
 }
 
+inline std::string decimal(float v) { // at most two places, "12.5"
+    std::string s = mkkit::format("%.2f", v);
+    while (s.back() == '0') s.pop_back();
+    if (s.back() == '.') s.pop_back();
+    return s == "-0" ? "0" : s;
+}
 inline std::string wholePair(float x, float y) { return std::to_string(std::lround(x)) + " " + std::to_string(std::lround(y)); }
 
 // The game's languages: assets/strings/<language>.txt without editor.<language>.txt (the names of the game's fields in the editor)

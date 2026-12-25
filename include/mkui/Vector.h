@@ -27,6 +27,9 @@ struct VectorPath {
 
 // SVG path data ("M0 0 L10 0 A5 5 0 0 1 20 10 Z"). false: broken; what came before the mistake is in out
 bool parsePathData(std::string_view data, VectorPath& out);
+// The same path as text, coordinates rounded to so many places: "M0 0H10C12 0 14 2 14 4Z"
+std::string writePathData(const VectorPath& path, int places = 2);
+void tightBounds(const VectorPath& path, f32 out[4]); // of the curves, not of their control points
 
 // Shapes in a w x h box
 void addRect(VectorPath& out, f32 x, f32 y, f32 w, f32 h, const f32 radii[4]); // radii: top left, top right, bottom right, bottom left

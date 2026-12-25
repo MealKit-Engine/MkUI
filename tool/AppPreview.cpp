@@ -405,6 +405,8 @@ void App::drawPreviewBar() {
     ImGui::SetNextItemWidth(150.0f * dpi);
     valueSetCombo("##previewset");
     form::sameLineIfFits(check + pad);
+    if (iconButton(kIconEdit, tr("Pen"), false, tr("Draws a shape: click for a corner, drag for a curve, the first point or Enter ends it. On a selected shape it moves points and handles; a double click makes a point round or a corner"), m_pen.on)) m_shell.commands.run("Pen");
+    form::sameLineIfFits(check + pad);
     if (iconButton(kIconInteract, tr("Interact"), false, tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"), m_interact)) m_interact = !m_interact;
     ImGui::EndGroup();
 }
@@ -654,7 +656,8 @@ void App::drawPreview(double dt) {
     // Selected box and its handles
     NodeBox sel{};
     const bool hasBox = selectedBox(sel);
-    const bool handles = hasBox && !m_interact && m_also.empty() && !m_selected.empty() && !m_source.exported;
+    const bool pen = m_pen.on && !m_interact && !m_eyes.mirrored && !m_source.exported && m_sourceError.empty();
+    const bool handles = hasBox && !pen && !m_interact && m_also.empty() && !m_selected.empty() && !m_source.exported;
     ImVec2 a, b;
     int hoverHandle = 0;
     if (hasBox) {
@@ -668,11 +671,12 @@ void App::drawPreview(double dt) {
                 }
             }
     }
-    const int hoverNode = !m_interact && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
+    const int hoverNode = !m_interact && !pen && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
     const bool mapped = !m_docPaths.empty();
 
     if (!m_interact && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (ImGui::IsKeyDown(ImGuiKey_Space)) startDrag(3, 0, mouse.x, mouse.y);
+        else if (pen) {} // drawPen takes it
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
@@ -747,6 +751,7 @@ void App::drawPreview(double dt) {
         draw->AddRect(from, mouse, IM_COL32(80, 170, 255, 200));
     }
     drawGuides(*draw, toPanel);
+    if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0);
     if (m_showFocus) drawFocusMap(*draw, toPanel);
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW

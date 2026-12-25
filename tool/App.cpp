@@ -495,11 +495,12 @@ void App::frame(double dt) {
         else scanFiles();
     }
     {
-        std::string picked;
+        std::string picked, drawing;
         {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
-            picked.swap(m_dialogProject);
+            picked.swap(m_dialogProject), drawing.swap(m_dialogImport);
         }
+        if (!drawing.empty()) importFile(drawing);
         if (!picked.empty()) {
             m_pendingProject = picked;
             if (guardUnsaved(3)) openProject(picked);
@@ -598,6 +599,7 @@ void App::buildCommands(const std::string& userDir) {
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
+        {.name = trn("Import SVG or Figma file..."), .enabled = project, .run = [this] { importDialog(); }, .section = trn("File")},
         {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
@@ -618,7 +620,7 @@ void App::buildCommands(const std::string& userDir) {
              m_focusFileSearch = true;
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
-        {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
+        {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode() || m_pen.drawing; }, .run = [this] { if (!penDelete()) deleteNode(); },
          .section = trn("Edit"), .keysApply = here},
         {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected,
          .run = [this] {
@@ -651,6 +653,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
          .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
+        {.name = trn("Pen"), .chord = ImGuiKey_P, .enabled = open, .run = [this] { m_pen.on = !m_pen.on, m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1; m_pen.path.subs.clear(); },
+         .section = trn("Edit"), .keysApply = [this] { return m_previewHovered && !m_interact; }},
         {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
         {.name = trn("Gamepad prompts"), .enabled = open, .run = [this] { m_host.gamepad = !m_host.gamepad; }, .section = trn("View")},
         {.name = trn("Show covered edges"), .enabled = open, .run = [this] { m_showSafe = !m_showSafe; }, .section = trn("View")},
@@ -715,6 +719,7 @@ void App::drawMenu() {
     if (ImGui::BeginMenu(tr("File"))) {
         c.menuItem("Open project folder...");
         c.menuItem("New screen...");
+        c.menuItem("Import SVG or Figma file...");
         c.menuItem("Save");
         c.menuItem("Reload from disk");
         c.menuItem("Refresh");
@@ -751,6 +756,7 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Fit preview");
         c.menuItem("Interact", m_interact);
+        c.menuItem("Pen", m_pen.on);
         c.menuItem("Show gamepad focus", m_showFocus);
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);

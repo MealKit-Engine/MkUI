@@ -619,6 +619,13 @@ constexpr mkkit::Translation kKorean[] = {
     {"letters", "글자 크기"},
     {"Field", "필드"},
     {"Action (optional)", "액션(선택)"},
+    {"Import SVG or Figma file...", "SVG나 Figma 파일 가져오기..."},
+    {"Pen", "펜"},
+    {"Draws a shape: click for a corner, drag for a curve, the first point or Enter ends it. On a selected shape it moves points and handles; a double click makes a point round or a corner", "도형 그리기: 클릭하면 모서리, 끌면 곡선이고 첫 점이나 Enter로 끝내요. 고른 도형은 점과 핸들을 옮기고, 점을 두 번 클릭하면 둥글거나 뾰족해져요"},
+    {"Nothing to import in %s", "%s에 가져올 게 없어요"},
+    {"Imported %s", "%s 가져옴"},
+    {"Drawn differently here:", "여기서는 다르게 보이는 것:"},
+    {"Imported %d screens into assets/ui", "화면 %d개를 assets/ui로 가져옴"},
 };
 
 } // namespace

@@ -348,6 +348,13 @@ files the game reads as they are.
   click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
   play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
   The easing lists end in a **curve** with two handles to drag, which writes `bezier(...)`, and a dot that shows how it feels.
+- **Pen** (P over the preview) draws a `shape path`: a click makes a corner, a drag a curve, the first point closes it and Enter leaves it open.
+  On a selected path it moves points and handles (Alt breaks a round point), a click on the outline adds a point, Delete takes one away
+  and a double click makes a point round or a corner. The box follows the outline (`mkui/PathEdit.h`).
+- **File > Import SVG or Figma file** (`mkui/Import.h`) brings a drawing into the open screen as frames that can be edited, and each frame
+  of a saved Figma file (`GET /v1/files/<key>?geometry=paths`, as .json) as a new screen in `assets/ui`: auto layout, constraints, texts,
+  gradients, shadows and shapes. A message says what is drawn differently here. Pictures aren't in that file: their frames are gray.
+  The Designer doesn't sign in to Figma or fetch anything.
 - **Machines** (beside Timeline) shows a `machine` as a picture: its states, the steps between them and the state the preview is in.
   Dragging from one state to another adds a step; the lists beside it hold the names, the actions and what each step waits for, and the
   play button of a step sends its action.

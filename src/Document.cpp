@@ -1270,7 +1270,11 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "tint") return (args == 1 && parseColor(t[1], v.tint) && (v.hasTint = true)) || fail("color");
     // Text
     if (k == "key") return args == 1 ? (n.textKey = t[1], true) : fail("key <strings key>");
-    if (k == "content") return n.textContent = rest(line, 1), true;
+    if (k == "content") { // "\n" is a line break, as in the strings files
+        n.textContent = rest(line, 1);
+        for (size_t i = 0; (i = n.textContent.find("\\n", i)) != std::string::npos; ++i) n.textContent.replace(i, 2, "\n");
+        return true;
+    }
     if (k == "font") return args == 1 ? (n.text.font = t[1], true) : fail("font <file name in assets/fonts>");
     if (k == "fontSize") return num(1, n.text.size) || fail("number");
     if (k == "color") return (args == 1 && parseColor(t[1], v.textColor) && (v.hasTextColor = true)) || fail("color");

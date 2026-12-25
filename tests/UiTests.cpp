@@ -5,6 +5,8 @@
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Host.h"
+#include "mkui/Import.h"
+#include "mkui/PathEdit.h"
 #include "mkui/Raster.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
@@ -3195,7 +3197,72 @@ void testInspect() {
 }
 
 
+void testPathEdit() {
+    mkui::VectorPath path;
+    check(mkui::parsePathData("M0 0H10V10H0Z", path) && mkui::writePathData(path) == "M0 0H10V10H0Z", "a path is written as it was read");
+    mkui::VectorPath curve;
+    check(mkui::parsePathData("M0 0C0 10 10 10 10 0", curve) && mkui::writePathData(curve) == "M0 0C0 10 10 10 10 0", "curves too");
+    mkui::f32 b[4];
+    mkui::tightBounds(curve, b);
+    check(near(b[3], 7.5f) && near(b[2], 10.0f) && near(b[1], 0.0f), "bounds of the curve, not of its handles");
+    mkui::PathPlace place;
+    check(mkui::nearestPlace(curve, 5.0f, 9.0f, place) && near(place.t, 0.5f) && near(place.distance, 1.5f), "the nearest place on it");
+    check(mkui::splitPiece(curve.subs[0], 0, 0.5f) == 1 && mkui::anchorCount(curve.subs[0]) == 3, "a point in between");
+    mkui::f32 p[2], h[2];
+    mkui::anchorAt(curve.subs[0], 1, p);
+    check(near(p[0], 5.0f) && near(p[1], 7.5f) && mkui::isSmooth(curve.subs[0], 1), "lies on the curve, which stays round");
+    mkui::moveHandle(curve.subs[0], 1, mkui::PathHandle::Out, 5.0f, 12.5f, true);
+    check(mkui::handleAt(curve.subs[0], 1, mkui::PathHandle::In, h) && near(h[0], 5.0f) && near(h[1], 5.0f), "the other handle turns along and keeps its length");
+    mkui::makeCorner(curve.subs[0], 1);
+    check(!mkui::isSmooth(curve.subs[0], 1) || mkui::writePathData(curve) == "M0 0L5 7.5L10 0", "a corner has straight sides");
+    mkui::removeAnchor(curve, 0, 1);
+    check(curve.subs.size() == 1 && mkui::anchorCount(curve.subs[0]) == 2, "a point goes");
+    mkui::removeAnchor(curve, 0, 0);
+    check(curve.subs.empty(), "one point alone is no path");
+    mkui::VectorPath round;
+    mkui::parsePathData("M0 0L10 0L10 10L0 0Z", round); // ends where it began
+    check(mkui::anchorCount(round.subs[0]) == 3, "the last point of a closed part is its first one");
+    mkui::moveAnchor(round.subs[0], 0, -5.0f, 0.0f);
+    check(near(round.subs[0].points[0], -5.0f) && near(round.subs[0].points[round.subs[0].points.size() - 2], -5.0f), "and moves with it");
+}
+
+void testImport() {
+    mkui::ImportedNode one;
+    std::vector<std::string> notes;
+    check(mkui::importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 100 50\"><rect x=\"10\" y=\"5\" width=\"20\" height=\"10\" fill=\"#ff0000\"/><path d=\"M50 10L60 30L40 30Z\" fill=\"none\" stroke=\"#00ff00\" stroke-width=\"2\"/></svg>", "my icon", one, &notes), "an svg file comes in");
+    check(one.node.name == "myIcon" && one.node.children.size() == 2 && near(one.width, 200.0f), "as a frame with its shapes");
+    std::string value;
+    check(mkui::getProperty(one.node.children[0], "pos", value) && value == "20 10" && mkui::getProperty(one.node.children[0], "size", value) && value == "40 20", "scaled from its view box");
+    check(!mkui::getProperty(one.node.children[0], "shape", value) && mkui::getProperty(one.node.children[0], "fill", value) && value == "#FF0000", "a rectangle is a plain box");
+    check(mkui::getProperty(one.node.children[1], "shape", value) && value.rfind("path 40 40 M20 0", 0) == 0 && mkui::getProperty(one.node.children[1], "stroke", value) && value == "4 #00FF00", "anything else a path");
+    check(!mkui::importSvg("hello", "x", one), "other files don't");
+
+    const char* figma = "{\"document\":{\"type\":\"DOCUMENT\",\"children\":[{\"type\":\"CANVAS\",\"children\":[{\"type\":\"FRAME\",\"name\":\"Main Menu\",\"clipsContent\":true,"
+                        "\"absoluteBoundingBox\":{\"x\":100,\"y\":100,\"width\":400,\"height\":300},\"fills\":[{\"type\":\"SOLID\",\"color\":{\"r\":0,\"g\":0,\"b\":0,\"a\":1}}],\"children\":["
+                        "{\"type\":\"FRAME\",\"name\":\"Row\",\"absoluteBoundingBox\":{\"x\":120,\"y\":130,\"width\":200,\"height\":40},\"layoutMode\":\"HORIZONTAL\",\"itemSpacing\":8,\"paddingLeft\":4,\"paddingRight\":4,"
+                        "\"primaryAxisAlignItems\":\"SPACE_BETWEEN\",\"counterAxisAlignItems\":\"CENTER\",\"layoutSizingHorizontal\":\"FIXED\",\"layoutSizingVertical\":\"HUG\",\"constraints\":{\"horizontal\":\"RIGHT\",\"vertical\":\"TOP\"},\"children\":["
+                        "{\"type\":\"TEXT\",\"name\":\"Label\",\"characters\":\"one\\ntwo\",\"absoluteBoundingBox\":{\"x\":124,\"y\":130,\"width\":50,\"height\":40},\"style\":{\"fontPostScriptName\":\"Inter-Bold\",\"fontSize\":20,\"lineHeightPx\":24,\"textAutoResize\":\"WIDTH_AND_HEIGHT\"},"
+                        "\"fills\":[{\"type\":\"SOLID\",\"opacity\":0.5,\"color\":{\"r\":1,\"g\":1,\"b\":1,\"a\":1}}]},"
+                        "{\"type\":\"RECTANGLE\",\"name\":\"gone\",\"visible\":false}]}]}]}]}}";
+    std::vector<mkui::ImportedNode> frames;
+    notes.clear();
+    check(mkui::importFigma(figma, frames, &notes) && frames.size() == 1 && frames[0].node.children.size() == 1, "a Figma file gives its frames");
+    const std::string text = mkui::screenText(frames[0], "menu");
+    for (const char* line : {"board menu 400 300\n", "fill #000000\n", "clip\n", "frame Row\n", "pos 20 30\n", "size 200 hug\n", "constraints right top\n", "layout row\n", "gap 8\n", "padding 0 4 0 4\n", "justify space-between\n", "align center\n",
+                             "text Label\n", "size hug hug\n", "content one\\ntwo\n", "font Inter-Bold\n", "fontSize 20\n", "lineHeight 1.2\n", "color #FFFFFF80\n"})
+        check(text.find(line) != std::string::npos, line);
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument(text, "ui/menu.ui", doc, host, nullptr);
+    check(doc.errors.empty() && doc.nodes.size() == 3, "and a screen that can be read");
+    for (const mkui::Node& n : doc.nodes)
+        if (n.name == "Label") check(n.textContent == "one\ntwo", "\\n in a content line breaks it");
+    check(!mkui::importFigma("[1, 2]", frames) && !mkui::importFigma("{", frames), "other JSON doesn't");
+}
+
 int main() {
+    testPathEdit();
+    testImport();
     testMachineSource();
     testInspect();
     testPanels();

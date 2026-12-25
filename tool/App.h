@@ -6,6 +6,7 @@
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Host.h"
+#include "mkui/Import.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
@@ -100,6 +101,7 @@ public:
     bool canQuit() const { return m_quitConfirmed; }
     std::string title() const;
     void setPendingProject(const std::string& dir); // from the folder dialog thread
+    void setPendingImport(const std::string& file); // from the file dialog thread
     bool selectByName(const std::string& name);     // first node with this name (command line --select)
     void setZoom(float zoom) { m_zoom = zoom; }
     bool pickValueSet(const std::string& name);      // a value set of the open screen (command line --values)
@@ -295,6 +297,28 @@ private:
     void startDrag(int kind, int handle, float mx, float my);
     void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
     void drawGuides(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
+    // The pen (tool/AppPen.cpp)
+    struct {
+        bool on = false, drawing = false;
+        VectorPath path;                        // the one being drawn, in board units
+        int drag = 0;                           // 1 a point, 2 the handle that comes in, 3 the one that goes out, 4 the handle of a new point, 5 of the closing one
+        size_t sub = 0;                         // the point that is picked
+        int anchor = -1;
+        float leaving[2] = {}, closing[2] = {}; // handles of the last and the first point while drawing, from the point
+        float start[2] = {};
+        bool moved = false, paired = false;
+        std::string before;                     // the text when the drag began
+    } m_pen;
+    bool penShape(VectorPath& path, float size[2]) const;
+    void penWrite(const VectorPath& path, const float size[2]);
+    void penFit();
+    void penFinish(bool closed);
+    bool penDelete();
+    void drawPen(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel, float x, float y, float reach, bool hovered);
+    // File > Import (tool/AppImport.cpp)
+    void importDialog();
+    void importFile(const std::string& file);
+    std::string writeImported(const ImportedNode& frame, const std::string& wanted); // the new file, "" when it can't be written
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Texture* m_target = nullptr;
@@ -458,7 +482,7 @@ private:
     int m_pendingAction = 0; // after the unsaved dialog: 1 quit, 2 open m_pendingFile, 3 open m_pendingProject
     std::string m_pendingFile;
     std::string m_pendingProject;
-    std::string m_dialogProject;
+    std::string m_dialogProject, m_dialogImport;
     std::mutex m_pendingMutex;
 };
 
