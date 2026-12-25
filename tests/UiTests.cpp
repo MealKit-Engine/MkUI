@@ -2322,7 +2322,89 @@ void testPlayers() {
     check(near(b.ui.info(second).originX, 500) && near(b.ui.info(second).scale, 0.5f), "a screen is laid out in its part of the display");
 }
 
+void testEasings() {
+    const auto ease = [](const char* text) {
+        mkui::Ease e = mkui::Ease::Linear;
+        check(mkui::parseEase(text, e), text);
+        return e;
+    };
+    for (const char* name : {"linear", "easeOutBack", "easeOutElastic", "easeInOutExpo", "bezier(0.2,0,0,1)", "spring(2)", "steps(4)"}) {
+        const mkui::Ease e = ease(name);
+        check(mkui::easeName(e) == name && mkui::easeCurve(e, 0.0f) == 0.0f && mkui::easeCurve(e, 1.0f) == 1.0f, "an easing keeps its name and its ends");
+    }
+    check(near(mkui::easeCurve(ease("bezier(0,0,1,1)"), 0.3f), 0.3f), "a straight curve is linear");
+    check(near(mkui::easeCurve(ease("steps(4)"), 0.6f), 0.5f), "steps");
+    check(mkui::easeCurve(ease("easeOutBack"), 0.6f) > 1.0f && mkui::easeCurve(ease("spring"), 0.35f) > 1.0f, "back and spring go past the end");
+    mkui::Ease bad = mkui::Ease::Linear;
+    check(!mkui::parseEase("bezier(2,0,0,1)", bad) && !mkui::parseEase("bezier(0,0,1)", bad) && !mkui::parseEase("spring(x)", bad), "wrong numbers are refused");
+}
+
+void testMotion() {
+    const auto fired = [](Bench& b, const char* name) {
+        int n = 0;
+        for (const mkui::Action& a : b.ui.actions()) n += a.name == name;
+        return n;
+    };
+    {
+        Bench b;
+        b.open("@format ui 1\nanimate go\n  duration 1\n  loop once\n  path 0 0 100 0\n  event 0 first\n  event 0.5 half\n  onEnd over\nend\n"
+               "board t 1000 500\n  frame a\n    pos 0 0\n    size 100 100\n    fill #FFFFFF\n    play go\n  end\nend\n");
+        check(b.errors().empty() && fired(b, "first") == 1, "an event at 0 fires at the start");
+        b.frame(0.484);
+        check(fired(b, "half") == 0 || near(b.ui.render()[0].rect[0], 50), "halfway along the path");
+        b.frame(0.1);
+        b.frame(0.5);
+        check(fired(b, "over") == 1 && near(b.ui.render()[0].rect[0], 100), "the end is told, and it rests there");
+        b.frame(1.0);
+        check(fired(b, "over") == 0 && fired(b, "half") == 0, "once");
+    }
+    {
+        Bench b;
+        b.vm.set("big", false);
+        b.vm.set("gold", 0);
+        b.open("@format ui 1\nboard t 1000 500\n  frame col\n    pos 0 0\n    size 100 400\n    layout column\n    frame a\n      size 100 50\n      fill #FFFFFF\n      when {big} == true size 100 100\n    end\n"
+               "    frame b\n      size 100 50\n      fill #FF0000\n      moveTransition 1 linear\n    end\n  end\n  text n\n    pos 300 0\n    content {gold}\n    countUp 1\n  end\nend\n");
+        const auto y = [&] {
+            for (const mkui::Quad& q : b.ui.render())
+                if (q.color0 == 0xFF0000FFu) return q.rect[1];
+            return -1.0f;
+        };
+        check(near(y(), 50), "it starts in its place");
+        b.vm.set("big", true);
+        b.vm.set("gold", 100);
+        b.frame();
+        check(y() < 55, "moved by the layout it is still where it was");
+        b.frame(0.5);
+        const std::string on = b.ui.textOf(b.screen, "n");
+        check(y() > 70 && y() < 80 && on != "0" && on != "100", "then on its way, and so is the number");
+        b.frame(0.6);
+        b.frame();
+        check(near(y(), 100) && b.ui.textOf(b.screen, "n") == "100", "and both arrive");
+    }
+}
+
+void testScreenState() {
+    Bench b;
+    b.open("@format ui 1\nlocal tab 0\nlocal open false\nmachine door\n  state shut\n  state open opened\n  go shut open on knock\n  go open shut after 1\nend\n"
+           "board t 1000 500\n  frame two\n    pos 0 0\n    size 100 100\n    setLocal tab 2\n    setLocal open toggle\n  end\n  text t\n    pos 200 0\n    content {machine.door}\n  end\nend\n");
+    check(b.errors().empty() && b.ui.textOf(b.screen, "t") == "shut", "a machine starts in its first state");
+    b.ui.press(b.screen, "two");
+    mkui::Value v;
+    check(b.ui.local(b.screen, "tab", v) && *static_cast<float*>(v.data) == 2.0f && b.ui.local(b.screen, "open", v) && *static_cast<bool*>(v.data), "a press sets the screen's own values");
+    b.ui.trigger(b.screen, "knock");
+    b.frame();
+    bool opened = false;
+    for (const mkui::Action& a : b.ui.actions()) opened |= a.name == "opened";
+    check(opened && b.ui.machineState(b.screen, "door") == "open", "an action takes it on, and the state's action is fired");
+    b.frame(1.1);
+    b.frame();
+    check(b.ui.machineState(b.screen, "door") == "shut" && b.ui.textOf(b.screen, "t") == "shut", "and time takes it back");
+}
+
 int main() {
+    testEasings();
+    testMotion();
+    testScreenState();
     testTyping();
     testScrolling();
     testGestures();

@@ -199,6 +199,17 @@ struct RNode {
     f32 scrollTarget = 0.0f, scrollSpeed = 0.0f; // where it glides to (gliding); units per second after a finger let go
     bool gliding = false, settling = false;      // settling: still has to come to rest (scrollSnap)
     bool draggable = false; // "drag" and its field holds
+    struct Motion { // what moves between frames besides animations
+        f32 wait = 0.0f;                  // before the show look starts to go ("playDelay")
+        f32 x = 0, y = 0;                 // place in the parent ("moveTransition")
+        f32 shiftX = 0, shiftY = 0, age = 1.0f; // where it came from, and how much of the way is done
+        bool placed = false;
+        struct Count { // a number of a "countUp" text
+            f64 from = 0, to = 0, shown = 0;
+            f32 age = 1.0f;
+        };
+        std::vector<Count> counts;
+    } motion;
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
 };
@@ -218,7 +229,30 @@ struct RowWindow { // the rows a "virtual" list has now
     u32 first = 0, count = 0;
 };
 
+struct LocalState { // a "local" value
+    std::string name;
+    ValueKind kind = ValueKind::Float;
+    f32 number = 0.0f;
+    bool on = false;
+    std::string text;
+    Value value() {
+        Value v;
+        v.kind = kind;
+        v.size = kind == ValueKind::Bool ? 1 : kind == ValueKind::Float ? 4 : static_cast<u32>(sizeof(text));
+        v.data = kind == ValueKind::Bool ? static_cast<void*>(&on) : kind == ValueKind::Float ? static_cast<void*>(&number) : static_cast<void*>(&text);
+        return v;
+    }
+};
+struct MachineRun {
+    std::string field, state; // "machine.<name>", the state's name
+    u32 at = 0;
+    f32 time = 0.0f; // in this state
+};
+
 struct Screen {
+    std::vector<LocalState> locals;
+    std::vector<MachineRun> machines;    // parallel to Document::machines
+    std::vector<std::string> triggers;   // for the machines at the next update
     ScreenId id = kNoScreen;
     i32 layer = 0;
     bool worldTemplate = false;
@@ -427,6 +461,11 @@ const Animation* findAnimation(const std::vector<Animation>& own, const std::vec
 
 // An animation's values at its time, over the node's look
 void applyAnimation(Look& v, const Animation& a, f32 t, const Theme& theme) {
+    if (!a.path.empty()) {
+        f32 degrees = 0.0f;
+        animationPathPoint(a, animationPhase(a, t), v.moveX, v.moveY, degrees);
+        if (a.pathTurns) v.turn = degrees;
+    }
     for (const AnimTrack& track : a.tracks) {
         const AnimValue value = animationValue(a, track, t);
         const f32 number = value.number;
@@ -694,6 +733,7 @@ struct System::Impl {
         s.atHeld.clear();
         s.baseW = s.doc.boardW, s.baseH = s.doc.boardH;
         if (s.doc.hasAt) s.baseNodes = s.doc.nodes;
+        startLocals(s);
         s.isTip.assign(s.doc.nodes.size(), 0);
         s.windows.clear();
         s.lostFocus = {};
@@ -711,6 +751,32 @@ struct System::Impl {
         // The laid-out nodes index the old document (RNode::src): drop them, or queries before the next layout (boxes, info, press)
         // read past the new one. The editor rereads boxes right after an edit sets a draft (a crash on add + delete)
         s.nodes.clear();
+    }
+
+    // The screen's own values and machines; one that was there before a reload keeps what it was
+    static void startLocals(Screen& s) {
+        std::vector<LocalState> old = std::move(s.locals);
+        s.locals.clear();
+        for (const LocalValue& d : s.doc.locals) {
+            LocalState l;
+            l.name = d.name;
+            l.kind = d.kind == WhenValue::Bool ? ValueKind::Bool : d.kind == WhenValue::String ? ValueKind::String : ValueKind::Float;
+            l.number = static_cast<f32>(d.number), l.on = d.number != 0.0, l.text = d.text;
+            for (LocalState& o : old)
+                if (o.name == l.name && o.kind == l.kind) l = std::move(o);
+            s.locals.push_back(std::move(l));
+        }
+        std::vector<MachineRun> runs = std::move(s.machines);
+        s.machines.clear();
+        for (const Machine& m : s.doc.machines) {
+            MachineRun run;
+            run.field = "machine." + m.name;
+            run.state = m.states[0];
+            for (const MachineRun& o : runs)
+                if (const auto at = std::find(m.states.begin(), m.states.end(), o.state); o.field == run.field && at != m.states.end())
+                    run.state = o.state, run.time = o.time, run.at = static_cast<u32>(at - m.states.begin());
+            s.machines.push_back(std::move(run));
+        }
     }
 
     // What the runtime derives from the document's nodes: after reading them, and when the screen's shape changes their "at" lines
@@ -789,6 +855,16 @@ struct System::Impl {
     bool resolve(Screen& s, const RNode& n, const std::string& path, Value& v) {
         if (n.item && binder.resolve(n.item, path, v)) return true;
         if (s.vm && binder.resolve(s.vm, path, v)) return true;
+        for (LocalState& l : s.locals)
+            if (l.name == path) return v = l.value(), true;
+        for (MachineRun& m : s.machines)
+            if (m.field == path) {
+                v = {};
+                v.kind = ValueKind::String;
+                v.size = static_cast<u32>(sizeof(m.state));
+                v.data = &m.state;
+                return true;
+            }
         return false;
     }
     // Path given as a piece of another string: goes through a kept buffer
@@ -822,6 +898,107 @@ struct System::Impl {
             n.animTime = 0.0f;
         }
         n.animTime += dt;
+    }
+
+    // Seconds a node waits before its animation and its show look begin: "playDelay", more for each row or sibling before it
+    static f32 waitOf(const Screen& s, i32 index) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        if (d.playDelay <= 0.0f && d.playStagger <= 0.0f) return 0.0f;
+        i32 before = 0;
+        if (d.playStagger > 0.0f && n.parent >= 0) {
+            const RNode& pn = s.nodes[static_cast<size_t>(n.parent)];
+            for (i32 c = n.parent + 1; c < index; c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) before += s.nodes[static_cast<size_t>(c)].visible ? 1 : 0;
+            if (n.listIndex >= 0 && s.doc.nodes[pn.src].widget != WidgetKind::List) before = n.listIndex; // inside a row
+        }
+        return d.playDelay + d.playStagger * static_cast<f32>(before);
+    }
+
+    // Plays an animation on (restarting it when it is another one) and fires the events it passes
+    void playOn(Screen& s, i32 index, const std::string& name, f32 dt) {
+        RNode& n = s.nodes[static_cast<size_t>(index)];
+        const bool starts = !name.empty() && n.playing != name;
+        advanceAnimation(n, name, starts ? 0.0f : dt);
+        if (starts) n.animTime = -waitOf(s, index);
+        const f32 from = starts ? n.animTime - 1e-4f : n.animTime - dt;
+        if (starts) n.animTime += dt;
+        if (name.empty()) return;
+        const Animation* a = findAnimation(s.doc.animations, theme.animations, name);
+        if (!a || (a->events.empty() && a->endAction.empty())) return;
+        const f32 t0 = from - a->delay, t1 = n.animTime - a->delay, d = std::max(a->duration, 1e-3f), length = a->length();
+        const bool ends = a->ends();
+        for (int round = std::max(0, static_cast<int>(std::floor(t0 / d))), tries = 0; static_cast<f32>(round) * d <= t1 && tries < 8; ++round, ++tries) {
+            if (ends && static_cast<f32>(round) * d >= length) break;
+            for (const AnimEvent& e : a->events)
+                if (const f32 at = static_cast<f32>(round) * d + std::min(e.time, d); at > t0 && at <= t1) emit(s, index, e.action);
+        }
+        if (ends && !a->endAction.empty() && t0 < length && t1 >= length) emit(s, index, a->endAction);
+    }
+
+    // The screen's machines: which steps are due
+    void enterState(Screen& s, size_t machine, u32 state) {
+        const Machine& m = s.doc.machines[machine];
+        MachineRun& run = s.machines[machine];
+        run.at = state;
+        run.state = m.states[state];
+        run.time = 0.0f;
+        if (m.enter[state].empty()) return;
+        Action a;
+        a.name = m.enter[state];
+        a.screen = s.id;
+        actions.push_back(std::move(a));
+        s.triggers.push_back(m.enter[state]); // the other machines hear it at the next frame
+    }
+    void runMachines(Screen& s, f32 dt) {
+        if (s.machines.empty() || s.nodes.empty()) return;
+        const std::vector<std::string> heard = std::exchange(s.triggers, {});
+        const size_t fired = actions.size();
+        for (size_t i = 0; i < s.machines.size(); ++i) {
+            MachineRun& run = s.machines[i];
+            const Machine& m = s.doc.machines[i];
+            run.time += dt;
+            for (int pass = 0; pass < 8; ++pass) { // several steps in a frame, but not around in circles
+                const MachineStep* due = nullptr;
+                for (const MachineStep& step : m.steps) {
+                    if (step.from >= 0 ? static_cast<u32>(step.from) != run.at : step.to == run.at) continue;
+                    bool yes = false;
+                    if (!step.action.empty() && pass == 0) {
+                        yes = std::find(heard.begin(), heard.end(), step.action) != heard.end();
+                        for (size_t a = 0; a < fired && !yes; ++a) yes = actions[a].screen == s.id && actions[a].name == step.action;
+                    }
+                    if (step.hasWhen) yes = whenHolds(s, s.nodes[0], step.when);
+                    if (step.after >= 0.0f) yes = run.time >= step.after;
+                    if (yes) {
+                        due = &step;
+                        break;
+                    }
+                }
+                if (!due) break;
+                enterState(s, i, due->to);
+            }
+        }
+    }
+
+    // A press on a node with "setLocal" lines
+    void setLocals(Screen& s, const Node& d) {
+        for (const LocalSet& set : d.localSets) {
+            LocalState* l = nullptr;
+            for (LocalState& one : s.locals)
+                if (one.name == set.name) l = &one;
+            if (!l) {
+                bindingError(s, "setLocal " + set.name + ": the screen has no such \"local\"");
+                continue;
+            }
+            if (set.op == LocalSet::Op::Toggle) l->on = !l->on, l->number = l->number != 0.0f ? 0.0f : 1.0f;
+            else if (set.op == LocalSet::Op::Add) l->number += static_cast<f32>(set.number);
+            else if (l->kind == ValueKind::String) l->text = set.kind == WhenValue::String ? set.text : set.kind == WhenValue::Bool ? (set.number != 0.0 ? "true" : "false") : writtenNumber(set.number);
+            else l->number = static_cast<f32>(set.number), l->on = set.number != 0.0;
+        }
+    }
+    static std::string writtenNumber(f64 v) {
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%g", v);
+        return buffer;
     }
 
     // A "when" condition against the view model (a missing field does not hold)
@@ -1067,7 +1244,8 @@ struct System::Impl {
 
     // The {field}s of a text
     void expandText(Screen& s, i32 index, const std::string& source, std::string& out, bool inTip = false) {
-        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        size_t counted = 0;
+        RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
         const std::string_view src(source);
         for (size_t i = 0; i < src.size(); ++i) {
@@ -1102,6 +1280,7 @@ struct System::Impl {
                     Value v;
                     if (resolve(s, n, name, v)) {
                         if (spec.size() > 4 && spec.compare(0, 4, "map ") == 0) appendMapped(s, out, v, spec.substr(4));
+                        else if (d.countTime > 0.0f && !inTip && isNumber(v)) appendCounting(out, n, d, counted++, v, spec);
                         else appendValue(out, v, spec, binder);
                         i = close;
                         continue;
@@ -1116,6 +1295,23 @@ struct System::Impl {
             }
             out += src[i];
         }
+    }
+
+    // A number on its way to its new value ("countUp")
+    void appendCounting(std::string& out, RNode& n, const Node& d, size_t which, const Value& v, std::string_view spec) {
+        const f64 now = numberOf(v);
+        std::vector<RNode::Motion::Count>& counts = n.motion.counts;
+        if (which >= counts.size()) counts.resize(which + 1, {now, now, now, 1.0f}); // the first value is simply there
+        RNode::Motion::Count& c = counts[which];
+        if (c.to != now) c.from = c.shown, c.to = now, c.age = 0.0f;
+        c.shown = c.age >= 1.0f ? c.to : c.from + (c.to - c.from) * static_cast<f64>(easeCurve(Ease::EaseOut, c.age));
+        (void)d;
+        Value shown = v;
+        f32 real = static_cast<f32>(c.shown);
+        i64 whole = static_cast<i64>(std::llround(c.shown));
+        if (v.kind == ValueKind::Float) shown.data = &real;
+        else shown.kind = ValueKind::Int, shown.size = 8, shown.data = &whole;
+        appendValue(out, shown, spec, binder);
     }
 
     // "<action:name>": the inputs bound to the action, each as the theme's picture or text for it, or its name on a keycap
@@ -1200,6 +1396,7 @@ struct System::Impl {
             made.mix[static_cast<int>(State::Show)] = 1.0f;
             made.mix[static_cast<int>(State::Hide)] = wants(s, made, d) ? 0.0f : 1.0f;
             made.wasWanted = made.mix[static_cast<int>(State::Hide)] < 1.0f;
+            made.motion.wait = waitOf(s, static_cast<i32>(index));
         }
         if (d.widget == WidgetKind::List) {
             Value list;
@@ -1265,6 +1462,7 @@ struct System::Impl {
                     s.nodes[i].propMix = o.propMix;
                     s.nodes[i].playing = o.playing;
                     s.nodes[i].animTime = o.animTime;
+                    s.nodes[i].motion = o.motion;
                     s.nodes[i].stateInit = o.stateInit;
                     s.nodes[i].wasWanted = o.wasWanted;
                     break;
@@ -1575,12 +1773,31 @@ struct System::Impl {
             }
         }
         n.rect = r;
+        if (d.moveTime > 0.0f) trackMove(s, n, d);
         if (d.kind == NodeKind::Text) {
             const f32 wrap = d.wMode == SizeMode::Hug ? -1.0f : r.w;
             shapeText(s, index, wrap, d.hMode == SizeMode::Fixed || d.hMode == SizeMode::Fill ? r.h : -1.0f);
             if (s.editing == index && n.shaped.plain) followCaret(n, d);
         }
         layoutChildren(s, index);
+    }
+
+    // "moveTransition": the layout put the node elsewhere in its parent (scrolling isn't that)
+    static void trackMove(const Screen& s, RNode& n, const Node& d) {
+        RNode::Motion& m = n.motion;
+        f32 x = n.rect.x, y = n.rect.y;
+        if (n.parent >= 0) {
+            const RNode& p = s.nodes[static_cast<size_t>(n.parent)];
+            const Node& pd = s.doc.nodes[p.src];
+            const f32 scroll = pd.widget == WidgetKind::Scroll ? p.scroll : 0.0f;
+            x += (pd.scrollHorizontal ? scroll : 0.0f) - p.rect.x, y += (pd.scrollHorizontal ? 0.0f : scroll) - p.rect.y;
+        }
+        if (m.placed && (std::fabs(x - m.x) > 0.01f || std::fabs(y - m.y) > 0.01f)) {
+            const f32 left = 1.0f - easeCurve(d.moveEase, m.age);
+            m.shiftX = m.shiftX * left + m.x - x, m.shiftY = m.shiftY * left + m.y - y;
+            m.age = 0.0f;
+        }
+        m.x = x, m.y = y, m.placed = true;
     }
 
     void placeConstrained(Screen& s, i32 c, const Rect& parentRect, f32 designW, f32 designH, f32 scrollX, f32 scrollY) {
@@ -1629,7 +1846,7 @@ struct System::Impl {
         if (n.mix[static_cast<int>(State::Hide)] < 1.0f) return false;
         for (const StateOverride& o : d.states)
             if (o.state == State::Hide && o.hasPlay && n.playing == o.play)
-                if (const Animation* a = findAnimation(s.doc.animations, theme.animations, o.play); a && a->loop == AnimLoop::Once) return n.animTime >= a->duration;
+                if (const Animation* a = findAnimation(s.doc.animations, theme.animations, o.play); a && a->ends()) return n.animTime - a->delay >= a->length();
         return true;
     }
 
@@ -2390,6 +2607,10 @@ struct System::Impl {
         if (shownAnim || !n.playing.empty())
             if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing))
                 applyAnimation(v, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
+        if (n.motion.age < 1.0f) {
+            const f32 left = 1.0f - easeCurve(d.moveEase, n.motion.age);
+            v.moveX += n.motion.shiftX * left, v.moveY += n.motion.shiftY * left;
+        }
         // An animation's x, y and scale: the node and what is in it are drawn on a moved and scaled board
         const f32 keepScale = s.scale, keepX = s.originX, keepY = s.originY;
         if (v.moveX != 0.0f || v.moveY != 0.0f || v.scale != 1.0f) {
@@ -2748,7 +2969,10 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         Value v;
         switch (d.widget) {
-        case WidgetKind::Button: emit(s, index, d.action); break;
+        case WidgetKind::Button:
+            setLocals(s, d);
+            if (!d.action.empty()) emit(s, index, d.action);
+            break;
         case WidgetKind::Toggle:
             if (resolve(s, n, d.field, v)) {
                 writeNumber(v, truthy(v) ? 0.0 : 1.0);
@@ -3412,7 +3636,7 @@ struct System::Impl {
                 if (pd.widget == WidgetKind::Button && pd.repeat && down && s.pressed == h) {
                     pressHeld += step;
                     for (; pressHeld >= repeatAt && repeats < 100000; ++repeats) {
-                        emit(s, h, pd.action);
+                        activate(s, h);
                         repeatAt += std::max(pd.repeatEvery, 0.01f);
                         if (pressHeld >= repeatAt + 0.25f) repeatAt = pressHeld + pd.repeatEvery; // after a hitch: not all at once
                     }
@@ -3460,9 +3684,15 @@ struct System::Impl {
                     i = n.end - 1;
                     continue;
                 }
-                if (!n.visible && !n.playing.empty()) advanceAnimation(n, {}, 0.0f); // starts over when it shows again
+                if (!n.visible) {
+                    if (!n.playing.empty()) advanceAnimation(n, {}, 0.0f); // starts over when it shows again
+                    n.motion.placed = false;
+                    n.motion.age = 1.0f;
+                }
+                if (n.motion.age < 1.0f) n.motion.age = d.moveTime > 0.0f ? std::min(1.0f, n.motion.age + step / d.moveTime) : 1.0f;
+                for (RNode::Motion::Count& c : n.motion.counts) c.age = std::min(1.0f, c.age + step / std::max(d.countTime, 1e-3f));
                 if (s.stateIndex[n.src] < 0) {
-                    if (d.hasPlay && n.visible) advanceAnimation(n, d.play, static_cast<f32>(dt)); // a node without states: only its own play line
+                    if (d.hasPlay && n.visible) playOn(s, static_cast<i32>(i), d.play, static_cast<f32>(dt)); // a node without states: only its own play line
                     continue;
                 }
                 const bool want = wants(s, n, d);
@@ -3470,8 +3700,10 @@ struct System::Impl {
                     n.stateInit = true;
                     n.mix[static_cast<int>(State::Show)] = 1.0f;
                     n.mix[static_cast<int>(State::Hide)] = want ? 0.0f : 1.0f;
+                    n.motion.wait = waitOf(s, static_cast<i32>(i));
                 } else if (want && !n.wasWanted && (!d.hasHide || gone(s, n, d))) {
                     n.mix[static_cast<int>(State::Show)] = 1.0f; // turned back on after it had gone
+                    n.motion.wait = waitOf(s, static_cast<i32>(i));
                 }
                 n.wasWanted = want;
                 bool target[static_cast<int>(State::Count)] = {
@@ -3482,12 +3714,14 @@ struct System::Impl {
                 if (d.widget == WidgetKind::TextInput)
                     if (const std::string* typed = inputText(s, n, d, s.editing == static_cast<i32>(i) && edit.at == keyOf(s, s.editing)))
                         target[static_cast<int>(State::Invalid)] = !typed->empty() && !allowedText(*typed, d, inputTypeOf(s, n, d));
+                if (n.motion.wait > 0.0f && want) n.motion.wait -= step, target[static_cast<int>(State::Show)] = true;
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 if (d.hasPlay || d.playInStates) { // the animation of the last state holding a play line, else the node's own
                     const std::string* name = d.hasPlay ? &d.play : nullptr;
                     for (const StateOverride& o : d.states)
                         if (o.hasPlay && target[static_cast<size_t>(o.state)]) name = &o.play;
-                    if (n.visible) advanceAnimation(n, name ? *name : std::string(), static_cast<f32>(dt));
+                    static const std::string kNone;
+                    if (n.visible) playOn(s, static_cast<i32>(i), name ? *name : kNone, static_cast<f32>(dt));
                 }
                 auto rateOf = [&](f32 time, f32 delay) { return time + delay > 0 ? static_cast<f32>(dt) / (time + delay) : 1.0f; };
                 const f32 rate = rateOf(d.transition, d.transitionDelay);
@@ -3506,6 +3740,8 @@ struct System::Impl {
                     }
                 }
             }
+        for (Screen& s : screens)
+            if (!s.closing && !s.worldTemplate) runMachines(s, step);
         // A closed screen goes once every node with an "on hide" look has blended to it
         screens.erase(std::remove_if(screens.begin(), screens.end(),
                                      [this](const Screen& s) {
@@ -4173,6 +4409,22 @@ bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth)
     if (found < 0) return false;
     m->scrollIntoView(*s, found, smooth);
     return true;
+}
+
+bool System::local(ScreenId screen, const std::string& name, Value& out) {
+    if (Screen* s = m->find(screen))
+        for (LocalState& l : s->locals)
+            if (l.name == name) return out = l.value(), true;
+    return false;
+}
+void System::trigger(ScreenId screen, const std::string& action) {
+    if (Screen* s = m->find(screen)) s->triggers.push_back(action);
+}
+std::string System::machineState(ScreenId screen, const std::string& machine) const {
+    if (const Screen* s = m->find(screen))
+        for (size_t i = 0; i < s->machines.size(); ++i)
+            if (s->doc.machines[i].name == machine) return s->machines[i].state;
+    return {};
 }
 
 bool System::textCaret(f32 rect[4]) const {

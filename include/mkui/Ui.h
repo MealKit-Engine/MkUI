@@ -227,6 +227,11 @@ public:
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);
+    // A "local" value of the screen; out points at it, to read and to write. false when the screen has none of that name
+    bool local(ScreenId screen, const std::string& name, Value& out);
+    // Tells the screen's machines ("go a b on <action>") that something happened, as if one of its nodes had fired the action
+    void trigger(ScreenId screen, const std::string& action);
+    std::string machineState(ScreenId screen, const std::string& machine) const; // empty: no such machine
     // Scrolls the areas around a node until it is in view ("name#k": the k-th of a list, also one a virtual list hasn't made)
     bool scrollTo(ScreenId screen, const std::string& nodeName, bool smooth = true);
     bool editingText() const;

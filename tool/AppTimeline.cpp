@@ -5,14 +5,24 @@ namespace mkui::tool {
 namespace {
 
 constexpr const char* kLoops[] = {"loop", "once", "pingpong"};
-constexpr const char* kEasings[] = {"linear", "easeIn", "easeOut", "easeInOut"};
+struct EasingChoice {
+    const char* name;
+    const char* label;
+};
+constexpr EasingChoice kEasingChoices[] = {{"linear", trn("Even")}, {"easeIn", trn("Slow start")}, {"easeOut", trn("Slow end")}, {"easeInOut", trn("Slow start and end")},
+                                           {"easeOutQuad", trn("Slow end, gentle")}, {"easeOutExpo", trn("Slow end, sharp")}, {"easeInBack", trn("Draws back first")},
+                                           {"easeOutBack", trn("Goes past and back")}, {"easeOutElastic", trn("Elastic")}, {"easeOutBounce", trn("Bounces")},
+                                           {"spring", trn("Spring")}, {"steps(6)", trn("In 6 steps")}, {"hold", trn("Stays, then jumps")}};
 constexpr float kSnap = 0.05f; // seconds, Ctrl: free
 
 const char* loopLabel(const std::string& loop) {
-    return loop == "once" ? tr("Once") : loop == "pingpong" ? tr("Back and forth") : tr("Again and again");
+    return loop == "once" ? tr("Once") : loop.rfind("pingpong", 0) == 0 ? tr("Back and forth") : tr("Again and again");
 }
 const char* easingLabel(const std::string& e) {
-    return e == "easeIn" ? tr("Slow start") : e == "easeOut" ? tr("Slow end") : e == "easeInOut" ? tr("Slow start and end") : tr("Even");
+    if (e.empty()) return tr("Even");
+    for (const EasingChoice& c : kEasingChoices)
+        if (e == c.name) return tr(c.label);
+    return e.c_str(); // one with its own numbers: bezier(...), spring(...)
 }
 const char* propertyLabel(const std::string& p) {
     static constexpr const char* kLabels[] = {trn("Opacity"), trn("Brightness"), trn("Corner radius"), trn("Fill"), trn("Text color"), trn("Tint"),
@@ -231,8 +241,8 @@ bool App::timelineKey(AnimationBlock& block) {
     ImGui::SetNextItemWidth(field * 1.5f);
     if (ImGui::BeginCombo("##easing", k.easing.empty() ? tr("As the animation") : easingLabel(k.easing))) {
         if (ImGui::Selectable(tr("As the animation"), k.easing.empty())) k.easing.clear(), changed = true;
-        for (const char* e : kEasings)
-            if (ImGui::Selectable(easingLabel(e), k.easing == e)) k.easing = e, changed = true;
+        for (const auto& [e, label] : kEasingChoices)
+            if (ImGui::Selectable(tr(label), k.easing == e)) k.easing = e, changed = true;
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("How the value gets to this key from the one before"));
@@ -353,8 +363,8 @@ void App::drawTimeline(double dt) {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(150.0f * d);
     if (ImGui::BeginCombo("##ease", easingLabel(block.easing))) {
-        for (const char* e : kEasings)
-            if (ImGui::Selectable(easingLabel(e), block.easing == e || (block.easing.empty() && e == kEasings[0]))) block.easing = e, changed = true;
+        for (const auto& [e, label] : kEasingChoices)
+            if (ImGui::Selectable(tr(label), block.easing == e || (block.easing.empty() && &label == &kEasingChoices[0].label))) block.easing = e, changed = true;
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("For the keys that have none of their own"));
@@ -396,7 +406,7 @@ void App::drawTimeline(double dt) {
 
     if (m_timeline.playing) {
         m_timeline.time += static_cast<f32>(dt);
-        const f32 length = block.duration * (block.loop == "pingpong" ? 2.0f : 1.0f);
+        const f32 length = block.duration * (block.loop.rfind("pingpong", 0) == 0 ? 2.0f : 1.0f);
         if (m_timeline.time >= length) {
             if (block.loop == "once") m_timeline.playing = false, m_timeline.time = 0.0f;
             else m_timeline.time = std::fmod(m_timeline.time, length);

@@ -95,6 +95,33 @@ pressing the bar beside it goes a page further. The wheel moves the area around 
 **Several players.** `System::setPlayer(screen, player, part)` gives a screen to one player's input and a part of the display;
 `System::update(players, count, ...)` takes everyone's `FrameInput`, and `Action::player` says who fired it.
 
+**Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
+`Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
+`spring(<swings>)` or `steps(<count>)` (no spaces inside).
+
+| Lines | What they do |
+|---|---|
+| in `animate`: `delay <seconds>`, `loop loop\|pingpong <times>` | Waits first; stops after that many times |
+| in `animate`: `event <seconds> <action>`, `onEnd <action>` | Actions fired on the way (sounds) and when it is over |
+| in `animate`: `path <x0> <y0> <x1> <y1> ... [turn]` | Moves along a smooth line through the points at an even speed; `turn` also turns the node |
+| `playDelay <seconds> [<more>]` | Waits before the animation and the show look, `<more>` longer for each row or sibling before it |
+| `moveTransition <seconds> [easing]` | Glides when the layout puts the node elsewhere in its parent |
+| `countUp <seconds>` | Numbers in a text run to their new value |
+
+**Screen state.** Above the board, `local <name> <value>` declares a value the screen keeps itself (an open tab). Bindings read it like a view
+model field, `setLocal <name> <value>|toggle|+=<n>` on a node sets it when pressed, `System::local` reaches it from code. A state machine:
+
+```
+machine door
+  state shut
+  state open door.opened          # fired on the way in
+  go shut open on door.knock      # an action of the screen, or System::trigger
+  go open shut after 2            # or: when {field} == value
+end
+```
+
+`{machine.door}` is the state's name, for `when {machine.door} == open play swing`.
+
 ## Drawing
 
 Two ways (`mkui/Draw.h`):

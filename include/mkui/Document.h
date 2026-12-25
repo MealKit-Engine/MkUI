@@ -120,7 +120,19 @@ struct Visual {
 
 // How a state change blends: "transition <seconds> [ease] [delay <seconds>]" for every property, "transition <property> <seconds> ..."
 // for one (fill, stroke, radius, shadow, opacity, brightness, color, tint)
-enum class Ease : u8 { Linear, EaseIn, EaseOut, EaseInOut };
+// An easing is a kind (the low byte) and up to four numbers for it, packed in one value: compare and copy it like a number.
+// In .ui: a name (easeName), "bezier(0.2,0,0,1)" (the control points as in CSS), "spring(<swings>)" or "steps(<count>)", without spaces
+enum class Ease : u64 {
+    Linear, EaseIn, EaseOut, EaseInOut, // the plain ones are cubic
+    SineIn, SineOut, SineInOut, QuadIn, QuadOut, QuadInOut, ExpoIn, ExpoOut, ExpoInOut, BackIn, BackOut, BackInOut, ElasticOut, BounceIn, BounceOut,
+    Hold, // stays, then jumps at the end
+    Named, // how many have a plain name
+    Bezier = 32, Spring, Steps
+};
+Ease easeWith(Ease kind, f32 a = 0, f32 b = 0, f32 c = 0, f32 d = 0); // each number within -4..4 (Steps: a / 100)
+bool parseEase(const std::string& text, Ease& out);
+std::string easeName(Ease ease); // as in a .ui file
+f32 easeCurve(Ease ease, f32 t); // 0..1 in; Back, Elastic, Spring and Bezier may leave 0..1 on the way
 inline constexpr u32 kTransitionProps = 8;
 inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint"};
 struct TransitionRule {
@@ -146,6 +158,10 @@ struct AnimKey {
     ColorValue color;
     Ease ease = Ease::Linear; // from the key before to this one
 };
+struct AnimEvent { // "event <seconds> <action>": fired when the animation gets there (sounds, the next step)
+    f32 time = 0;
+    std::string action;
+};
 struct AnimTrack {
     AnimProp prop = AnimProp::Opacity;
     f32 from = 0, to = 0;     // numbers
@@ -158,7 +174,19 @@ struct Animation {
     f32 duration = 1.0f;           // seconds from one end to the other
     Ease ease = Ease::Linear;
     AnimLoop loop = AnimLoop::Repeat;
+    u32 loops = 0;    // "loop loop 3": how many times, then it stays at its end (0: forever)
+    f32 delay = 0.0f; // "delay <seconds>": it stands at its start that long
+    std::vector<AnimEvent> events;
+    std::string endAction; // "onEnd <action>": when a "loop once" or counted one is over
+    // "path <x0> <y0> <x1> <y1> ... [turn]": moves the node along a smooth line through the points, at an even speed under the
+    // animation's easing. turn: and turns it the way it goes
+    std::vector<f32> path;
+    bool pathTurns = false;
+    bool ends() const { return loop == AnimLoop::Once || loops > 0; }
+    f32 length() const { return duration * static_cast<f32>(loop == AnimLoop::Once ? 1u : loops); } // after the delay; 0: it doesn't end
 };
+// A point of the path at 0..1 of its length, and its direction in degrees
+void animationPathPoint(const Animation& a, f32 at, f32& x, f32& y, f32& degrees);
 // 0..1 along the animation after t seconds: the loop shape, then the easing
 f32 animationPhase(const Animation& a, f32 t);
 // A property after t seconds: the number, or the two colors and how far it is between them
@@ -231,6 +259,17 @@ struct SpanStyle {
     f32 letterSpacing = -1e9f;
 };
 
+// "setLocal tab 2", "setLocal open toggle", "setLocal page +=1": only values the screen declares with "local", so a press never
+// writes the game's data
+struct LocalSet {
+    enum class Op : u8 { Set, Add, Toggle };
+    std::string name;
+    Op op = Op::Set;
+    WhenValue kind = WhenValue::Number;
+    f64 number = 0;
+    std::string text;
+};
+
 struct Node {
     std::string name;
     std::string id; // Penpot shape id (exported files; layout comparison finds nodes by it)
@@ -279,6 +318,10 @@ struct Node {
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
     FieldRange widthRatioRange, opacityRange;
+    f32 playDelay = 0.0f, playStagger = 0.0f; // "playDelay <seconds> [<more per row or sibling>]": before its animation and its show look start
+    f32 moveTime = 0.0f; // "moveTransition <seconds> [easing]": glides when the layout puts it elsewhere in its parent
+    Ease moveEase = Ease::EaseOut;
+    f32 countTime = 0.0f; // text: "countUp <seconds>": numbers in it run to their new value
     std::string play; // "play <animation>": runs while the node is shown ("play none" and no line are the same)
     bool hasPlay = false, playInStates = false; // a play line of the node itself / in an "on" or "when" line
     std::vector<WhenRule> whens; // slot i is State::When0 + i in states
@@ -336,6 +379,7 @@ struct Node {
 
     // Widgets
     WidgetKind widget = WidgetKind::None;
+    std::vector<LocalSet> localSets; // "setLocal <name> <value>": what a press does to the screen's "local" values
     std::string action; // buttons: action to fire, input widgets: action fired on change ("changed" if empty)
     std::string field;  // toggles/sliders/selects/lists: view model field
     f32 sliderMin = 0, sliderMax = 1, sliderStep = 0;
@@ -379,7 +423,38 @@ struct Param {
     bool required = false;   // no default
 };
 
+// "local <name> <value>" above the board: a value of the screen itself (an open tab, a fold), kept by the runtime. Bindings and
+// widgets use it like a view model field; the view model's own field of that name comes first
+struct LocalValue {
+    std::string name;
+    WhenValue kind = WhenValue::Number;
+    f64 number = 0; // Bool: 0 or 1
+    std::string text;
+};
+
+// "machine <name>" ... "end" above the board: named states a screen is in, one at a time. Lines:
+//   state <name> [<action>]                       the first one is where it starts; the action is fired on the way in
+//   go <from|any> <to> on <action>                when a node of the screen or System::trigger fires the action
+//   go <from|any> <to> when {field} [<op> <value>]
+//   go <from|any> <to> after <seconds>
+// {machine.<name>} is the state's name: "when {machine.door} == open play swing"
+struct MachineStep {
+    i32 from = -1; // -1: any other state
+    u32 to = 0;
+    std::string action;
+    bool hasWhen = false;
+    WhenRule when;
+    f32 after = -1.0f;
+};
+struct Machine {
+    std::string name;
+    std::vector<std::string> states, enter; // enter: the action fired on the way in (empty: none)
+    std::vector<MachineStep> steps;
+};
+
 struct Document {
+    std::vector<LocalValue> locals;
+    std::vector<Machine> machines; // this file's own, then those of the components it uses
     std::string path;     // relative to assets
     bool exported = false; // exported by the Penpot plugin (not edited by hand)
     f32 boardW = 1920, boardH = 1080;

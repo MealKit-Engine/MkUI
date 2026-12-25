@@ -389,6 +389,15 @@ constexpr mkkit::Translation kKorean[] = {
     {"Anywhere", "아무 데나"},
     {"Items", "아이템"},
     {"Pages", "페이지"},
+    {"Slow end, gentle", "느린 끝, 부드럽게"},
+    {"Slow end, sharp", "느린 끝, 급하게"},
+    {"Draws back first", "뒤로 뺐다가"},
+    {"Goes past and back", "지나쳤다 돌아오기"},
+    {"Elastic", "고무줄"},
+    {"Bounces", "통통 튀기"},
+    {"Spring", "스프링"},
+    {"In 6 steps", "6단계로"},
+    {"Stays, then jumps", "멈췄다 바로 바뀌기"},
 };
 
 } // namespace
