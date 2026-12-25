@@ -876,6 +876,7 @@ struct FlexItem {
     f32 main, cross;    // size (excluding margins)
     f32 m0, m1, c0, c1; // margins: start/end (main axis), start/end (cross axis)
     bool grow, stretch;
+    bool late; // measured once its width is known
     f32 minMain, maxMain;
 };
 struct FlexLine {
@@ -2388,6 +2389,26 @@ struct System::Impl {
         const f32 padMain = d.column ? d.padding[0] + d.padding[2] : d.padding[1] + d.padding[3];
         const f32 padCross = d.column ? d.padding[1] + d.padding[3] : d.padding[0] + d.padding[2];
         const f32 innerW = d.wMode == SizeMode::Fixed ? d.w - d.padding[1] - d.padding[3] : (availW >= 0 ? availW - d.padding[1] - d.padding[3] : -1.0f);
+        if (!d.column && innerW >= 0.0f) { // a row in a known width: as flex() will lay it out
+            Scratch& t = scratchAt(d.depth);
+            t.flow.clear();
+            for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end))
+                if (s.nodes[static_cast<size_t>(c)].visible && !s.doc.nodes[s.nodes[static_cast<size_t>(c)].src].absolute) t.flow.push_back(c);
+            if (!t.flow.empty()) {
+                flowItems(s, d, t.flow, innerW, t);
+                flowLines(s, d, innerW, d.wMode != SizeMode::Hug, t);
+                for (const FlexLine& line : t.lines) {
+                    f32 along = d.columnGap * static_cast<f32>(line.end - line.begin - 1);
+                    for (size_t i = line.begin; i < line.end; ++i) along += t.items[i].main + t.items[i].m0 + t.items[i].m1;
+                    main = std::max(main, along);
+                    cross += line.cross;
+                }
+                cross += d.rowGap * static_cast<f32>(t.lines.size() - 1);
+            }
+            outW = d.wMode == SizeMode::Fixed ? d.w : main + padMain;
+            outH = d.hMode == SizeMode::Fixed ? d.h : cross + padCross;
+            return;
+        }
         for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
             RNode& cn = s.nodes[static_cast<size_t>(c)];
             const Node& cd = s.doc.nodes[cn.src];
@@ -2717,25 +2738,19 @@ struct System::Impl {
         }
     }
 
-    void flex(Screen& s, i32 index, const std::vector<i32>& flow, f32 sx, f32 sy) {
-        const RNode& n = s.nodes[static_cast<size_t>(index)];
-        const Node& d = s.doc.nodes[n.src];
+    // The children `flow` of a flex frame, measured, into t.items. innerW < 0: its width isn't known
+    void flowItems(Screen& s, const Node& d, const std::vector<i32>& flow, f32 innerW, Scratch& t) {
         const bool col = d.column;
-        f32 covered[4];
-        coveredOf(s, d, n.rect, covered);
-        const Rect inner = without(without(n.rect, covered), d.padding);
-        const f32 innerX = inner.x - sx, innerY = inner.y - sy, innerW = inner.w, innerH = inner.h;
-        const f32 mainSize = col ? innerH : innerW, crossSize = col ? innerW : innerH;
-        const f32 mainGap = col ? d.rowGap : d.columnGap, crossGap = col ? d.columnGap : d.rowGap;
-
-        Scratch& t = scratchAt(d.depth);
         std::vector<FlexItem>& items = t.items;
         items.clear();
         for (i32 c : flow) {
             const Node& cd = s.doc.nodes[s.nodes[static_cast<size_t>(c)].src];
-            f32 w = 0, h = 0;
-            childSize(s, c, col ? innerW - cd.margin[1] - cd.margin[3] : -1.0f, w, h);
             FlexItem it;
+            const SizeMode mainMode = col ? cd.hMode : cd.wMode, crossMode = col ? cd.wMode : cd.hMode;
+            it.grow = mainMode == SizeMode::Fill;
+            it.late = !col && it.grow && cd.hMode == SizeMode::Hug && cd.widthGroup.empty();
+            f32 w = cd.minW, h = cd.minH;
+            if (!it.late) childSize(s, c, col && innerW >= 0.0f ? innerW - cd.margin[1] - cd.margin[3] : -1.0f, w, h);
             it.node = c;
             it.main = col ? h : w;
             it.cross = col ? w : h;
@@ -2743,8 +2758,6 @@ struct System::Impl {
             it.m1 = col ? cd.margin[2] : cd.margin[1];
             it.c0 = col ? cd.margin[3] : cd.margin[0];
             it.c1 = col ? cd.margin[1] : cd.margin[2];
-            const SizeMode mainMode = col ? cd.hMode : cd.wMode, crossMode = col ? cd.wMode : cd.hMode;
-            it.grow = mainMode == SizeMode::Fill;
             const Align self = cd.alignSelf != Align::Auto ? cd.alignSelf : d.alignItems;
             it.stretch = crossMode == SizeMode::Fill || (self == Align::Stretch && crossMode != SizeMode::Fixed);
             it.minMain = col ? cd.minH : cd.minW;
@@ -2752,8 +2765,12 @@ struct System::Impl {
             items.push_back(it);
         }
         if (d.reverse) std::reverse(items.begin(), items.end());
-
-        // Line wrapping (wrap)
+    }
+    // t.items into t.lines ("wrap"), the room left on a line to its fill children (share), then how far each line goes across.
+    // A row's fill child with a hug height is measured here, at the width it got: its text or its own lines break there
+    void flowLines(Screen& s, const Node& d, f32 mainSize, bool share, Scratch& t) {
+        const f32 mainGap = d.column ? d.rowGap : d.columnGap;
+        std::vector<FlexItem>& items = t.items;
         std::vector<FlexLine>& lines = t.lines;
         lines.clear();
         {
@@ -2770,7 +2787,6 @@ struct System::Impl {
             }
             lines.push_back({begin, items.size()});
         }
-        // Distribute remaining space to fill children, line heights
         for (FlexLine& line : lines) {
             f32 used = 0.0f;
             u32 grow = 0;
@@ -2780,12 +2796,34 @@ struct System::Impl {
             }
             used += mainGap * static_cast<f32>(line.end - line.begin - 1);
             const f32 free = mainSize - used;
-            if (grow > 0 && free > 0.0f)
-                for (size_t i = line.begin; i < line.end; ++i)
-                    if (items[i].grow)
-                        items[i].main = std::clamp(items[i].main + free / static_cast<f32>(grow), items[i].minMain, items[i].maxMain);
-            for (size_t i = line.begin; i < line.end; ++i) line.cross = std::max(line.cross, items[i].cross + items[i].c0 + items[i].c1);
+            for (size_t i = line.begin; i < line.end; ++i) {
+                FlexItem& it = items[i];
+                if (share && it.grow && free > 0.0f) it.main = std::clamp(it.main + free / static_cast<f32>(grow), it.minMain, it.maxMain);
+                if (it.late) {
+                    f32 w = 0;
+                    childSize(s, it.node, it.main > 0.0f ? it.main : -1.0f, w, it.cross);
+                }
+                line.cross = std::max(line.cross, it.cross + it.c0 + it.c1);
+            }
         }
+    }
+
+    void flex(Screen& s, i32 index, const std::vector<i32>& flow, f32 sx, f32 sy) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        const bool col = d.column;
+        f32 covered[4];
+        coveredOf(s, d, n.rect, covered);
+        const Rect inner = without(without(n.rect, covered), d.padding);
+        const f32 innerX = inner.x - sx, innerY = inner.y - sy, innerW = inner.w, innerH = inner.h;
+        const f32 mainSize = col ? innerH : innerW, crossSize = col ? innerW : innerH;
+        const f32 mainGap = col ? d.rowGap : d.columnGap, crossGap = col ? d.columnGap : d.rowGap;
+
+        Scratch& t = scratchAt(d.depth);
+        std::vector<FlexItem>& items = t.items;
+        flowItems(s, d, flow, innerW, t);
+        std::vector<FlexLine>& lines = t.lines;
+        flowLines(s, d, mainSize, true, t);
         if (lines.size() == 1 && !d.wrap) lines[0].cross = crossSize; // a single line takes the whole cross axis
         // Multi-line distribution
         f32 linesCross = 0.0f;

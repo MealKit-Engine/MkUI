@@ -1563,6 +1563,17 @@ void testRaster() {
     c.clear(64, 64);
     mkui::drawQuad(q, none, c);
     check(is(32, 14, 255, 255, 255, 255) && is(14, 32, 0, 0, 0, 0), "raster: rotated about its center");
+    std::vector<mkui::u8> glyphs(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize, 255); // an empty glyph of 50 x 50 texels, all ink around it
+    for (size_t y = 0; y < 52; ++y) std::fill_n(glyphs.begin() + static_cast<std::ptrdiff_t>((y + 99) * mkui::kAtlasSize + 99), 52, mkui::u8{0});
+    mkui::AtlasPixels atlas;
+    atlas.glyphs = glyphs.data();
+    Quad g;
+    g.rect[0] = 20, g.rect[1] = 20, g.rect[2] = 5, g.rect[3] = 5;
+    g.uv[0] = g.uv[1] = 100.0f / mkui::kAtlasSize, g.uv[2] = g.uv[3] = 150.0f / mkui::kAtlasSize;
+    g.color0 = mkui::rgba(255, 255, 255), g.flags = mkui::kQuadGlyph, g.sdfScale = 1;
+    c.clear(64, 64);
+    mkui::drawQuad(g, atlas, c);
+    check(is(19, 22, 0, 0, 0, 0) && is(25, 22, 0, 0, 0, 0) && is(22, 19, 0, 0, 0, 0) && is(22, 25, 0, 0, 0, 0), "raster: a small glyph shows nothing of its neighbours in the atlas");
     const Quad small = mkui::scaledQuad(q, 0.5f);
     check(small.rect[0] == 6 && small.rect[3] == 5 && small.rotation == q.rotation, "scaledQuad");
 }
@@ -1837,6 +1848,21 @@ void testVirtualList() {
     bad.vm.list("items").resize(40);
     bad.open("@format ui 1\nboard t 1000 500\n  frame rows\n    size 100 100\n    layout column\n    list items\n    virtual\n    frame row\n      size fill 30\n    end\n  end\nend\n");
     check(bad.errors().find("needs a scroll area") != std::string::npos && bad.count("row") == 40, "without a scroll area it is reported and every row is made");
+}
+
+// A row measures what it holds at the widths it will have there
+void testRowMeasuring() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame row\n    size 330 hug\n    layout row\n    align center\n    frame side\n      size 100 20\n    end\n    frame cells\n      size fill hug\n      layout row wrap\n      gap 10\n"
+           "      frame c\n        size 100 50\n      end\n      frame c\n        size 100 50\n      end\n      frame c\n        size 100 50\n      end\n    end\n  end\nend\n");
+    check(near(b.box("cells").h, 110) && near(b.box("row").h, 110), "a fill child of a row is as high as its lines at its width");
+    check(near(b.box("side").y, 45) && near(b.box("c", 2).y, 60), "and the row lines up with that height");
+
+    Bench area;
+    area.vm.list("items").resize(9);
+    area.open("@format ui 1\nboard t 1000 500\n  frame area\n    size 330 100\n    layout column\n    scroll\n    frame cells\n      size fill hug\n      layout row wrap\n      gap 10\n      list items\n"
+              "      frame cell\n        size 100 50\n      end\n    end\n    frame after\n      size 10 10\n    end\n  end\nend\n");
+    check(near(area.box("cells").h, 170) && near(area.box("after").y, 170), "wrapped cells: as high as their lines, without \"virtual\" too");
 }
 
 void testTooltip() {
@@ -3342,6 +3368,7 @@ int main() {
     testSafeArea();
     testAtLines();
     testVirtualList();
+    testRowMeasuring();
     testTooltip();
     testDragDrop();
     testMasks();

@@ -63,10 +63,10 @@ struct Shader {
         const f32 bx = q.gradient[2] - q.gradient[0], by = q.gradient[3] - q.gradient[1];
         return saturate(((u - q.gradient[0]) * bx + (v - q.gradient[1]) * by) / std::max(bx * bx + by * by, 1e-6f));
     }
-    // How far inside the glyph's edge, in screen pixels
+    // How far inside the glyph's edge, in screen pixels. Never past its box in the atlas: the next glyph is there
     f32 inside(f32 u, f32 v) const {
         f32 s = 0.0f;
-        if (atlases.glyphs) sample<1>(atlases.glyphs, mix(q.uv[0], q.uv[2], u), mix(q.uv[1], q.uv[3], v), &s);
+        if (atlases.glyphs) sample<1>(atlases.glyphs, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), &s);
         return (s - 0.5f) * q.sdfScale;
     }
     Color at(f32 x, f32 y) const {
@@ -89,7 +89,7 @@ struct Shader {
         if (kind == kQuadImage) {
             const Color tint = paint == 1 ? mix(c0, stroke, along(u, v)) : c0;
             f32 t[4] = {};
-            if (atlases.images) sample<4>(atlases.images, mix(q.uv[0], q.uv[2], u), mix(q.uv[1], q.uv[3], v), t);
+            if (atlases.images) sample<4>(atlases.images, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), t);
             fill = {mix(t[0] * tint.r, c1.r, c1.a), mix(t[1] * tint.g, c1.g, c1.a), mix(t[2] * tint.b, c1.b, c1.a), t[3] * tint.a};
         } else if (paint == 1) fill = mix(c0, c1, along(u, v));
         else if (paint == 2) {

@@ -175,7 +175,7 @@ float4 shade(VSOutput input, float2 screen, float soft)
     }
     if (kind == 2) // text (SDF, 0.5 = edge)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, box01);
+        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01)); // the margin around the box would reach into the next glyph
         float s = glyphAtlas.SampleLevel(linearClamp, uv, 0);
         float inside = (s - 0.5) * q.sdfScale / soft; // screen px inside the edge
         float a = saturate(inside + 0.5);
@@ -197,7 +197,7 @@ float4 shade(VSOutput input, float2 screen, float soft)
     float4 fill;
     if (kind == 1) // image (multiplied by color)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, box01);
+        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01));
         float4 tint = unpack(q.color0);
         if (((q.flags >> 4) & 0x3) == 1) // linear: the tint runs from color0 to strokeColor (gradientField)
         {
