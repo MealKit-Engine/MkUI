@@ -362,7 +362,7 @@ void App::drawStates() {
     form::beginSegments();
     const Node* d = node >= 0 ? &m_doc.nodes[static_cast<size_t>(node)] : nullptr;
     for (const Choice& c : kChoices) {
-        if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle) continue;
+        if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle && d->widget != WidgetKind::Radio && d->opens.empty()) continue;
         if (c.state == State::Dragged && (!d || d->dragGroup.empty())) continue;
         if (c.state == State::Drop && (!d || d->dropGroup.empty())) continue;
         if (c.state == State::Invalid && (!d || d->widget != WidgetKind::TextInput)) continue;
@@ -377,6 +377,7 @@ void App::drawStates() {
     form::fitText(d ? d->name.c_str() : tr("Select a button, toggle or slider to see its states"), ImGui::GetContentRegionAvail().x - pad * 2.0f, ImGuiCol_TextDisabled);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad - ImGui::GetStyle().ItemSpacing.y);
     m_ui->setPreviewState(m_screen, node, m_state);
+    m_ui->setPreviewPopup(m_screen, node); // a popup can only be edited while it shows
 }
 
 // Where a gamepad's focus goes: an arrow for each move, from the side it leaves to the side it arrives at. Out of reach: red
@@ -434,7 +435,10 @@ void App::drawPreview(double dt) {
         return;
     }
     if (!m_interact) drawStates();
-    else m_ui->setPreviewState(m_screen, -1, State::Normal); // the mouse makes the states itself
+    else {
+        m_ui->setPreviewState(m_screen, -1, State::Normal); // the mouse makes the states itself
+        m_ui->setPreviewPopup(m_screen, -1);
+    }
     const Resolution& res = kResolutions[m_resolution];
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();

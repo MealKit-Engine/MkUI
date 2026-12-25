@@ -9,7 +9,7 @@ namespace {
 
 void addField(std::vector<App::FakeField>& out, std::string path, const std::string& list, ValueKind kind, bool image = false) {
     if (!path.empty() && path[0] == '!') path.erase(0, 1);
-    if (path.empty() || path == "option" || path == "tooltip") return;
+    if (path.empty() || path == "option" || path == "tooltip" || path == "typeKey" || path.rfind("machine.", 0) == 0) return;
     for (App::FakeField& f : out)
         if (f.path == path && f.list == list) {
             if (f.kind == ValueKind::String && kind != ValueKind::String) f.kind = kind; // a widget or binding says more than a text
@@ -105,8 +105,30 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
         addField(fields, n.colorField, list, ValueKind::Color);
         addField(fields, n.imageField, list, ValueKind::String, true);
         for (const WhenRule& w : n.whens) // "when {field} ...": a number, a word or a flag, as the condition asks
-            addField(fields, w.field, list, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
+            if (std::none_of(doc.locals.begin(), doc.locals.end(), [&](const LocalValue& l) { return l.name == w.field; }) && w.field.rfind("machine.", 0) != 0) addField(fields, w.field, list, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
+        const auto own = [&](const std::string& field) { // the screen's own values need none
+            return std::any_of(doc.locals.begin(), doc.locals.end(), [&](const LocalValue& l) { return l.name == field; }) || field.rfind("machine.", 0) == 0;
+        };
+        const auto condition = [&](const WhenRule& w) {
+            if (!own(w.field)) addField(fields, w.field, list, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
+        };
+        if (n.hasVisibleWhen) condition(n.visibleWhen);
+        addField(fields, n.indentField, list, ValueKind::Float);
+        if (!own(n.pageField)) addField(fields, n.pageField, list, ValueKind::Float);
+        for (const std::string& part : n.hsv)
+            if (float unused = 0; !isNumber(part, unused) && !own(part)) addField(fields, part, list, ValueKind::Float);
         switch (n.widget) {
+        case WidgetKind::Radio:
+            if (n.pickRow && !own(n.field)) addField(fields, n.field, list, ValueKind::Int);
+            else if (!n.pickRow) condition(n.pick);
+            break;
+        case WidgetKind::Step:
+            if (!own(n.field)) addField(fields, n.field, list, ValueKind::Float);
+            break;
+        case WidgetKind::Pad:
+            if (!own(n.field)) addField(fields, n.field, list, ValueKind::Float);
+            if (!own(n.fieldY)) addField(fields, n.fieldY, list, ValueKind::Float);
+            break;
         case WidgetKind::Toggle: addField(fields, n.field, list, ValueKind::Bool); break;
         case WidgetKind::Slider: addField(fields, n.field, list, ValueKind::Float); break;
         case WidgetKind::Select: addField(fields, n.field, list, ValueKind::Int); break;

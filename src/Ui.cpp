@@ -199,6 +199,7 @@ struct RNode {
     f32 scrollTarget = 0.0f, scrollSpeed = 0.0f; // where it glides to (gliding); units per second after a finger let go
     bool gliding = false, settling = false;      // settling: still has to come to rest (scrollSnap)
     bool draggable = false; // "drag" and its field holds
+    i32 page = -1;          // "pageField": the page the field and the scroll position last agreed on
     struct Motion { // what moves between frames besides animations
         f32 wait = 0.0f;                  // before the show look starts to go ("playDelay")
         f32 x = 0, y = 0;                 // place in the parent ("moveTransition")
@@ -249,7 +250,25 @@ struct MachineRun {
     f32 time = 0.0f; // in this state
 };
 
+struct Popup { // an open one
+    NodeKey owner;    // the node it belongs to (none: opened by the game, in the middle)
+    u32 src = 0;      // its frame's doc node
+    PopupSide side = PopupSide::Below;
+    f32 x = 0, y = 0; // the pointer when it opened, logical units
+    bool fresh = true;   // not laid out yet
+    bool focuses = false; // opened with the keyboard/gamepad: the focus goes into it
+    bool leaving = false; // closed, its "on hide" look runs
+    bool preview = false; // the editor's
+    i32 node = -1;    // this layout
+};
+struct WidthGroup {
+    std::string name;
+    f32 used = 0, now = 0;
+};
+
 struct Screen {
+    std::vector<Popup> popups;       // the last on top
+    std::vector<WidthGroup> widths;  // "sameWidth"
     std::vector<LocalState> locals;
     std::vector<MachineRun> machines;    // parallel to Document::machines
     std::vector<std::string> triggers;   // for the machines at the next update
@@ -679,6 +698,18 @@ struct System::Impl {
         f32 held = 0;
         NodeKey over;           // the "drop" node it would go to
     } carry;
+    NodeKey padHeld;        // the "pad" the keyboard/gamepad moves the point of
+    bool keyShift = false;  // the on-screen keyboard's
+    f32 pointerNowX = 0, pointerNowY = 0; // pixels
+    struct Toast {
+        std::string path;
+        f64 seconds = 0;
+        Model vm;
+        i32 layer = 0;
+    };
+    std::vector<Toast> toasts; // waiting
+    ScreenId toastScreen = kNoScreen;
+    f64 toastLeft = 0;
     NodeKey tipOwner; // pointed at or focused, with a tooltip
     f32 tipTime = 0.0f;
     bool tipByFocus = false, tipShown = false;
@@ -738,6 +769,16 @@ struct System::Impl {
         s.windows.clear();
         s.lostFocus = {};
         s.tip = s.tipOwner = -1;
+        s.popups.clear();
+        s.widths.clear();
+        for (size_t i = 1; i < s.doc.nodes.size(); ++i) {
+            const Node& d = s.doc.nodes[i];
+            if (d.popup) s.isTip[i] = 1;
+            if (d.opens.empty()) continue;
+            const i32 frame = docNode(s, d.opens);
+            if (frame > 0) s.isTip[static_cast<size_t>(frame)] = 1;
+            else s.doc.errors.push_back(s.path + ": " + d.name + ": no frame named '" + d.opens + "' to open");
+        }
         for (const Node& d : s.doc.nodes) {
             if (d.tooltip.empty()) continue;
             size_t at = 1;
@@ -751,6 +792,12 @@ struct System::Impl {
         // The laid-out nodes index the old document (RNode::src): drop them, or queries before the next layout (boxes, info, press)
         // read past the new one. The editor rereads boxes right after an edit sets a draft (a crash on add + delete)
         s.nodes.clear();
+    }
+
+    static i32 docNode(const Screen& s, const std::string& name) {
+        for (size_t i = 1; i < s.doc.nodes.size(); ++i)
+            if (s.doc.nodes[i].name == name) return static_cast<i32>(i);
+        return -1;
     }
 
     // The screen's own values and machines; one that was there before a reload keeps what it was
@@ -1025,7 +1072,9 @@ struct System::Impl {
     }
 
     // What "hidden" and "visible <field>" ask for (not the hide blend still running)
-    bool wants(Screen& s, const RNode& n, const Node& d) { return !d.hidden && (d.visibleField.empty() || flag(s, n, d.visibleField)); }
+    bool wants(Screen& s, const RNode& n, const Node& d) {
+        return !d.hidden && (d.hasVisibleWhen ? whenHolds(s, n, d.visibleWhen) : d.visibleField.empty() || flag(s, n, d.visibleField));
+    }
 
     bool flag(Screen& s, const RNode& n, const std::string& field) {
         if (field.empty()) return false;
@@ -1269,6 +1318,15 @@ struct System::Impl {
                         i = close;
                         continue;
                     }
+                    if (name == "typeKey") { // what the on-screen key around this text types now
+                        for (i32 a = index; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent)
+                            if (const Node& kd = s.doc.nodes[s.nodes[static_cast<size_t>(a)].src]; kd.widget == WidgetKind::Key) {
+                                out += keyLetters(kd);
+                                break;
+                            }
+                        i = close;
+                        continue;
+                    }
                     if (name == "tooltip" && !inTip) { // the text of the "tooltip" line this frame shows for
                         if (s.tipOwner >= 0) {
                             const std::string text = host.text(s.doc.nodes[s.nodes[static_cast<size_t>(s.tipOwner)].src].tooltipKey);
@@ -1443,7 +1501,7 @@ struct System::Impl {
         const NodeKey held = s.pressed >= 0 && static_cast<size_t>(s.pressed) < s.nodes.size() ? keyOf(s, s.pressed) : NodeKey{};
         const u32 keepFocus = s.focus >= 0 ? s.nodes[static_cast<size_t>(s.focus)].src : 0xFFFFFFFFu;
         const i32 keepList = s.focus >= 0 ? s.nodes[static_cast<size_t>(s.focus)].listIndex : -1;
-        const bool keepEditing = s.editing >= 0 && s.editing == s.focus;
+        const NodeKey typedIn = s.editing >= 0 && static_cast<size_t>(s.editing) < s.nodes.size() ? keyOf(s, s.editing) : NodeKey{};
         std::vector<RNode> old = std::move(s.nodes);
         s.nodes.clear();
         s.listCounts.clear();
@@ -1463,12 +1521,14 @@ struct System::Impl {
                     s.nodes[i].playing = o.playing;
                     s.nodes[i].animTime = o.animTime;
                     s.nodes[i].motion = o.motion;
+                    s.nodes[i].page = o.page;
                     s.nodes[i].stateInit = o.stateInit;
                     s.nodes[i].wasWanted = o.wasWanted;
                     break;
                 }
         }
-        s.editing = keepEditing ? s.focus : -1;
+        s.editing = typedIn ? indexOf(s, typedIn) : -1;
+        for (Popup& p : s.popups) p.node = -1;
         if (held) s.pressed = indexOf(s, held);
         if (dragged) drag.node = indexOf(s, dragged);
         if (s.focus >= 0) s.lostFocus = {};
@@ -1741,6 +1801,23 @@ struct System::Impl {
         h = d.hMode == SizeMode::Fixed ? d.h : d.hMode == SizeMode::Hug ? ih : d.minH;
         w = std::clamp(w, d.minW, d.maxW);
         h = std::clamp(h, d.minH, d.maxH);
+        if (!d.widthGroup.empty()) {
+            size_t g = 0;
+            while (g < s.widths.size() && s.widths[g].name != d.widthGroup) ++g;
+            if (g == s.widths.size()) s.widths.push_back({d.widthGroup, 0.0f, 0.0f});
+            s.widths[g].now = std::max(s.widths[g].now, w);
+            w = std::max(w, s.widths[g].used);
+        }
+    }
+
+    // After a layout: whether every "sameWidth" group was laid out with the width its widest node wants
+    static bool widthsSettled(Screen& s) {
+        bool settled = true;
+        for (WidthGroup& g : s.widths) {
+            settled &= std::fabs(g.now - g.used) < 0.01f;
+            g.used = g.now, g.now = 0.0f;
+        }
+        return settled;
     }
 
     void place(Screen& s, i32 index, Rect r) {
@@ -1770,6 +1847,15 @@ struct System::Impl {
                 r.y += static_cast<f32>(numberOf(y));
             } else {
                 missingField(s, d.offsetXField + " / " + d.offsetYField);
+            }
+        }
+        if (!d.indentField.empty()) {
+            Value v;
+            if (resolve(s, n, d.indentField, v)) {
+                const f32 in = std::clamp(static_cast<f32>(numberOf(v)) * d.indentUnits, 0.0f, std::max(0.0f, r.w));
+                r.x += in, r.w -= in;
+            } else {
+                missingField(s, d.indentField);
             }
         }
         n.rect = r;
@@ -1877,6 +1963,17 @@ struct System::Impl {
         }
         if (d.layout == LayoutKind::Flex && !flow.empty()) flex(s, index, flow, sx, sy);
         if (d.layout == LayoutKind::Grid && !flow.empty()) grid(s, index, flow, sx, sy);
+        if (d.layout == LayoutKind::Radial && !flow.empty()) { // around the middle, clockwise
+            const Rect inner = without(safe, d.padding);
+            const bool full = std::fabs(d.radialSweep) >= 359.9f;
+            const f32 step = d.radialSweep / static_cast<f32>(std::max<size_t>(full ? flow.size() : flow.size() - 1, 1));
+            for (size_t k = 0; k < flow.size(); ++k) {
+                const f32 a = (d.radialStart + step * static_cast<f32>(k)) * kDegToRad;
+                f32 w = 0, h = 0;
+                childSize(s, flow[k], inner.w, w, h);
+                place(s, flow[k], {inner.x + inner.w * 0.5f + std::sin(a) * d.radialRadius - w * 0.5f - sx, inner.y + inner.h * 0.5f - std::cos(a) * d.radialRadius - h * 0.5f - sy, w, h});
+            }
+        }
         // Scroll area: end of content
         if (scroll) {
             f32 extent = 0.0f;
@@ -2215,7 +2312,7 @@ struct System::Impl {
             if (n.thumbTarget == -2) {
                 auto follows = [&](size_t j) {
                     const WidgetKind w = s.doc.nodes[s.nodes[j].src].widget;
-                    return w == WidgetKind::Slider || w == WidgetKind::Scroll;
+                    return w == WidgetKind::Slider || w == WidgetKind::Scroll || w == WidgetKind::Pad;
                 };
                 i32 found = -1;
                 if (d.thumbOf.empty()) {
@@ -2247,6 +2344,9 @@ struct System::Impl {
                 const f64 span = static_cast<f64>(td.sliderMax) - td.sliderMin;
                 const f64 t = span > 0.0 ? std::clamp((value - td.sliderMin) / span, 0.0, 1.0) : 0.0;
                 r.x = innerX + static_cast<f32>(t) * std::max(0.0f, innerW - r.w);
+            } else if (td.widget == WidgetKind::Pad) {
+                r.x = innerX + padShare(s, tn, td, 0) * std::max(0.0f, innerW - r.w);
+                r.y = innerY + padShare(s, tn, td, 1) * std::max(0.0f, innerH - r.h);
             } else {
                 const bool horizontal = td.scrollHorizontal;
                 const f32 view = horizontal ? tn.rect.w : tn.rect.h;
@@ -2280,14 +2380,227 @@ struct System::Impl {
         }
     }
 
+    // How far along its box a pad's point is, across (0) or down (1)
+    f32 padShare(Screen& s, const RNode& n, const Node& d, int axis) {
+        Value v;
+        const std::string& field = axis ? d.fieldY : d.field;
+        if (!resolve(s, n, field, v)) return missingField(s, field), 0.0f;
+        const f32 from = d.padRange[axis * 2], to = d.padRange[axis * 2 + 1];
+        return to == from ? 0.0f : std::clamp((static_cast<f32>(numberOf(v)) - from) / (to - from), 0.0f, 1.0f);
+    }
+
+    // ---- Popups
+
+    // A tooltip or popup frame that isn't shown now
+    static bool apart(const Screen& s, i32 i) {
+        if (!s.isTip[s.nodes[static_cast<size_t>(i)].src] || i == s.tip) return false;
+        for (const Popup& p : s.popups)
+            if (p.node == i) return false;
+        return true;
+    }
+    static bool within(const Screen& s, const Popup& p, i32 i) {
+        return p.node >= 0 && i >= p.node && i < static_cast<i32>(s.nodes[static_cast<size_t>(p.node)].end);
+    }
+    static const Popup* topPopup(const Screen& s) {
+        for (size_t p = s.popups.size(); p-- > 0;)
+            if (!s.popups[p].leaving) return &s.popups[p];
+        return nullptr;
+    }
+    // While popups are open only they take the pointer; one that is closing takes nothing
+    static bool reachable(const Screen& s, i32 i) {
+        bool open = false, inside = false;
+        for (const Popup& p : s.popups) {
+            const bool in = within(s, p, i);
+            if (in && p.leaving) return false;
+            open |= !p.leaving;
+            inside |= in;
+        }
+        return !open || inside;
+    }
+
+    void openPopup(Screen& s, i32 owner, u32 src, PopupSide side, f32 x, f32 y) {
+        const NodeKey by = owner >= 0 ? keyOf(s, owner) : NodeKey{};
+        for (size_t p = 0; p < s.popups.size(); ++p)
+            if (s.popups[p].src == src) { // it is open: the same node closes it, another one moves it
+                const bool same = s.popups[p].owner == by && !s.popups[p].leaving;
+                closePopups(s, p);
+                if (same) return;
+                s.popups.erase(std::remove_if(s.popups.begin(), s.popups.end(), [&](const Popup& o) { return o.src == src; }), s.popups.end());
+                break;
+            }
+        Popup p;
+        p.owner = by;
+        p.src = src;
+        p.side = side;
+        p.x = x, p.y = y;
+        p.focuses = focusVisible;
+        s.popups.push_back(p);
+    }
+    void openFrom(Screen& s, i32 owner) { // an "opens" line
+        const RNode& n = s.nodes[static_cast<size_t>(owner)];
+        const Node& d = s.doc.nodes[n.src];
+        const i32 frame = docNode(s, d.opens);
+        if (frame < 0) return;
+        const bool pointer = d.opensAt == PopupSide::Pointer && !focusVisible;
+        openPopup(s, owner, static_cast<u32>(frame), pointer || d.opensAt != PopupSide::Pointer ? d.opensAt : PopupSide::Below, (pointerNowX - s.originX) / s.scale,
+                  (pointerNowY - s.originY) / s.scale);
+    }
+    // Closes the open popup number `from` and those over it
+    void closePopups(Screen& s, size_t from) {
+        for (size_t p = s.popups.size(); p-- > from;) {
+            Popup& o = s.popups[p];
+            if (o.leaving) continue;
+            if (s.focus >= 0 && within(s, o, s.focus)) s.focus = o.owner ? indexOf(s, o.owner) : -1;
+            if (s.editing >= 0 && within(s, o, s.editing)) s.editing = -1;
+            if (s.doc.nodes[o.src].hasHide && o.node >= 0) {
+                o.leaving = true;
+                continue;
+            }
+            if (o.node >= 0)
+                for (size_t i = static_cast<size_t>(o.node); i < s.nodes[static_cast<size_t>(o.node)].end; ++i) s.nodes[i].visible = false;
+            s.popups.erase(s.popups.begin() + static_cast<std::ptrdiff_t>(p));
+        }
+    }
+    void closeTop(Screen& s, bool all) {
+        for (size_t p = s.popups.size(); p-- > 0;)
+            if (!s.popups[p].leaving) return closePopups(s, all ? 0 : p);
+    }
+    // A press beside the popups closes them, down to one it is on or a modal one. true: there was something to close or to hold it
+    bool pressOutside(Screen& s, f32 x, f32 y) {
+        bool any = false;
+        for (const Popup* p = topPopup(s); p; p = topPopup(s)) {
+            any = true;
+            if (s.doc.nodes[p->src].modal || (p->node >= 0 && s.nodes[static_cast<size_t>(p->node)].rect.contains(x, y))) break;
+            closeTop(s, false);
+        }
+        return any;
+    }
+
+    void findPopups(Screen& s) {
+        for (size_t p = 0; p < s.popups.size(); ++p) {
+            Popup& o = s.popups[p];
+            const i32 owner = o.owner ? indexOf(s, o.owner) : -1;
+            o.node = owner >= 0 ? indexOf(s, o.src, o.owner.listIndex) : -1; // inside the same row, or one for all of them
+            if (o.node < 0) o.node = indexOf(s, o.src, -1);
+            const bool lost = (o.owner && owner < 0) || o.node < 0; // its row is gone
+            if (lost || (o.leaving && gone(s, s.nodes[static_cast<size_t>(o.node)], s.doc.nodes[o.src]))) {
+                s.popups.erase(s.popups.begin() + static_cast<std::ptrdiff_t>(p));
+                --p;
+                continue;
+            }
+            const RNode& root = s.nodes[static_cast<size_t>(o.node)];
+            const i32 row = root.listIndex;
+            for (size_t i = static_cast<size_t>(o.node); i < s.nodes[static_cast<size_t>(o.node)].end; ++i) {
+                RNode& n = s.nodes[i];
+                if (owner >= 0 && n.listIndex == row) n.item = s.nodes[static_cast<size_t>(owner)].item;
+                if (!o.fresh) continue;
+                n.mix[static_cast<int>(State::Show)] = 1.0f;
+                n.mix[static_cast<int>(State::Hide)] = 0.0f;
+                n.playing.clear();
+            }
+        }
+    }
+
+    void placePopups(Screen& s) {
+        if (s.popups.empty()) return;
+        const f32 left = s.safe[3], top = s.safe[0], right = s.rootW - s.safe[1], bottom = s.rootH - s.safe[2];
+        for (Popup& o : s.popups) {
+            if (o.node < 0) continue;
+            const i32 owner = o.owner ? indexOf(s, o.owner) : -1;
+            RNode& t = s.nodes[static_cast<size_t>(o.node)];
+            const Node& d = s.doc.nodes[t.src];
+            const Rect a = owner >= 0 ? s.nodes[static_cast<size_t>(owner)].rect : Rect{s.rootW * 0.5f, s.rootH * 0.5f, 0.0f, 0.0f};
+            t.visible = true;
+            for (size_t i = static_cast<size_t>(o.node) + 1; i < t.end; ++i) s.nodes[i].visible = wants(s, s.nodes[i], s.doc.nodes[s.nodes[i].src]);
+            f32 w = 0, h = 0;
+            childSize(s, o.node, right - left, w, h);
+            const PopupSide side = owner >= 0 || o.side == PopupSide::Pointer ? o.side : PopupSide::Center;
+            if (d.wMode == SizeMode::Fill && (side == PopupSide::Below || side == PopupSide::Above)) w = std::max(w, a.w); // a drop-down list as wide as its box
+            constexpr f32 kGap = 4.0f;
+            f32 x = a.x, y = a.y;
+            const f32 below = a.y + a.h + kGap, above = a.y - kGap - h, after = a.x + a.w + kGap, before = a.x - kGap - w;
+            switch (side) {
+            case PopupSide::Below: y = below + h > bottom && above >= top ? above : below; break;
+            case PopupSide::Above: y = above < top && below + h <= bottom ? below : above; break;
+            case PopupSide::Right: x = after + w > right && before >= left ? before : after; break;
+            case PopupSide::Left: x = before < left && after + w <= right ? after : before; break;
+            case PopupSide::Pointer: x = o.x + w > right ? o.x - w : o.x, y = o.y + h > bottom ? o.y - h : o.y; break;
+            case PopupSide::Center: x = (s.rootW - w) * 0.5f, y = (s.rootH - h) * 0.5f; break;
+            }
+            place(s, o.node, {std::max(left, std::min(x, right - w)), std::max(top, std::min(y, bottom - h)), w, h});
+        }
+        placeThumbs(s); // the ones in the popups
+        for (Popup& o : s.popups) {
+            if (o.node < 0) continue;
+            const u32 end = s.nodes[static_cast<size_t>(o.node)].end;
+            for (size_t i = static_cast<size_t>(o.node) + 1; i < end; ++i)
+                if (!s.nodes[static_cast<size_t>(s.nodes[i].parent)].visible) s.nodes[i].visible = false;
+            if (o.fresh && o.focuses) { // on what is chosen in it, else on its first widget
+                i32 first = -1;
+                for (i32 i = o.node; i < static_cast<i32>(end); ++i) {
+                    if (!focusable(s, i)) continue;
+                    if (first < 0) first = i;
+                    if (s.nodes[static_cast<size_t>(i)].checked) {
+                        first = i;
+                        break;
+                    }
+                }
+                if (first >= 0) s.focus = first, scrollIntoView(s, first);
+            }
+            o.fresh = false;
+        }
+    }
+
+    // ---- On-screen keyboard
+
+    std::string keyLetters(const Node& d) const {
+        if (!keyShift || d.keyText == "space" || d.keyText == "backspace" || d.keyText == "enter" || d.keyText == "left" || d.keyText == "right" || d.keyText == "shift" || d.keyText == "close")
+            return d.keyText;
+        if (!d.keyShifted.empty()) return d.keyShifted;
+        std::string out = d.keyText;
+        for (char& c : out)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        return out;
+    }
+    void pressKey(const Node& d) {
+        const std::string& word = d.keyText;
+        if (word == "shift") return keyShift = !keyShift, void();
+        Screen* typing = nullptr;
+        for (Screen& s : screens)
+            if (s.editing >= 0) typing = &s;
+        if (!typing) return;
+        if (word == "close") return typing->editing = -1, void();
+        FrameInput in;
+        in.typing = true;
+        std::string typed;
+        TextKey key;
+        if (word == "enter") in.enter = true;
+        else if (word == "backspace" || word == "left" || word == "right") {
+            key.kind = word == "backspace" ? TextKey::Kind::Backspace : word == "left" ? TextKey::Kind::Left : TextKey::Kind::Right;
+            in.textKeys = &key, in.textKeyCount = 1;
+        } else {
+            typed = word == "space" ? " " : keyLetters(d);
+            in.text = &typed;
+            keyShift = false;
+        }
+        editText(*typing, in);
+    }
+    bool keysShown() const {
+        for (const Screen& s : screens)
+            for (const RNode& n : s.nodes)
+                if (n.visible && s.doc.nodes[n.src].widget == WidgetKind::Key) return true;
+        return false;
+    }
+
     void layout(Screen& s, f32 rootW, f32 rootH) {
         if (s.nodes.empty()) return;
+        findPopups(s);
         findTip(s);
         // Resolve text bindings first (only changed text is re-broken)
         for (size_t i = 0; i < s.nodes.size(); ++i) {
             RNode& n = s.nodes[i];
             const Node& d = s.doc.nodes[n.src];
-            if (s.isTip[n.src] && static_cast<i32>(i) != s.tip) { // not shown: it has no row to take its fields from
+            if (apart(s, static_cast<i32>(i))) { // not shown: it has no row to take its fields from
                 i = n.end - 1;
                 continue;
             }
@@ -2302,7 +2615,16 @@ struct System::Impl {
                 Value v;
                 if (resolve(s, n, d.field, v)) n.checked = truthy(v);
                 else missingField(s, d.field);
+            } else if (d.widget == WidgetKind::Radio) {
+                Value v;
+                if (!d.pickRow) n.checked = whenHolds(s, n, d.pick);
+                else if (resolve(s, n, d.field, v)) n.checked = numberOf(v) == static_cast<f64>(n.listIndex);
+                else missingField(s, d.field);
+            } else if (d.widget == WidgetKind::Key) {
+                n.checked = keyShift && d.keyText == "shift";
             }
+            if (!d.opens.empty())
+                for (const Popup& p : s.popups) n.checked |= !p.leaving && p.owner == keyOf(s, static_cast<i32>(i));
         }
         RNode& root = s.nodes[0];
         root.visible = !s.doc.nodes[0].hidden;
@@ -2311,6 +2633,7 @@ struct System::Impl {
         // If the parent is hidden, descendants are hidden too
         for (size_t i = 1; i < s.nodes.size(); ++i)
             if (!s.nodes[static_cast<size_t>(s.nodes[i].parent)].visible) s.nodes[i].visible = false;
+        placePopups(s);
         placeTip(s);
     }
 
@@ -2636,6 +2959,21 @@ struct System::Impl {
                 }
             }
         }
+        if (!d.hsv[0].empty()) {
+            f32 parts[3] = {};
+            for (int i = 0; i < 3; ++i) {
+                Value hv;
+                char* end = nullptr;
+                parts[i] = std::strtof(d.hsv[i].c_str(), &end); // a number, else a field
+                if (*end == '\0') continue;
+                if (resolve(s, n, d.hsv[i], hv)) parts[i] = static_cast<f32>(numberOf(hv));
+                else missingField(s, d.hsv[i]);
+            }
+            const u32 c = hsvToRgba(parts[0], parts[1], parts[2]);
+            if (d.kind == NodeKind::Text) v.textColor = c;
+            else if (d.kind == NodeKind::Image) v.tint = c;
+            else v.fill = PaintKind::Solid, v.fill0 = c, v.fill1 = 0;
+        }
         if (!d.opacityField.empty()) { // opacity binding (fades the subtree)
             Value ov;
             if (resolve(s, n, d.opacityField, ov)) v.opacity *= static_cast<f32>(std::clamp(d.opacityRange.apply(numberOf(ov)), 0.0, 1.0));
@@ -2862,8 +3200,9 @@ struct System::Impl {
     void arrange(Screen& s) {
         for (int pass = 0; pass < 3; ++pass) {
             layout(s, s.rootW, s.rootH);
-            if (rowsReach(s)) break;
-            rebuild(s);
+            const bool settled = widthsSettled(s), reach = rowsReach(s);
+            if (settled && reach) break;
+            if (!reach) rebuild(s);
         }
     }
 
@@ -2893,6 +3232,10 @@ struct System::Impl {
     bool focusable(const Screen& s, i32 i) const {
         const RNode& n = s.nodes[static_cast<size_t>(i)];
         if (!n.visible || n.disabled || inTip(s, i)) return false;
+        if (!s.popups.empty()) {
+            if (!reachable(s, i)) return false;
+            if (const Popup* top = topPopup(s); top && !within(s, *top, i)) return false;
+        }
         if (carry.active && carry.pad) return accepts(s, i) || keyOf(s, i) == carry.from; // where it can go, and back
         const WidgetKind w = s.doc.nodes[n.src].widget;
         return n.draggable || (w != WidgetKind::None && w != WidgetKind::List && w != WidgetKind::Scroll);
@@ -2910,8 +3253,9 @@ struct System::Impl {
     // The point is on the node and no clipping parent hides it there
     static bool covers(const Screen& s, i32 i, f32 x, f32 y) {
         const RNode& n = s.nodes[static_cast<size_t>(i)];
-        if (!n.visible || !n.rect.contains(x, y) || inTip(s, i)) return false;
-        for (i32 a = n.parent; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) {
+        if (!n.visible || !n.rect.contains(x, y) || inTip(s, i) || (!s.popups.empty() && !reachable(s, i))) return false;
+        if (s.isTip[n.src]) return true; // a popup isn't cut by the frames it is written in
+        for (i32 a = n.parent; a >= 0; a = s.isTip[s.nodes[static_cast<size_t>(a)].src] ? -1 : s.nodes[static_cast<size_t>(a)].parent) {
             const RNode& an = s.nodes[static_cast<size_t>(a)];
             const Node& ad = s.doc.nodes[an.src];
             if (ad.clip && !(ad.clipRound ? insideRound(an.rect, ad.visual.radii, x, y) : an.rect.contains(x, y))) return false;
@@ -2936,8 +3280,52 @@ struct System::Impl {
         return -1;
     }
 
+    // The widget of a "radialPick" frame that lies in a direction from its middle, -1: none
+    i32 radialAt(const Screen& s, i32 frame, f32 dx, f32 dy) const {
+        const RNode& f = s.nodes[static_cast<size_t>(frame)];
+        const f32 length = std::sqrt(dx * dx + dy * dy);
+        i32 best = -1;
+        f32 closest = -2.0f;
+        for (i32 c = frame + 1; c < static_cast<i32>(f.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
+            i32 widget = c;
+            while (widget < static_cast<i32>(s.nodes[static_cast<size_t>(c)].end) && !focusable(s, widget)) ++widget;
+            if (widget >= static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) continue;
+            const Rect& r = s.nodes[static_cast<size_t>(c)].rect;
+            const f32 cx = r.x + r.w * 0.5f - f.rect.x - f.rect.w * 0.5f, cy = r.y + r.h * 0.5f - f.rect.y - f.rect.h * 0.5f;
+            const f32 away = std::sqrt(cx * cx + cy * cy);
+            if (away < 1.0f || length <= 0.0f) continue;
+            const f32 same = (cx * dx + cy * dy) / (away * length);
+            if (same > closest) closest = same, best = widget;
+        }
+        return best;
+    }
+
     i32 hit(Screen& s, f32 x, f32 y, bool& blocks) {
         blocks = false;
+        for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
+            const RNode& n = s.nodes[static_cast<size_t>(i)];
+            const Node& d = s.doc.nodes[n.src];
+            if (!d.radialPick || !covers(s, i, x, y)) continue;
+            const f32 dx = x - n.rect.x - n.rect.w * 0.5f, dy = y - n.rect.y - n.rect.h * 0.5f, dead = (d.layout == LayoutKind::Radial ? d.radialRadius : n.rect.w * 0.5f) * 0.25f;
+            if (dx * dx + dy * dy < dead * dead) continue; // in the middle nothing is chosen
+            blocks = true;
+            return radialAt(s, i, dx, dy);
+        }
+        for (size_t p = s.popups.size(); p-- > 0;) { // from the top one down; nothing under them is hit
+            const Popup& o = s.popups[p];
+            if (o.leaving || o.node < 0) continue;
+            blocks = true;
+            bool on = false;
+            for (i32 i = static_cast<i32>(s.nodes[static_cast<size_t>(o.node)].end) - 1; i >= o.node; --i) {
+                if (!covers(s, i, x, y)) continue;
+                on = true;
+                const RNode& n = s.nodes[static_cast<size_t>(i)];
+                const WidgetKind w = s.doc.nodes[n.src].widget;
+                if (w != WidgetKind::None && w != WidgetKind::List && !n.disabled) return i;
+            }
+            if (on || s.doc.nodes[o.src].modal) return -1;
+        }
+        if (blocks) return -1;
         for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
             const RNode& n = s.nodes[static_cast<size_t>(i)];
             if (!covers(s, i, x, y)) continue;
@@ -2994,8 +3382,47 @@ struct System::Impl {
                 setSlider(s, index, numberOf(v) + stepSize * step);
             }
             break;
+        case WidgetKind::Radio:
+            if (resolve(s, n, d.field, v)) {
+                const bool was = n.checked;
+                if (d.pickRow) writeNumber(v, static_cast<f64>(n.listIndex));
+                else if (v.kind == ValueKind::String) *static_cast<std::string*>(v.data) = d.pick.kind == WhenValue::String ? d.pick.text : d.pick.kind == WhenValue::Bool ? (d.pick.number != 0.0 ? "true" : "false") : writtenNumber(d.pick.number);
+                else if (d.pick.kind != WhenValue::String) writeNumber(v, d.pick.number);
+                if (!was) emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+            }
+            break;
+        case WidgetKind::Step:
+            if (resolve(s, n, d.field, v)) {
+                const f64 before = numberOf(v), low = d.stepMin, high = d.stepMax;
+                f64 next = before + static_cast<f64>(d.stepBy);
+                if (d.stepWraps) next = next > high + 1e-6 ? low : next < low - 1e-6 ? high : next;
+                writeNumber(v, std::clamp(next, low, high));
+                if (numberOf(v) != before) emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+            }
+            break;
+        case WidgetKind::Pad: padHeld = padHeld == keyOf(s, index) ? NodeKey{} : keyOf(s, index); break; // then the directions move its point
+        case WidgetKind::Key: pressKey(d); break;
         default: break;
         }
+        if (d.widget != WidgetKind::Button && !d.localSets.empty()) setLocals(s, d);
+        if (d.closes) closeTop(s, d.closesAll);
+        if (!d.opens.empty() && !d.opensAlt) openFrom(s, index);
+    }
+
+    // Puts a pad's point at a share of its box. true if it moved
+    bool setPad(Screen& s, i32 index, f32 x, f32 y) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        bool changed = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            Value v;
+            if (!resolve(s, n, axis ? d.fieldY : d.field, v)) continue;
+            const f64 before = numberOf(v);
+            writeNumber(v, d.padRange[axis * 2] + static_cast<f64>(std::clamp(axis ? y : x, 0.0f, 1.0f)) * (d.padRange[axis * 2 + 1] - d.padRange[axis * 2]));
+            changed |= numberOf(v) != before;
+        }
+        if (changed) emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+        return changed;
     }
 
     bool setSlider(Screen& s, i32 index, f64 value) { // true if the value changed and an action was fired
@@ -3099,6 +3526,7 @@ struct System::Impl {
             RNode& n = s.nodes[i];
             const Node& d = s.doc.nodes[n.src];
             if (d.widget != WidgetKind::Scroll || !n.visible) continue;
+            if (!d.pageField.empty()) syncPage(s, n, d, drag.active && drag.screen == s.id && drag.node == static_cast<i32>(i));
             if (drag.active && drag.screen == s.id && drag.node == static_cast<i32>(i)) continue;
             const f32 most = mostScroll(n, d);
             if (n.gliding) {
@@ -3129,11 +3557,32 @@ struct System::Impl {
         }
     }
 
+    // "pageField": the field follows the area once it rests, the area follows the field when someone else wrote it
+    void syncPage(Screen& s, RNode& n, const Node& d, bool dragged) {
+        const f32 view = viewOf(n, d);
+        Value v;
+        if (view <= 0.0f || n.contentExtent <= 0.0f) return;
+        if (!resolve(s, n, d.pageField, v)) return missingField(s, d.pageField);
+        const i32 wanted = static_cast<i32>(std::lround(numberOf(v)));
+        const auto at = [&](i32 page) { return std::clamp(static_cast<f32>(page) * view, 0.0f, mostScroll(n, d)); };
+        if (n.page < 0) {
+            n.page = std::max(wanted, 0);
+            n.scroll = at(n.page);
+        } else if (wanted != n.page) {
+            n.page = std::max(wanted, 0);
+            n.scrollTarget = at(n.page), n.scrollSpeed = 0.0f;
+            n.gliding = true;
+        } else if (!n.gliding && !dragged && n.scrollSpeed == 0.0f) {
+            const i32 now = static_cast<i32>(std::lround(n.scroll / view));
+            if (now != n.page) writeNumber(v, static_cast<f64>(n.page = now));
+        }
+    }
+
     // The wheel over a point: the innermost scroll area there, or the one around it when it is at its end
     bool wheelScroll(Screen& s, f32 lx, f32 ly, f32 wheel) {
         for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
             const RNode& under = s.nodes[static_cast<size_t>(i)];
-            if (s.doc.nodes[under.src].widget != WidgetKind::Scroll || !under.visible || !under.rect.contains(lx, ly)) continue;
+            if (s.doc.nodes[under.src].widget != WidgetKind::Scroll || !under.visible || !under.rect.contains(lx, ly) || !reachable(s, i)) continue;
             for (i32 a = i; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) {
                 RNode& n = s.nodes[static_cast<size_t>(a)];
                 const Node& d = s.doc.nodes[n.src];
@@ -3156,7 +3605,7 @@ struct System::Impl {
     i32 pressBar(Screen& s, f32 lx, f32 ly) {
         for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i > 0; --i) {
             const RNode& n = s.nodes[static_cast<size_t>(i)];
-            if (!s.doc.nodes[n.src].thumb || !n.visible || n.thumbTarget < 0 || n.parent < 0) continue;
+            if (!s.doc.nodes[n.src].thumb || !n.visible || n.thumbTarget < 0 || n.parent < 0 || !reachable(s, i)) continue;
             RNode& area = s.nodes[static_cast<size_t>(n.thumbTarget)];
             const Node& ad = s.doc.nodes[area.src];
             if (ad.widget != WidgetKind::Scroll) continue;
@@ -3223,13 +3672,14 @@ struct System::Impl {
     // A finger on a scroll area: past kDragStart it scrolls the area and the press it started (a button under the finger) is
     // dropped, so a drag never clicks. Sliders keep their drag
     void touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken, f32 dt) {
-        if (clicked && mouseHere && hitNode >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget == WidgetKind::Slider) return;
+        if (clicked && mouseHere && hitNode >= 0)
+            if (const WidgetKind w = s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget; w == WidgetKind::Slider || w == WidgetKind::Pad) return;
         if (clicked && mouseHere) {
             drag = {};
             for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) { // the innermost scroll area under the finger
                 RNode& n = s.nodes[static_cast<size_t>(i)];
                 const Node& d = s.doc.nodes[n.src];
-                if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly)) continue;
+                if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly) || !reachable(s, i)) continue;
                 const f32 at = d.scrollHorizontal ? lx : ly;
                 drag = {s.id, i, at, n.scroll, false, at, 0.0f};
                 n.scrollSpeed = 0.0f; // a finger stops what it touches
@@ -3324,6 +3774,7 @@ struct System::Impl {
         if (in.altPressed) {
             const Gesture alt = Gesture::Alt;
             fire(gestureAt(in, &alt), alt);
+            openMenu(in);
         }
         if (in.pinch != 1.0f && in.pinch > 0.0f) {
             const Gesture pinch = Gesture::Pinch;
@@ -3361,6 +3812,19 @@ struct System::Impl {
         gesture = {};
     }
 
+    // The right button on a node with "opens <frame> ... alt", or in one
+    void openMenu(const FrameInput& in) {
+        for (Screen* sp : order) {
+            Screen& s = *sp;
+            const f32 x = (in.mouseX - s.originX) / s.scale, y = (in.mouseY - s.originY) / s.scale;
+            pressOutside(s, x, y);
+            bool covered = false;
+            const i32 i = nodeAt(s, x, y, covered, [&](i32 k) { return s.doc.nodes[s.nodes[static_cast<size_t>(k)].src].opensAlt; });
+            if (i >= 0) return openFrom(s, i);
+            if (covered) return;
+        }
+    }
+
     // ---- Drag and drop
 
     void dropHere(Screen& s, i32 index) {
@@ -3396,7 +3860,7 @@ struct System::Impl {
                 if (i >= 0) {
                     // A slider or text input inside it keeps its own drag
                     const WidgetKind w = s.pressed >= 0 ? s.doc.nodes[s.nodes[static_cast<size_t>(s.pressed)].src].widget : WidgetKind::None;
-                    if (w == WidgetKind::Slider || w == WidgetKind::TextInput) break;
+                    if (w == WidgetKind::Slider || w == WidgetKind::TextInput || w == WidgetKind::Pad) break;
                     pickUp(s, i, false);
                     carry.startX = in.mouseX, carry.startY = in.mouseY;
                     carry.grabX = lx - s.nodes[static_cast<size_t>(i)].rect.x, carry.grabY = ly - s.nodes[static_cast<size_t>(i)].rect.y;
@@ -3511,6 +3975,14 @@ struct System::Impl {
                 carry = {};
                 break;
             }
+            if (in.back && padHeld.screen == s.id) {
+                padHeld = {};
+                break;
+            }
+            if (in.back && topPopup(s)) {
+                closeTop(s, false);
+                break;
+            }
             if (in.back && !s.doc.backAction.empty()) {
                 Action back;
                 back.name = s.doc.backAction;
@@ -3522,7 +3994,20 @@ struct System::Impl {
             if (!any) continue;
             for (int dir = 0; dir < 4; ++dir)
                 if (dirs[dir]) stepFocus(s, dir);
+            if (in.stickX * in.stickX + in.stickY * in.stickY > 0.25f)
+                for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
+                    const RNode& n = s.nodes[static_cast<size_t>(i)];
+                    if (!s.doc.nodes[n.src].radialPick || !n.visible || !reachable(s, i)) continue;
+                    if (const i32 at = radialAt(s, i, in.stickX, in.stickY); at >= 0) s.focus = at, focusVisible = true;
+                    break;
+                }
             if (in.tab) tabFocus(s, in.tab);
+            if (in.pick && s.focus >= 0 && focusable(s, s.focus) && !s.nodes[static_cast<size_t>(s.focus)].draggable &&
+                s.doc.nodes[s.nodes[static_cast<size_t>(s.focus)].src].opensAlt) {
+                focusVisible = true;
+                openFrom(s, s.focus);
+                break;
+            }
             if ((in.confirm || in.pick) && s.focus >= 0 && focusable(s, s.focus)) {
                 focusVisible = true;
                 const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
@@ -3582,6 +4067,8 @@ struct System::Impl {
         const bool down = mouse && in.mouseDown;
         const bool clicked = mouse && in.mousePressed;
         if (mouse && in.mouseMoved) focusVisible = false;
+        if (mouse) pointerNowX = mx, pointerNowY = my;
+        if (clicked) padHeld = {};
 
         if (clicked) {
             const bool again = time - clickAt <= kDoublePress && std::fabs(mx - clickX) + std::fabs(my - clickY) < 8.0f;
@@ -3593,6 +4080,14 @@ struct System::Impl {
         for (const Screen& s : screens) anyEditing |= s.editing >= 0;
         if (!anyEditing) edit.at = {};
         gestures(in, clicked, down, step);
+        bool onKey = false; // a press on an on-screen key leaves the text input as it is
+        if (clicked && anyEditing)
+            for (Screen* sp : order) {
+                bool covered = false;
+                const i32 h = hit(*sp, (mx - sp->originX) / sp->scale, (my - sp->originY) / sp->scale, covered);
+                if (h >= 0) onKey = sp->doc.nodes[sp->nodes[static_cast<size_t>(h)].src].widget == WidgetKind::Key;
+                if (h >= 0 || covered) break;
+            }
 
         bool mouseTaken = false;
         for (Screen* sp : order) {
@@ -3611,10 +4106,11 @@ struct System::Impl {
             }
             if (blocks) mouseTaken = true;
             s.hover = h;
-            if (clicked && s.editing >= 0 && h != s.editing) s.editing = -1; // clicking elsewhere stops typing
+            if (clicked && mouseHere && pressOutside(s, lx, ly)) mouseTaken = true;
+            if (clicked && !onKey && s.editing >= 0 && h != s.editing) s.editing = -1; // clicking elsewhere stops typing
             if (clicked && h >= 0) {
                 s.pressed = h;
-                if (focusable(s, h)) s.focus = h;
+                if (!onKey && focusable(s, h)) s.focus = h;
                 const Node& hd = s.doc.nodes[s.nodes[static_cast<size_t>(h)].src];
                 pressHeld = 0.0f, repeatAt = hd.repeatDelay, repeats = 0;
                 if (hd.widget == WidgetKind::TextInput && !in.touch) pointText(s, h, lx, ly, in.shift, clicks); // a finger may be scrolling: at its end
@@ -3627,13 +4123,17 @@ struct System::Impl {
                     const f64 t = std::clamp((lx - r.x) / std::max(r.w, 1.0f), 0.0f, 1.0f);
                     if (setSlider(s, s.pressed, pd.sliderMin + t * (pd.sliderMax - pd.sliderMin))) actions.back().dragging = true;
                 }
+                if (pd.widget == WidgetKind::Pad && down) {
+                    const Rect r = s.nodes[static_cast<size_t>(s.pressed)].rect;
+                    if (setPad(s, s.pressed, (lx - r.x) / std::max(r.w, 1.0f), (ly - r.y) / std::max(r.h, 1.0f))) actions.back().dragging = true;
+                }
                 if (pd.widget == WidgetKind::TextInput && down && edit.selecting && s.editing == s.pressed && !clicked) {
                     const f64 touched = edit.touched;
                     const size_t was = edit.caret;
                     pointText(s, s.pressed, lx, ly, true, 1);
                     if (edit.caret == was) edit.touched = touched;
                 }
-                if (pd.widget == WidgetKind::Button && pd.repeat && down && s.pressed == h) {
+                if ((pd.widget == WidgetKind::Button || pd.widget == WidgetKind::Step || pd.widget == WidgetKind::Key) && pd.repeat && down && s.pressed == h) {
                     pressHeld += step;
                     for (; pressHeld >= repeatAt && repeats < 100000; ++repeats) {
                         activate(s, h);
@@ -3642,7 +4142,7 @@ struct System::Impl {
                     }
                 }
                 if (!down) {
-                    if (pd.widget == WidgetKind::Slider) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
+                    if (pd.widget == WidgetKind::Slider || pd.widget == WidgetKind::Pad) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
                     else if (s.pressed == h && pd.widget == WidgetKind::TextInput && in.touch) pointText(s, h, lx, ly, false, clicks);
                     else if (s.pressed == h && !(pd.repeat && repeats > 0)) activate(s, h);
                     edit.selecting = false;
@@ -3669,7 +4169,7 @@ struct System::Impl {
         // Keyboard/gamepad: the topmost screen with a focusable widget that listens to the player
         holds.resize(std::max<size_t>(holds.size(), count));
         for (u32 p = 0; p < count; ++p)
-            if (players[p].navigation && !(p == 0 && typing)) navigate(players[p], static_cast<i32>(p), step);
+            if (players[p].navigation && !(p == 0 && typing && !keysShown())) navigate(players[p], static_cast<i32>(p), step);
         actingPlayer = 0;
         for (Screen& s : screens) s.fresh = false;
         updateTip(in, clicked, step);
@@ -3680,10 +4180,12 @@ struct System::Impl {
             for (size_t i = 0; i < s.nodes.size(); ++i) {
                 RNode& n = s.nodes[i];
                 const Node& d = s.doc.nodes[n.src];
-                if (s.isTip[n.src] && static_cast<i32>(i) != s.tip) {
+                if (apart(s, static_cast<i32>(i))) {
                     i = n.end - 1;
                     continue;
                 }
+                bool leaving = s.closing; // with its screen or its popup
+                for (const Popup& p : s.popups) leaving |= p.leaving && within(s, p, static_cast<i32>(i));
                 if (!n.visible) {
                     if (!n.playing.empty()) advanceAnimation(n, {}, 0.0f); // starts over when it shows again
                     n.motion.placed = false;
@@ -3708,7 +4210,7 @@ struct System::Impl {
                 n.wasWanted = want;
                 bool target[static_cast<int>(State::Count)] = {
                     true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
-                    s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing,
+                    s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || leaving,
                     carry.active && carry.from == keyOf(s, static_cast<i32>(i)), carry.active && carry.over == keyOf(s, static_cast<i32>(i))};
                 for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
                 if (d.widget == WidgetKind::TextInput)
@@ -3788,6 +4290,13 @@ struct System::Impl {
         const WidgetKind w = s.doc.nodes[s.nodes[static_cast<size_t>(s.focus)].src].widget;
         if (dir >= 2 && (w == WidgetKind::Slider || w == WidgetKind::Select)) {
             activate(s, s.focus, dir == 2 ? -1 : 1);
+            return;
+        }
+        if (padHeld && padHeld == keyOf(s, s.focus)) { // a pad taken hold of with confirm
+            const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
+            const Node& d = s.doc.nodes[n.src];
+            const f32 x = padShare(s, n, d, 0), y = padShare(s, n, d, 1);
+            setPad(s, s.focus, x + (dir == 2 ? -0.05f : dir == 3 ? 0.05f : 0.0f), y + (dir == 0 ? -0.05f : dir == 1 ? 0.05f : 0.0f));
             return;
         }
         const i32 next = neighbor(s, s.focus, dir);
@@ -4132,6 +4641,14 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
     std::copy(viewport.safe, viewport.safe + 4, m->viewSafe);
     for (Screen& s : m->screens) m->placeOrigin(s);
     m->update(players, count, dt);
+    if (isOpen(m->toastScreen) && (m->toastLeft -= dt) <= 0.0) close(m->toastScreen);
+    if (!m->toasts.empty() && !m->find(m->toastScreen)) { // the one before is gone, its "on hide" look too
+        const Impl::Toast next = m->toasts.front();
+        m->toasts.erase(m->toasts.begin());
+        m->toastScreen = open(next.path, next.layer);
+        m->toastLeft = next.seconds;
+        if (next.vm.data) bind(m->toastScreen, next.vm);
+    }
     m->world.clear();
 }
 
@@ -4203,6 +4720,21 @@ const std::vector<Quad>& System::render() {
             const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
             const f32* clip = s->hasPart ? part : noClip;
             if (s->nodes[0].visible) m->emitNode(*s, 0, 1.0f, clip);
+            for (const Popup& p : s->popups) {
+                if (p.node < 0 || !s->nodes[static_cast<size_t>(p.node)].visible) continue;
+                const Node& pd = s->doc.nodes[p.src];
+                if (pd.modal) { // over what is behind it, fading with it
+                    const RNode& pn = s->nodes[static_cast<size_t>(p.node)];
+                    const bool states = s->stateIndex[pn.src] >= 0;
+                    const f32 share = states ? (1.0f - pn.mix[static_cast<int>(State::Show)]) * (1.0f - pn.mix[static_cast<int>(State::Hide)]) : 1.0f;
+                    Quad q;
+                    q.rect[0] = s->originX, q.rect[1] = s->originY, q.rect[2] = s->rootW * s->scale, q.rect[3] = s->rootH * s->scale;
+                    std::memcpy(q.clip, clip, sizeof(q.clip));
+                    q.color0 = withAlpha(m->theme.color(pd.shade, 0u), share);
+                    if (q.color0 >> 24) m->quads.push_back(q), m->quadBoxes.push_back(static_cast<u32>(p.node));
+                }
+                m->emitNode(*s, p.node, 1.0f, clip);
+            }
             if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) m->emitNode(*s, s->tip, 1.0f, clip);
         }
         m->emitCarried();
@@ -4409,6 +4941,73 @@ bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth)
     if (found < 0) return false;
     m->scrollIntoView(*s, found, smooth);
     return true;
+}
+
+bool System::openPopup(ScreenId screen, const std::string& frame, const std::string& byNode) {
+    Screen* s = m->find(screen);
+    if (!s) return false;
+    if (s->rebuild) m->prepare(*s);
+    const i32 src = m->docNode(*s, frame);
+    if (src < 0 || !s->isTip[static_cast<size_t>(src)]) return false;
+    i32 owner = -1;
+    if (!byNode.empty()) {
+        size_t skip = 0;
+        const std::string_view name = numbered(byNode, skip);
+        for (size_t i = 0; i < s->nodes.size() && owner < 0; ++i)
+            if (s->doc.nodes[s->nodes[i].src].name == name && skip-- == 0) owner = static_cast<i32>(i);
+        if (owner < 0) return false;
+    }
+    m->openPopup(*s, owner, static_cast<u32>(src), owner < 0 ? PopupSide::Center : PopupSide::Below, 0.0f, 0.0f);
+    return true;
+}
+void System::closePopup(ScreenId screen, bool all) {
+    if (Screen* s = m->find(screen)) m->closeTop(*s, all);
+}
+std::string System::openedPopup(ScreenId screen) const {
+    const Screen* s = m->find(screen);
+    const Popup* p = s ? m->topPopup(*s) : nullptr;
+    return p ? s->doc.nodes[p->src].name : std::string();
+}
+void System::toast(const std::string& uiPath, f64 seconds, Model viewModel, i32 layer) { m->toasts.push_back({uiPath, seconds, viewModel, layer}); }
+
+void System::setPreviewPopup(ScreenId screen, i32 node) {
+    Screen* s = m->find(screen);
+    if (!s) return;
+    if (s->rebuild) m->prepare(*s);
+    while (node >= 0 && static_cast<size_t>(node) < s->doc.nodes.size() && !s->isTip[static_cast<size_t>(node)]) node = s->doc.nodes[static_cast<size_t>(node)].parent;
+    if (node >= 0 && static_cast<size_t>(node) >= s->doc.nodes.size()) node = -1;
+    bool there = false;
+    for (size_t p = s->popups.size(); p-- > 0;) {
+        if (!s->popups[p].preview) continue;
+        if (static_cast<i32>(s->popups[p].src) == node) there = true;
+        else s->popups.erase(s->popups.begin() + static_cast<std::ptrdiff_t>(p));
+    }
+    if (node < 0 || there) return;
+    const Node& frame = s->doc.nodes[static_cast<size_t>(node)];
+    i32 owner = -1;
+    for (size_t i = 0; i < s->nodes.size() && owner < 0; ++i)
+        if (s->doc.nodes[s->nodes[i].src].opens == frame.name && s->nodes[i].visible) owner = static_cast<i32>(i);
+    PopupSide side = owner >= 0 ? s->doc.nodes[s->nodes[static_cast<size_t>(owner)].src].opensAt : PopupSide::Center;
+    if (side == PopupSide::Pointer) side = PopupSide::Below;
+    m->openPopup(*s, owner, static_cast<u32>(node), side, 0.0f, 0.0f);
+    if (!s->popups.empty()) s->popups.back().preview = true, s->popups.back().focuses = false;
+}
+
+u32 hsvToRgba(f32 hue, f32 saturation, f32 value, f32 alpha) {
+    const f32 h = std::fmod(std::fmod(hue, 360.0f) + 360.0f, 360.0f) / 60.0f, s = std::clamp(saturation, 0.0f, 1.0f), v = std::clamp(value, 0.0f, 1.0f);
+    const auto part = [&](f32 n) {
+        const f32 k = std::fmod(n + h, 6.0f);
+        return static_cast<u8>(std::lround((v - v * s * std::clamp(std::min(k, 4.0f - k), 0.0f, 1.0f)) * 255.0f));
+    };
+    return rgba(part(5.0f), part(3.0f), part(1.0f), static_cast<u8>(std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f)));
+}
+void rgbaToHsv(u32 color, f32& hue, f32& saturation, f32& value) {
+    const f32 r = static_cast<f32>(color & 0xFF) / 255.0f, g = static_cast<f32>((color >> 8) & 0xFF) / 255.0f, b = static_cast<f32>((color >> 16) & 0xFF) / 255.0f;
+    const f32 most = std::max({r, g, b}), span = most - std::min({r, g, b});
+    value = most;
+    saturation = most > 0.0f ? span / most : 0.0f;
+    if (span <= 0.0f) return; // grey: the hue stays what it was
+    hue = 60.0f * (most == r ? std::fmod((g - b) / span + 6.0f, 6.0f) : most == g ? (b - r) / span + 2.0f : (r - g) / span + 4.0f);
 }
 
 bool System::local(ScreenId screen, const std::string& name, Value& out) {

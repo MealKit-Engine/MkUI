@@ -56,13 +56,15 @@ class Host;
 
 enum class NodeKind : u8 { Frame, Text, Image };
 enum class SizeMode : u8 { Fixed, Hug, Fill };
-enum class LayoutKind : u8 { None, Flex, Grid };
+enum class LayoutKind : u8 { None, Flex, Grid, Radial };
 enum class TrackKind : u8 { Fixed, Flex, Percent, Auto };
 enum class Justify : u8 { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
 enum class Align : u8 { Auto, Start, Center, End, Stretch };
 enum class Constraint : u8 { Start, End, Both, Center, Scale }; // horizontal: left/right/leftright/center/scale
 enum class PaintKind : u8 { None, Solid, Linear, Radial };
-enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput };
+enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key };
+// Where a popup opens: beside the node that opened it (the other side when there is no room), at the pointer, or in the middle of the screen
+enum class PopupSide : u8 { Below, Above, Left, Right, Pointer, Center };
 enum class TextAlign : u8 { Left, Center, Right };
 enum class VerticalAlign : u8 { Top, Center, Bottom };
 enum class WrapMode : u8 { Word, Syllable, None };
@@ -290,6 +292,13 @@ struct Node {
     bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
     std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
     bool invert = false;     // "blend invert": the node's own shape, picture or text turns what is behind it to its negative (white: all of it)
+    bool hasVisibleWhen = false; // "visible {field} [<op> <value>]"
+    WhenRule visibleWhen;
+    f32 radialRadius = 100.0f, radialStart = 0.0f, radialSweep = 360.0f; // "layout radial <radius> [<start> <sweep>]": degrees clockwise from the top
+    std::string widthGroup;  // "sameWidth <group>": as wide as the widest of the group on the screen (the cells of a table's column)
+    std::string indentField; // "indent <field> <units>": the left edge moves in by field times units (the rows of a tree)
+    f32 indentUnits = 0.0f;
+    std::string hsv[3];      // "fillHsv <h> <s> <v>": fields or numbers; h 0 to 360, s and v 0 to 1
     bool safeArea = false;   // children are laid out inside what the screen shows safely (notch, TV edge); the node itself still fills
     bool bleed = false;      // a child of a safeArea node (outside its layout) that goes to the edges all the same: a background
     std::vector<AtRule> ats; // see applyAtRules
@@ -399,6 +408,22 @@ struct Node {
     ScrollSnap scrollSnap = ScrollSnap::None;
     f32 snapSize = 0.0f;
     std::string refreshAction;        // "refresh <action>": pulling the start of a scrollBounce area far and letting go
+    std::string pageField;            // "pageField <field>": the page (from 0) a scroll area is on, both ways: writing it scrolls there
+    WhenRule pick;                    // "radio <field> <value|row>": what a press writes; checked while the field has it
+    bool pickRow = false;             // the value is the row's number in its list
+    f32 stepBy = 1.0f, stepMin = -1e9f, stepMax = 1e9f; // "step <field> <amount> [<min> <max>] [wrap]"
+    bool stepWraps = false;
+    std::string fieldY;               // "pad <field x> <field y>": a point dragged in a box
+    f32 padRange[4] = {0, 1, 0, 1};   // "padRange <left> <right> <top> <bottom>"
+    std::string keyText, keyShifted;  // "typeKey <text> [with shift]": a key of an on-screen keyboard, for the text input being typed in
+    std::string opens;                // "opens <frame> [side] [alt]": a press (alt: the right button) shows that frame as a popup
+    PopupSide opensAt = PopupSide::Below;
+    bool opensAlt = false;
+    bool closes = false, closesAll = false; // "closes [all]": a press closes the popup it is in
+    bool popup = false;               // "popup": only shows when opened (System::openPopup; a frame some "opens" names is one anyway)
+    bool modal = false;               // "modal [color]": a popup that a press outside doesn't close; the color covers what is behind it
+    ColorValue shade;
+    bool radialPick = false;          // "radialPick": the pointer or stick chooses among the children by its direction from the middle
     bool scrollHorizontal = false;
     bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
     std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused

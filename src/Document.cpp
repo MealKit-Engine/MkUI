@@ -232,7 +232,7 @@ std::string mergeKey(const std::string& line) {
         for (const char* name : kTransitionPropNames)
             if (t[1] == name) return "transition " + t[1];
     if (k == "key" || k == "content") return "text";
-    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput"})
+    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput", "radio", "step", "pad", "typeKey"})
         if (k == w) return "widget";
     return k;
 }
@@ -639,13 +639,13 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
-    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
-    "constraints", "content", "disabled", "drag", "drop", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
-    "gap", "gesture", "gradientField", "hidden", "id", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
-    "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "multiline", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "padding", "moveTransition", "countUp", "play", "playDelay", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
-    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
-    "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip",
+    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
+    "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
+    "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
+    "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "modal", "multiline", "offsetField", "on", "opacity", "opens", "opacityField", "outline", "outlineColorField", "outlineField",
+    "overflow", "pad", "padding", "padRange", "pageField", "popup", "radialPick", "radio", "moveTransition", "countUp", "play", "playDelay", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "sameWidth", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
+    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "step", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
+    "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip", "typeKey",
     "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
 
 size_t editDistance(const std::string& a, const std::string& b) {
@@ -1012,6 +1012,25 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "justifyItems") return (args == 1 && parseAlign(t[1], n.justifyItems)) || fail("start|center|end|stretch");
     if (k == "justifySelf") return (args == 1 && parseAlign(t[1], n.justifySelf)) || fail("auto|start|center|end|stretch");
     if (k == "id") return args == 1 ? (n.id = t[1], true) : fail("id <penpot shape id>");
+    if (k == "layout" && args >= 1 && t[1] == "radial") {
+        n.radialStart = 0.0f, n.radialSweep = 360.0f;
+        if ((args != 2 && args != 4) || !num(2, n.radialRadius) || (args == 4 && (!num(3, n.radialStart) || !num(4, n.radialSweep))))
+            return fail("layout radial <radius> [<start degrees> <sweep degrees>]");
+        n.layout = LayoutKind::Radial;
+        return true;
+    }
+    if (k == "radialPick") return args == 0 ? (n.radialPick = true) : fail("radialPick takes no arguments");
+    if (k == "sameWidth") return args == 1 ? (n.widthGroup = t[1], true) : fail("sameWidth <group>");
+    if (k == "indent") {
+        if (args != 2 || !num(2, n.indentUnits)) return fail("indent <field> <units>");
+        n.indentField = t[1];
+        return true;
+    }
+    if (k == "fillHsv") {
+        if (args != 3) return fail("fillHsv <hue> <saturation> <value> (fields or numbers)");
+        for (size_t i = 0; i < 3; ++i) n.hsv[i] = t[i + 1];
+        return true;
+    }
     if (k == "layout") {
         if (args < 1 || (t[1] != "row" && t[1] != "column")) return fail("layout row|column [reverse] [wrap] or layout grid [row|column]");
         n.layout = LayoutKind::Flex;
@@ -1150,7 +1169,20 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     // Bindings
-    if (k == "visible") return args == 1 ? (n.visibleField = t[1], true) : fail("visible <field>");
+    if (k == "visible") {
+        if (args >= 1 && t[1][0] == '{') {
+            const char* usage = "visible <field> | visible {field} <op> <value>";
+            WhenRule rule;
+            if (parseCondition(t, 1, rule, &usage) != t.size()) return fail(usage);
+            n.visibleWhen = std::move(rule);
+            n.visibleField.clear();
+            return n.hasVisibleWhen = true;
+        }
+        if (args != 1) return fail("visible <field> | visible {field} <op> <value>");
+        n.visibleField = t[1];
+        n.hasVisibleWhen = false;
+        return true;
+    }
     if (k == "disabled") return args == 1 ? (n.disabledField = t[1], true) : fail("disabled <field>");
     auto rangedField = [&](std::string& field, FieldRange& range, const char* usage) {
         if (args == 1) {
@@ -1239,6 +1271,77 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 3) n.action = t[3];
         return true;
     }
+    if (k == "radio") {
+        if (args < 2 || args > 3) return fail("radio <field> <value|row> [action]");
+        n.widget = WidgetKind::Radio;
+        n.pick = {};
+        n.pick.field = n.field = t[1];
+        n.pick.cmp = Cmp::Eq;
+        n.pickRow = t[2] == "row";
+        readLocal(t[2], n.pick.kind, n.pick.number, n.pick.text);
+        if (args == 3) n.action = t[3];
+        return true;
+    }
+    if (k == "step") {
+        const char* usage = "step <field> <amount> [<min> <max>] [wrap]";
+        const bool wraps = args >= 1 && t.back() == "wrap";
+        const size_t numbers = args - (wraps ? 1 : 0);
+        n.stepMin = -1e9f, n.stepMax = 1e9f;
+        if ((numbers != 2 && numbers != 4) || !num(2, n.stepBy) || (numbers == 4 && (!num(3, n.stepMin) || !num(4, n.stepMax) || n.stepMin > n.stepMax))) return fail(usage);
+        if (wraps && numbers != 4) return fail("wrap needs a minimum and a maximum");
+        n.widget = WidgetKind::Step;
+        n.field = t[1];
+        n.stepWraps = wraps;
+        return true;
+    }
+    if (k == "pad") {
+        if (args < 2 || args > 3) return fail("pad <field x> <field y> [action]");
+        n.widget = WidgetKind::Pad;
+        n.field = t[1], n.fieldY = t[2];
+        if (args == 3) n.action = t[3];
+        return true;
+    }
+    if (k == "padRange") {
+        for (size_t i = 0; i < 4; ++i)
+            if (args != 4 || !num(i + 1, n.padRange[i])) return fail("padRange <left> <right> <top> <bottom>");
+        return true;
+    }
+    if (k == "typeKey") {
+        if (args < 1 || args > 2) return fail("typeKey <text|space|backspace|enter|left|right|shift|close> [with shift]");
+        n.widget = WidgetKind::Key;
+        n.keyText = t[1];
+        n.keyShifted = args == 2 ? t[2] : std::string();
+        return true;
+    }
+    if (k == "opens") {
+        static const char* sides[] = {"below", "above", "left", "right", "pointer", "center"};
+        if (args < 1) return fail("opens <frame> [below|above|left|right|pointer|center] [alt]");
+        n.opens = t[1];
+        n.opensAt = PopupSide::Below;
+        n.opensAlt = false;
+        for (size_t i = 2; i < t.size(); ++i) {
+            size_t side = 0;
+            while (side < std::size(sides) && t[i] != sides[side]) ++side;
+            if (side < std::size(sides)) n.opensAt = static_cast<PopupSide>(side);
+            else if (t[i] == "alt") n.opensAlt = true;
+            else return fail("opens <frame> [below|above|left|right|pointer|center] [alt]");
+        }
+        if (!n.opensAlt && n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        return true;
+    }
+    if (k == "closes") {
+        if (args > 1 || (args == 1 && t[1] != "all")) return fail("closes [all]");
+        n.closes = true;
+        n.closesAll = args == 1;
+        if (n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        return true;
+    }
+    if (k == "popup") return args == 0 ? (n.popup = true) : fail("popup takes no arguments");
+    if (k == "modal") {
+        if (args > 1 || (args == 1 && !parseColor(t[1], n.shade))) return fail("modal [color]");
+        return n.popup = n.modal = true;
+    }
+    if (k == "pageField") return args == 1 ? (n.pageField = t[1], true) : fail("pageField <field>");
     if (k == "textInput") { // text node: edits a view model string field. Action on Enter ("submit" if empty)
         if (args < 1 || args > 2) return fail("textInput <field> [action]");
         if (n.kind != NodeKind::Text) return fail("textInput is for text nodes");

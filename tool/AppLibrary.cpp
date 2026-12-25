@@ -11,7 +11,7 @@ bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme) {
     std::string v;
     auto get = [&](const SourceNode& at, const char* key, std::string& out) { return getStyledProperty(at, key, doc, theme, out); };
     if (n.kind != "frame" || !get(n, "layout", v)) return false;
-    for (const char* w : {"button", "toggle", "slider", "select", "list"})
+    for (const char* w : {"button", "toggle", "slider", "select", "list", "radio", "step", "pad", "typeKey"})
         if (get(n, w, v)) return false;
     for (const SourceNode& c : n.children)
         for (const char* w : {"toggle", "textInput", "widthRatio", "select"})

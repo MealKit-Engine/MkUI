@@ -372,6 +372,10 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                               {"slider", tr("Slider (float field)"), "value01 0 1 0.01", false},
                               {"list", tr("List (repeats the first child)"), "items", false},
                               {"scroll", tr("Scroll area"), "", false},
+                              {"radio", tr("Radio or tab (one of several values)"), "tab 0", false},
+                              {"step", tr("Stepper (adds to a number field)"), "count 1 0 10", false},
+                              {"pad", tr("Pad (a point dragged in a box)"), "x01 y01", false},
+                              {"typeKey", tr("Key of an on-screen keyboard"), "a", false},
                               {"textInput", tr("Text input (string field)"), "text", true}};
         int current = -1;
         std::string line;
@@ -401,6 +405,10 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             else if (key == "toggle" || key == "textInput") names = {"Field", "Action (optional)"};
             else if (key == "slider") names = {"Field", "Minimum", "Maximum", "Step", "Action (optional)"};
             else if (key == "list") names = {"Field"};
+            else if (key == "radio") names = {"Field", "Value (or row)", "Action (optional)"};
+            else if (key == "step") names = {"Field", "Amount", "Minimum", "Maximum", "wrap or empty"};
+            else if (key == "pad") names = {"Field across", "Field down", "Action (optional)"};
+            else if (key == "typeKey") names = {"Types", "With Shift (optional)"};
             else if (key == "scroll") names = {"Direction (horizontal or empty)"};
             if (w.size() < names.size()) w.resize(names.size());
             bool edited = false;
@@ -447,7 +455,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                 flag(tr("Several lines"), "multiline", tr("Enter starts a new line. \"multiline submit\" sends on Enter and starts a line on Shift+Enter"));
                 wordsRow(tr("Allowed range"), "inputRange", {tr("Minimum"), tr("Maximum")}, tr("A number outside shows the \"on invalid\" look and Enter does nothing"));
             }
-            if (key == "button") flag(tr("Repeats while held"), "repeat", tr("Sends the action again and again while the button is held down"));
+            if (key == "button" || key == "step" || key == "typeKey") flag(tr("Repeats while held"), "repeat", tr("Sends the action again and again while the button is held down"));
             if (key == "scroll") {
                 flag(tr("Smooth wheel"), "scrollSmooth", tr("The wheel glides instead of jumping"));
                 flag(tr("Bounces at the ends"), "scrollBounce", tr("A finger can pull past the ends; it springs back"));
@@ -460,6 +468,10 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                     if (ImGui::Selectable(tr("Pages"), snap == "pages")) set("scrollSnap", "pages");
                     ImGui::EndCombo();
                 }
+            }
+            if (key == "button" || key == "toggle" || key == "radio") {
+                wordsRow(tr("Opens"), "opens", {tr("Frame"), tr("Side")}, tr("Shows that frame as a popup: below, above, left, right, pointer or center. Add alt for the right button"));
+                flag(tr("Closes its popup"), "closes", tr("A press closes the popup this is in"));
             }
             if (key == "list") {
                 bool lazy = get(node, "virtual", line);

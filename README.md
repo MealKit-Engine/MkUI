@@ -95,6 +95,27 @@ pressing the bar beside it goes a page further. The wheel moves the area around 
 **Several players.** `System::setPlayer(screen, player, part)` gives a screen to one player's input and a part of the display;
 `System::update(players, count, ...)` takes everyone's `FrameInput`, and `Action::player` says who fired it.
 
+**More widgets.** The library of the Designer has a ready one of each.
+
+| Lines | What they do |
+|---|---|
+| `radio <field> <value\|row> [action]` | One of several values: tabs, radio buttons, list rows (`row`: its number). `on checked` while the field has it |
+| `visible {field} <op> <value>` | Shows while the condition holds (a tab's page) |
+| `step <field> <amount> [<min> <max>] [wrap]` | Adds to a number; with `repeat` it goes on while held |
+| `pad <field x> <field y> [action]`, `padRange <left> <right> <top> <bottom>` | A point dragged in a box; a `thumb` inside follows it. With a gamepad, confirm takes hold of it |
+| `opens <frame> [below\|above\|left\|right\|pointer\|center] [alt]` | Shows that frame as a popup over everything (`alt`: with the right button). It has the list row of the node that opened it; `size fill` is as wide as that node |
+| `closes [all]` | A press closes the popup it is in. A press outside and `ui.back` do too |
+| `modal [color]` on the popup | A press outside doesn't close it; the color covers the rest |
+| `popup` | A frame only code opens: `System::openPopup`, `closePopup`, `openedPopup` |
+| `pageField <field>` on a scroll area | The page it is on, both ways (with `scrollSnap pages`: a carousel) |
+| `layout radial <radius> [<start> <sweep>]`, `radialPick` | Children in a circle; the pointer or `FrameInput::stickX/Y` picks by direction |
+| `sameWidth <group>` | As wide as the widest of the group: the columns of a table |
+| `indent <field> <units>` | The left edge moves in by the field: the rows of a tree (a flat list with each row's depth) |
+| `typeKey <text\|space\|backspace\|enter\|left\|right\|shift\|close> [with shift]` | A key of an on-screen keyboard; `{typeKey}` in it is the letter it types now |
+| `fillHsv <h> <s> <v>` | A color from fields or numbers (0 to 360, 0 to 1, 0 to 1) |
+
+`System::toast(path, seconds, model)` shows a screen for some seconds, one after the other.
+
 **Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
 `Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
 `spring(<swings>)` or `steps(<count>)` (no spaces inside).

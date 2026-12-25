@@ -2401,7 +2401,158 @@ void testScreenState() {
     check(b.ui.machineState(b.screen, "door") == "shut" && b.ui.textOf(b.screen, "t") == "shut", "and time takes it back");
 }
 
+void testChoices() {
+    Bench b;
+    b.vm.set("name", "a");
+    b.vm.set("count", 9);
+    b.open("@format ui 1\nlocal tab 0\nboard t 1000 500\n  frame t0\n    pos 0 0\n    size 100 50\n    radio tab 0\n  end\n  frame t1\n    pos 100 0\n    size 100 50\n    radio tab 1 turned\n  end\n"
+           "  frame page\n    pos 0 100\n    size 100 100\n    visible {tab} == 1\n  end\n  frame word\n    pos 200 0\n    size 50 50\n    radio name b\n  end\n"
+           "  frame more\n    pos 300 0\n    size 50 50\n    step count 1 0 10 wrap\n  end\nend\n");
+    check(b.errors().empty() && !b.box("page").visible, "a page of another tab is hidden");
+    b.ui.press(b.screen, "t1");
+    bool turned = false;
+    for (const mkui::Action& a : b.ui.actions()) turned |= a.name == "turned";
+    b.frame();
+    check(turned && b.box("page").visible, "a tab shows its page");
+    b.ui.press(b.screen, "word");
+    mkui::Value v;
+    check(mkui::valueBinder().resolve(b.vm.model(), "name", v) && *static_cast<std::string*>(v.data) == "b", "a radio writes a word");
+    b.ui.press(b.screen, "more");
+    b.ui.press(b.screen, "more");
+    b.frame();
+    check(b.ui.actions().empty(), "actions are of one frame");
+}
+
+void testPopups() {
+    const std::string text = "@format ui 1\nboard t 1000 500\n  navigation\n  back leave\n  frame box\n    pos 100 100\n    size 200 40\n    opens menu\n  end\n"
+                             "  frame under\n    pos 100 160\n    size 200 40\n    button under\n  end\n"
+                             "  frame menu\n    size fill 100\n    layout column\n    fill #222222\n    frame first\n      size fill 50\n      button first\n      closes\n    end\n    frame second\n      size fill 50\n      button second\n    end\n  end\n"
+                             "  frame ask\n    size 300 100\n    modal #00000080\n    frame yes\n      size 100 50\n      closes\n    end\n  end\nend\n";
+    const auto fired = [](Bench& b, const char* name) {
+        for (const mkui::Action& a : b.ui.actions())
+            if (a.name == name) return true;
+        return false;
+    };
+    Bench b;
+    b.open(text);
+    check(b.errors().empty() && b.ui.openedPopup(b.screen).empty() && !b.box("menu").visible, "a popup isn't there at first");
+    b.mouse(150, 120, true, true);
+    b.mouse(150, 120, false);
+    b.frame();
+    const mkui::NodeBox menu = b.box("menu");
+    check(b.ui.openedPopup(b.screen) == "menu" && menu.visible && near(menu.x, 100) && near(menu.y, 144) && near(menu.w, 200), "it opens under its box and is as wide");
+    b.mouse(150, 170, true, true);
+    b.mouse(150, 170, false);
+    check(fired(b, "first") && !fired(b, "under") && b.ui.openedPopup(b.screen).empty(), "a press goes to it, not to what is under it, and closes it");
+    b.ui.openPopup(b.screen, "menu", "box");
+    b.frame();
+    b.mouse(700, 400, true, true);
+    check(b.ui.openedPopup(b.screen).empty(), "a press outside closes it");
+    b.mouse(700, 400, false);
+    b.in.mouse = false, b.in.navigation = true;
+    b.ui.openPopup(b.screen, "ask");
+    const size_t plain = 0;
+    check(b.frame().size() > plain && near(b.box("ask").x, 350) && near(b.box("ask").y, 200), "a dialog is in the middle");
+    b.mouse(10, 10, true, true);
+    b.mouse(10, 10, false);
+    check(b.ui.openedPopup(b.screen) == "ask", "it stays open for a press outside");
+    b.in.mouse = false, b.in.down = true;
+    b.frame();
+    check(b.ui.info(b.screen).focus == "yes", "the focus stays in it");
+    b.in.back = true;
+    b.frame();
+    check(b.ui.openedPopup(b.screen).empty() && !fired(b, "leave"), "back closes it, not the screen");
+    b.in.back = true;
+    b.frame();
+    check(fired(b, "leave"), "the next one is the screen's");
+}
+
+void testPadAndRadial() {
+    Bench b;
+    b.vm.set("x", 0.0f);
+    b.vm.set("y", 0.0f);
+    b.vm.set("page", 0);
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame area\n    pos 0 0\n    size 100 100\n    pad x y\n    padRange 0 10 1 0\n    frame dot\n      size 10 10\n      thumb\n    end\n  end\n"
+           "  frame wheel\n    pos 200 0\n    size 300 300\n    layout radial 100\n    radialPick\n    frame n\n      size 40 40\n      button north\n    end\n    frame e\n      size 40 40\n      button east\n    end\n"
+           "    frame s\n      size 40 40\n      button south\n    end\n    frame w\n      size 40 40\n      button west\n    end\n  end\n"
+           "  frame pages\n    pos 600 0\n    size 200 100\n    scroll horizontal\n    pageField page\n    frame row\n      size hug fill\n      layout row\n      frame p0\n        size 200 100\n      end\n      frame p1\n        size 200 100\n      end\n    end\n  end\nend\n");
+    check(b.errors().empty() && near(b.box("e").x, 430) && near(b.box("e").y, 130) && near(b.box("n").y, 30), "children in a circle, clockwise from the top");
+    b.mouse(50, 25, true, true);
+    b.mouse(50, 25, false);
+    mkui::Value v;
+    check(mkui::valueBinder().resolve(b.vm.model(), "x", v) && near(*static_cast<float*>(v.data), 5) && mkui::valueBinder().resolve(b.vm.model(), "y", v) &&
+              near(*static_cast<float*>(v.data), 0.75f), "a pad writes both fields, in its range");
+    b.frame();
+    check(near(b.box("dot").x, 45) && near(b.box("dot").y, 22.5f), "its thumb follows");
+    b.mouse(490, 160, true, true);
+    b.mouse(490, 160, false);
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "east", "a direction is enough to choose");
+    b.in.mouse = false, b.in.navigation = true, b.in.stickX = 0.1f, b.in.stickY = 0.9f, b.in.confirm = true;
+    b.frame();
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "south", "also with the stick");
+    b.in.stickX = b.in.stickY = 0;
+    b.vm.set("page", 1);
+    for (int i = 0; i < 100; ++i) b.frame();
+    check(near(b.box("p1").x, 600), "the page field scrolls the area");
+}
+
+void testTableAndTree() {
+    Bench b;
+    auto& rows = b.vm.list("rows");
+    rows.resize(2);
+    rows[0].set("w", "short"), rows[0].set("depth", 0);
+    rows[1].set("w", "a much longer name"), rows[1].set("depth", 2);
+    b.open("@format ui 1\nboard t 1000 500\n  frame table\n    size 600 hug\n    layout column\n    list rows\n    frame row\n      size fill 30\n      layout row\n      indent depth 20\n      frame cell\n        size hug 30\n        layout row\n        sameWidth name\n"
+           "        frame inner\n          size 40 30\n          when {depth} == 2 opacity 0.5\n        end\n      end\n      frame next\n        size 10 30\n      end\n    end\n  end\nend\n");
+    check(b.errors().empty() && near(b.box("cell", 0).w, b.box("cell", 1).w), "cells of a column are equally wide");
+    check(near(b.box("row", 0).x, 0) && near(b.box("row", 1).x, 40) && near(b.box("row", 1).w, 560), "a tree row moves in by its depth");
+}
+
+void testScreenKeyboard() {
+    Typist t;
+    t.vm.set("value", "");
+    t.start("  end\n  frame a\n    pos 0 100\n    size 50 50\n    typeKey a\n  end\n  frame up\n    pos 100 100\n    size 50 50\n    typeKey shift\n  end\n  frame back\n    pos 200 100\n    size 50 50\n    typeKey backspace\n");
+    const auto tap = [&](float x) {
+        t.in.mouse = true, t.in.mouseX = x, t.in.mouseY = 125, t.in.mouseDown = t.in.mousePressed = true;
+        t.step();
+        t.in.mouseDown = false;
+        t.step();
+    };
+    tap(25);
+    tap(125);
+    tap(25);
+    tap(25);
+    check(t.typed.editingText() && t.shown() == "aAa", "keys type into the input, Shift for one letter");
+    tap(225);
+    check(t.shown() == "aA", "and take back");
+    float h = 0, s = 0, v = 0;
+    mkui::rgbaToHsv(mkui::hsvToRgba(210, 0.5f, 0.8f), h, s, v);
+    check(std::fabs(h - 210) < 2 && std::fabs(s - 0.5f) < 0.02f && std::fabs(v - 0.8f) < 0.02f && mkui::hsvToRgba(120, 1, 1) == 0xFF00FF00u, "HSV there and back");
+}
+
+void testToast() {
+    Bench b;
+    b.host.files["ui/toast.ui"] = "@format ui 1\nboard toast 1000 500\n  frame box\n    size 100 100\n    fill #FFFFFF\n  end\nend\n";
+    b.open("@format ui 1\nboard t 1000 500\nend\n");
+    b.ui.toast("ui/toast.ui", 1.0);
+    b.ui.toast("ui/toast.ui", 1.0);
+    b.frame();
+    b.frame();
+    check(b.ui.screens().size() == 2, "one toast at a time");
+    b.frame(1.1);
+    check(b.ui.screens().size() == 2, "then the next");
+    b.frame(1.1);
+    b.frame();
+    check(b.ui.screens().size() == 1, "until none is left");
+}
+
 int main() {
+    testChoices();
+    testPopups();
+    testPadAndRadial();
+    testTableAndTree();
+    testScreenKeyboard();
+    testToast();
     testEasings();
     testMotion();
     testScreenState();

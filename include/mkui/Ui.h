@@ -64,6 +64,7 @@ struct FrameInput {
     bool shift = false; // a click extends the selection, Enter starts a line in a "multiline submit" input
     i32 tab = 0;        // Tab: 1 goes to the next widget, -1 (Shift+Tab) to the one before. Also without typing
     bool altPressed = false; // right mouse button ("gesture alt")
+    f32 stickX = 0.0f, stickY = 0.0f; // with navigation: a stick, -1 to 1 (right, down), for "radialPick" frames
     f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
@@ -158,6 +159,10 @@ struct FocusMap {
     std::vector<std::string> problems; // only with navigation: stops out of reach or without a way back, names that don't exist
 };
 
+// For "fillHsv" and pickers: hue 0 to 360, saturation and value 0 to 1
+u32 hsvToRgba(f32 hue, f32 saturation, f32 value, f32 alpha = 1.0f);
+void rgbaToHsv(u32 color, f32& hue, f32& saturation, f32& value);
+
 class System {
 public:
     // host and binder must outlive the system
@@ -212,6 +217,8 @@ public:
     void setDraft(ScreenId screen, const std::string* text);
     // Editor preview: this Document node shows this state as if it were real (node < 0: none)
     void setPreviewState(ScreenId screen, i32 node, State state);
+    // Editor preview: holds the popup around this Document node open, as its "opens" line would show it (node < 0: none)
+    void setPreviewPopup(ScreenId screen, i32 node);
     // Editor timeline: this Document node plays the named animation, stopped at this time (node < 0: none)
     void setPreviewAnimation(ScreenId screen, i32 node, const std::string& animation, f32 seconds);
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
@@ -227,6 +234,12 @@ public:
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);
+    // Shows a "popup" frame of the screen, by a node ("name#k") or in the middle. false when there is no such frame
+    bool openPopup(ScreenId screen, const std::string& frame, const std::string& byNode = {});
+    void closePopup(ScreenId screen, bool all = false); // the top one, or all of them
+    std::string openedPopup(ScreenId screen) const;     // name of the top one (empty: none)
+    // Shows a screen for some seconds, one after the other when several are asked for. It takes no clicks unless it has widgets
+    void toast(const std::string& uiPath, f64 seconds, Model viewModel = {}, i32 layer = 1000);
     // A "local" value of the screen; out points at it, to read and to write. false when the screen has none of that name
     bool local(ScreenId screen, const std::string& name, Value& out);
     // Tells the screen's machines ("go a b on <action>") that something happened, as if one of its nodes had fired the action
