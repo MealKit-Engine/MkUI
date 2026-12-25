@@ -167,6 +167,45 @@ struct Plane { // inside: nx * x + ny * y <= d
 };
 constexpr size_t kMaxPlanes = 4 * 13 + 2;
 
+// Adds what is inside all the planes of the triangles in indices
+void cut(const Plane* planes, size_t count, const std::vector<u32>& indices, DrawList& out) {
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+        DrawVertex now[kMaxPlanes + 4], next[kMaxPlanes + 4];
+        size_t n = 3;
+        bool changed = false;
+        for (size_t i = 0; i < 3; ++i) now[i] = out.vertices[indices[t + i]];
+        for (size_t p = 0; p < count && n; ++p) {
+            const Plane& plane = planes[p];
+            const auto over = [&](const DrawVertex& v) { return plane.nx * v.x + plane.ny * v.y - plane.d; };
+            size_t m = 0;
+            for (size_t i = 0; i < n; ++i) {
+                const DrawVertex &a = now[i], &b = now[(i + 1) % n];
+                const f32 da = over(a), db = over(b);
+                if (da <= 0.0f) next[m++] = a;
+                if ((da <= 0.0f) == (db <= 0.0f)) continue;
+                const f32 k = da / (da - db);
+                next[m++] = {a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.u + (b.u - a.u) * k, a.v + (b.v - a.v) * k,
+                             pack(lerp(unpack(a.color), unpack(b.color), k), 1.0f)};
+                changed = true;
+            }
+            n = m;
+            std::copy(next, next + n, now);
+        }
+        if (n < 3) continue;
+        if (!changed) {
+            out.indices.insert(out.indices.end(), indices.begin() + static_cast<std::ptrdiff_t>(t), indices.begin() + static_cast<std::ptrdiff_t>(t) + 3);
+            continue;
+        }
+        const u32 first = static_cast<u32>(out.vertices.size());
+        out.vertices.insert(out.vertices.end(), now, now + n);
+        for (u32 i = 1; i + 1 < n; ++i) {
+            out.indices.push_back(first);
+            out.indices.push_back(first + i);
+            out.indices.push_back(first + i + 1);
+        }
+    }
+}
+
 // Cuts the triangles from firstIndex on to what one mask leaves: its rounded box, and for a sweep one or two wedges of it
 void clipToMask(const Quad& mask, DrawList& out, size_t firstIndex) {
     const f32 cx = mask.rect[0] + mask.rect[2] * 0.5f, cy = mask.rect[1] + mask.rect[3] * 0.5f;
@@ -203,41 +242,7 @@ void clipToMask(const Quad& mask, DrawList& out, size_t firstIndex) {
             planes[count++] = {-std::cos(a), -std::sin(a), -std::cos(a) * cx - std::sin(a) * cy};
             planes[count++] = {std::cos(b), std::sin(b), std::cos(b) * cx + std::sin(b) * cy};
         }
-        for (size_t t = 0; t + 2 < indices.size(); t += 3) {
-            DrawVertex now[kMaxPlanes + 4], next[kMaxPlanes + 4];
-            size_t n = 3;
-            bool cut = false;
-            for (size_t i = 0; i < 3; ++i) now[i] = out.vertices[indices[t + i]];
-            for (size_t p = 0; p < count && n; ++p) {
-                const Plane& plane = planes[p];
-                const auto over = [&](const DrawVertex& v) { return plane.nx * v.x + plane.ny * v.y - plane.d; };
-                size_t m = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    const DrawVertex &a = now[i], &b = now[(i + 1) % n];
-                    const f32 da = over(a), db = over(b);
-                    if (da <= 0.0f) next[m++] = a;
-                    if ((da <= 0.0f) == (db <= 0.0f)) continue;
-                    const f32 k = da / (da - db);
-                    next[m++] = {a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.u + (b.u - a.u) * k, a.v + (b.v - a.v) * k,
-                                 pack(lerp(unpack(a.color), unpack(b.color), k), 1.0f)};
-                    cut = true;
-                }
-                n = m;
-                std::copy(next, next + n, now);
-            }
-            if (n < 3) continue;
-            if (!cut) {
-                out.indices.insert(out.indices.end(), indices.begin() + static_cast<std::ptrdiff_t>(t), indices.begin() + static_cast<std::ptrdiff_t>(t) + 3);
-                continue;
-            }
-            const u32 first = static_cast<u32>(out.vertices.size());
-            out.vertices.insert(out.vertices.end(), now, now + n);
-            for (u32 i = 1; i + 1 < n; ++i) {
-                out.indices.push_back(first);
-                out.indices.push_back(first + i);
-                out.indices.push_back(first + i + 1);
-            }
-        }
+        cut(planes, count, indices, out);
     }
 }
 
@@ -276,6 +281,69 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         cmd.indexCount = added;
         std::memcpy(cmd.clip, q.clip, sizeof(cmd.clip));
         out.commands.push_back(cmd);
+    }
+}
+
+u32 panelColumns(const PanelDraw& panel) { // about four degrees each
+    return panel.curve > 0.0f ? std::clamp(static_cast<u32>(std::ceil(panel.width / panel.curve * 14.0f)), 1u, 64u) : 1u;
+}
+
+void panelPoint(const PanelDraw& panel, f32 x, f32 y, f32 clip[4]) {
+    f32 z = 0.0f;
+    if (panel.curve > 0.0f) {
+        const f32 a = (x - panel.width * 0.5f) / panel.curve;
+        x = panel.width * 0.5f + std::sin(a) * panel.curve, z = (1.0f - std::cos(a)) * panel.curve;
+    }
+    const f32* t = panel.transform;
+    for (int c = 0; c < 4; ++c) clip[c] = x * t[c] + y * t[4 + c] + z * t[8 + c] + t[12 + c];
+}
+
+void tessellatePanel(const PanelDraw& panel, PanelList& out, f32 grid) {
+    out.vertices.clear(), out.indices.clear(), out.commands.clear();
+    DrawList& flat = out.flat;
+    tessellate(panel.quads, flat);
+    const u32 columns = panelColumns(panel);
+    f32 cellW = columns > 1 ? panel.width / static_cast<f32>(columns) : 0.0f, cellH = 0.0f;
+    if (grid > 0.0f) cellW = cellW > 0.0f ? std::min(cellW, grid) : grid, cellH = grid;
+    std::vector<u32> some;
+    const size_t drawn = flat.indices.size();
+    for (const DrawCommand& c : flat.commands) {
+        DrawCommand made = c;
+        made.firstIndex = static_cast<u32>(flat.indices.size() - drawn);
+        made.clip[0] = made.clip[1] = -1e9f, made.clip[2] = made.clip[3] = 1e9f;
+        for (u32 i = c.firstIndex; i + 2 < c.firstIndex + c.indexCount; i += 3) {
+            f32 lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+            some.clear();
+            for (u32 k = 0; k < 3; ++k) {
+                const DrawVertex& v = flat.vertices[flat.indices[i + k]];
+                some.push_back(flat.indices[i + k]);
+                lo[0] = std::min(lo[0], v.x), lo[1] = std::min(lo[1], v.y), hi[0] = std::max(hi[0], v.x), hi[1] = std::max(hi[1], v.y);
+            }
+            for (int axis = 0; axis < 2; ++axis) lo[axis] = std::max(lo[axis], c.clip[axis]), hi[axis] = std::min(hi[axis], c.clip[axis + 2]);
+            if (lo[0] >= hi[0] || lo[1] >= hi[1]) continue;
+            const auto first = [](f32 v, f32 cell) { return cell > 0.0f ? static_cast<int>(std::floor(v / cell)) : 0; };
+            const auto last = [](f32 v, f32 cell) { return cell > 0.0f ? static_cast<int>(std::ceil(v / cell)) - 1 : 0; };
+            for (int row = first(lo[1], cellH); row <= last(hi[1], cellH); ++row)
+                for (int column = first(lo[0], cellW); column <= last(hi[0], cellW); ++column) {
+                    f32 box[4] = {c.clip[0], c.clip[1], c.clip[2], c.clip[3]};
+                    if (cellW > 0.0f) box[0] = std::max(box[0], static_cast<f32>(column) * cellW), box[2] = std::min(box[2], static_cast<f32>(column + 1) * cellW);
+                    if (cellH > 0.0f) box[1] = std::max(box[1], static_cast<f32>(row) * cellH), box[3] = std::min(box[3], static_cast<f32>(row + 1) * cellH);
+                    const Plane sides[4] = {{-1.0f, 0.0f, -box[0]}, {0.0f, -1.0f, -box[1]}, {1.0f, 0.0f, box[2]}, {0.0f, 1.0f, box[3]}};
+                    cut(sides, 4, some, flat);
+                }
+        }
+        made.indexCount = static_cast<u32>(flat.indices.size() - drawn) - made.firstIndex;
+        if (made.indexCount == 0) continue;
+        if (!out.commands.empty() && out.commands.back().texture == made.texture && out.commands.back().blend == made.blend) out.commands.back().indexCount += made.indexCount;
+        else out.commands.push_back(made);
+    }
+    out.indices.assign(flat.indices.begin() + static_cast<std::ptrdiff_t>(drawn), flat.indices.end());
+    out.vertices.resize(flat.vertices.size());
+    for (size_t i = 0; i < flat.vertices.size(); ++i) {
+        const DrawVertex& v = flat.vertices[i];
+        f32 clip[4];
+        panelPoint(panel, v.x, v.y, clip);
+        out.vertices[i] = {clip[0], clip[1], clip[2], clip[3], v.u, v.v, v.color};
     }
 }
 

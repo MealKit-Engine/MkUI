@@ -48,6 +48,26 @@ struct DrawList {
 void tessellate(const Quad* quads, size_t count, DrawList& out);
 inline void tessellate(const std::vector<Quad>& quads, DrawList& out) { tessellate(quads.data(), quads.size(), out); }
 
+// Panels in the world (System::drawPanel). x to w are clip space: give them to the vertex shader as they are, with the depth test the panel
+// asks for. No command has a clip rect: the triangles are cut to it
+struct PanelVertex {
+    f32 x, y, z, w;
+    f32 u, v;
+    u32 color;
+};
+struct PanelList {
+    std::vector<PanelVertex> vertices;
+    std::vector<u32> indices;
+    std::vector<DrawCommand> commands;
+    DrawList flat; // the same triangles in panel pixels: scratch
+};
+// grid > 0: no triangle is wider or taller than that many panel pixels, for a renderer that can't correct textures for perspective
+void tessellatePanel(const PanelDraw& panel, PanelList& out, f32 grid = 0.0f);
+// A point of the panel (panel pixels) in clip space, the bend included
+void panelPoint(const PanelDraw& panel, f32 x, f32 y, f32 clip[4]);
+// How many columns of 6 vertices shaders/mkui_quad.hlsl's VSPanel needs for each quad of it
+u32 panelColumns(const PanelDraw& panel);
+
 // What a host implements to draw. Override drawQuads to use the SDF shader, or only drawList to get triangles
 class DrawBackend {
 public:

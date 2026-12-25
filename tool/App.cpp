@@ -749,6 +749,7 @@ void App::drawMenu() {
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);
         c.menuItem("Smart guides", m_guides);
+        drawSpaceMenu();
         drawEyesMenu();
         ImGui::Separator();
         m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline"});
@@ -760,6 +761,23 @@ void App::drawMenu() {
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
+}
+
+void App::drawSpaceMenu() {
+    if (!ImGui::BeginMenu(tr("In 3D"), m_ui != nullptr)) return;
+    ImGui::MenuItem(tr("On a panel in the world"), nullptr, &m_space.on);
+    ImGui::SetItemTooltip("%s", tr("Shows the screen as System::drawPanel does. Drag to turn it; with Interact on, the mouse points at it"));
+    ImGui::BeginDisabled(!m_space.on);
+    const float wide = 180.0f * ImGui::GetStyle().FontScaleDpi;
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Turned"), &m_space.yaw, -80.0f, 80.0f, "%.0f°");
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Tipped"), &m_space.pitch, -80.0f, 80.0f, "%.0f°");
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Bent"), &m_space.curve, 0.0f, 170.0f, "%.0f°");
+    if (ImGui::Selectable(tr("Straight ahead"), false, ImGuiSelectableFlags_NoAutoClosePopups)) m_space.yaw = m_space.pitch = 0.0f;
+    ImGui::EndDisabled();
+    ImGui::EndMenu();
 }
 
 void App::applyEyes() {

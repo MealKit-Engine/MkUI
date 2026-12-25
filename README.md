@@ -260,6 +260,28 @@ Two ways (`mkui/Draw.h`):
 
 Or derive from `mkui::DrawBackend` and override `drawQuads` (SDF) or only `drawList` (triangles), then `mkui::draw(ui, backend)`.
 
+### In the world
+
+`System::setCamera(viewProj)` each frame, then between `update` and `render`:
+
+- **Name tags** (they face the player): `drawAt(template, x, y, z, viewModel, options)` with a template of `openWorld`. `TagOptions`:
+  `clampToEdges`, a size that follows the distance (`fullSizeAt`, `minScale`, `maxScale`), fading (`fadeFrom`, `fadeTo`) and the game's
+  own `opacity` (0 behind a wall). `local distance 0`, `local onEdge false` and `local edgeAngle 0` above the board are filled in for
+  each tag: `rotate edgeAngle` on an arrow points to what is off the screen. The near ones are drawn last.
+- **Panels** (a screen on a wall, a tablet, a cockpit): `drawPanel(screen, panel)`. `Panel` has the middle, the directions of right and up,
+  the length of a logical unit, a `curve` around the player, and `twoSided`. Every panel needs a screen of its own; one made with `open` is
+  on the screen again as soon as it isn't drawn on a panel.
+
+After `render()`, `panels()` lists what to draw, from far to near: the quads in the panel's own pixels, and a matrix to clip space. Either
+`VSPanel` / `PSPanel` of `shaders/mkui_quad.hlsl` (6 × `panelColumns(panel)` vertices per quad; sharp from every distance), or
+`tessellatePanel` for triangles with x, y, z, w. Draw them after the world and before the UI, testing the depth buffer when
+`panel.depthTest` says so, without writing to it. Kind 5 (blur) isn't drawn on a panel.
+
+**Pointing.** The mouse points at panels where no screen is in front. A motion controller or the middle of the view sets `FrameInput::ray`,
+`rayOrigin` and `rayDirection` (`mouseDown`, `mousePressed` and `wheel` are its button). Everything works as on the screen: hover, sliders,
+scrolling, dragging. Keys and gamepads go to the panel of `setPanelFocus` first. `castRay` tells how long to draw a laser, `pixelRay` gives the
+ray through a pixel. The Designer shows a screen on a panel with View > In 3D.
+
 ## View models without reflection
 
 `mkui::ValueModel` holds named values, nested models and lists; make the `System` with `mkui::valueBinder()`:

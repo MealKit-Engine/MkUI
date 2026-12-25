@@ -13,6 +13,7 @@
 #include "mkui/Vector.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <cstdio>
@@ -3010,7 +3011,149 @@ void testTextScale() {
 }
 
 
+// A left-handed camera at the origin that looks along +z: 90 degrees across, square pixels in a 2:1 view
+void lookAhead(mkui::System& ui, float x = 0.0f) {
+    const float n = 0.1f, f = 100.0f, d = f / (f - n);
+    const float camera[16] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, d, 1, -x, 0, -n * d, 0};
+    ui.setCamera(camera);
+}
+
+void testPanels() {
+    Bench b;
+    b.vm.set("v", 0.0f);
+    b.host.files["ui/flat.ui"] = "@format ui 1\nboard flat 1000 500\nend\n";
+    b.host.files["ui/p.ui"] = "@format ui 1\nboard p 200 100\n  navigation\n  frame go\n    pos 0 0\n    size 100 100\n    button go\n    fill #FF0000\n  end\n"
+                              "  frame bar\n    pos 100 40\n    size 100 20\n    slider v 0 1 0.01\n    fill #00FF00\n  end\nend\n";
+    const mkui::ScreenId id = b.ui.openWorld("ui/p.ui");
+    b.ui.bind(id, b.vm.model());
+    mkui::Panel p;
+    p.center[2] = 2.0f, p.unit = 0.01f; // 2 x 1 of the world, 2 in front: from x 250 to 750 and y 0 to 500 / 2
+    const auto step = [&] {
+        b.ui.update(b.in, b.view, 0.016);
+        b.in.mousePressed = b.in.confirm = b.in.right = false;
+        lookAhead(b.ui);
+        b.ui.drawPanel(id, p);
+        b.ui.render();
+    };
+    step();
+    check(b.ui.panels().size() == 1, "a panel in front of the camera is drawn");
+    const mkui::PanelDraw d = b.ui.panels()[0];
+    check(d.quads.size() == 2 && std::fabs(d.width - 200.0f * d.density) < 0.01f && d.density >= 2.0f && d.density < 4.0f, "with about as many pixels as it covers");
+    float c[4];
+    mkui::panelPoint(d, 0.0f, 0.0f, c);
+    check(std::fabs(c[0] / c[3] + 0.5f) < 1e-3f && std::fabs(c[1] / c[3] - 0.5f) < 1e-3f && std::fabs(c[3] - 2.0f) < 1e-3f, "its top left corner in clip space");
+    check(d.normal[2] < -0.99f, "it faces the camera");
+    check(b.ui.render().empty(), "and isn't a part of the screen");
+
+    const float eye[3] = {0, 0, 0}, ahead[3] = {0, 0, 1};
+    mkui::PanelHit hit;
+    check(b.ui.castRay(eye, ahead, hit) && hit.screen == id && std::fabs(hit.x - 100.0f) < 0.1f && std::fabs(hit.y - 50.0f) < 0.1f && std::fabs(hit.distance - 2.0f) < 1e-3f, "a ray meets its middle");
+    const float aside[3] = {1, 0, 0};
+    check(!b.ui.castRay(eye, aside, hit) && hit.screen == mkui::kNoScreen, "or misses it");
+    float from[3], way[3];
+    check(b.ui.pixelRay(375, 250, from, way) && std::fabs(way[0] / way[2] + 0.25f) < 1e-3f && std::fabs(from[2]) < 1e-3f, "the ray through a pixel");
+
+    // The mouse at it: "go" is on the left half
+    b.in.mouse = true, b.in.mouseX = 375, b.in.mouseY = 250, b.in.mouseDown = b.in.mousePressed = true;
+    step();
+    check(b.ui.wantsMouse(), "a panel takes the mouse");
+    b.in.mouseDown = false;
+    step();
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "go" && b.ui.actions()[0].screen == id, "a button on a panel");
+    b.in = {};
+    b.in.ray = true, b.in.mouseDown = b.in.mousePressed = true;
+    b.in.rayDirection[0] = 0.25f; // logical x 150: the middle of the slider
+    step();
+    check(std::fabs(b.vm.getFloat("v") - 0.5f) < 0.02f, "a slider by a ray");
+    b.in.rayDirection[0] = 2.0f;
+    step();
+    check(b.vm.getFloat("v") == 1.0f, "a drag goes on beside the panel");
+    b.in.rayDirection[2] = -1.0f;
+    step();
+    check(b.vm.getFloat("v") == 1.0f, "and stays when the ray points away");
+    b.in = {};
+    step();
+
+    b.in.navigation = b.in.right = true;
+    step();
+    b.in.confirm = true;
+    step();
+    check(b.ui.actions().empty(), "keys don't reach a panel by themselves");
+    b.ui.setPanelFocus(id);
+    b.in.right = true;
+    step();
+    b.in.confirm = true;
+    step();
+    check(b.ui.actions().size() == 1, "the panel with the focus takes them");
+
+    // Turned round, bent, far
+    p.right[0] = -1.0f;
+    step();
+    check(b.ui.panels().empty(), "nothing from behind");
+    p.twoSided = true;
+    step();
+    check(b.ui.panels().size() == 1, "unless it has two sides");
+    p.right[0] = 1.0f, p.twoSided = false, p.curve = 2.0f; // around the camera
+    step();
+    const float left[3] = {std::sin(-0.4f), 0, std::cos(-0.4f)};
+    check(b.ui.castRay(eye, left, hit) && std::fabs(hit.distance - 2.0f) < 1e-3f && std::fabs(hit.x - 20.0f) < 0.2f, "every point of a bent panel is as far away");
+    check(mkui::panelColumns(b.ui.panels()[0]) > 8, "drawn in columns");
+    p.curve = 0.0f, p.center[2] = -2.0f;
+    step();
+    check(b.ui.panels().empty(), "nothing behind the camera");
+    p.center[2] = 20.0f;
+    step();
+    check(b.ui.panels()[0].density < 0.6f, "fewer pixels far away");
+
+    mkui::PanelList list;
+    mkui::PanelDraw one;
+    one.width = 100, one.height = 100;
+    one.transform[0] = one.transform[5] = one.transform[10] = one.transform[15] = 1.0f;
+    one.quads.push_back(shapeQuad(-10, 10, 80, 50, 0));
+    one.quads[0].clip[0] = 0, one.quads[0].clip[2] = 60;
+    mkui::tessellatePanel(one, list, 25.0f);
+    float lo = 1e9f, hi = -1e9f, widest = 0.0f;
+    for (size_t i = 0; i + 2 < list.indices.size(); i += 3) {
+        float a = 1e9f, z = -1e9f;
+        for (size_t k = 0; k < 3; ++k) a = std::min(a, list.vertices[list.indices[i + k]].x), z = std::max(z, list.vertices[list.indices[i + k]].x);
+        lo = std::min(lo, a), hi = std::max(hi, z), widest = std::max(widest, z - a);
+    }
+    check(list.commands.size() == 1 && std::fabs(lo) < 1e-3f && std::fabs(hi - 60.0f) < 1e-3f && widest < 25.01f, "triangles are cut to the clip box and the grid");
+}
+
+void testTags() {
+    Bench b;
+    b.host.files["ui/tag.ui"] = "@format ui 1\nlocal distance 0\nlocal onEdge false\nlocal edgeAngle 0\nboard tag 100 20\n  frame back\n    size 100 20\n    fill #FFFFFF\n  end\n"
+                                "  frame arrow\n    pos 0 0\n    size 10 10\n    fill #FF0000\n    visible onEdge\n  end\nend\n";
+    b.open("@format ui 1\nboard t 1000 500\nend\n");
+    const mkui::ScreenId tag = b.ui.openWorld("ui/tag.ui");
+    const auto draw = [&](std::initializer_list<std::array<float, 3>> at, const mkui::TagOptions& o) {
+        b.ui.update(b.in, b.view, 0.016);
+        lookAhead(b.ui);
+        for (const auto& p : at) b.ui.drawAt(tag, p[0], p[1], p[2], {}, o);
+        return b.ui.render();
+    };
+    mkui::TagOptions o;
+    o.fullSizeAt = 10.0f, o.minScale = 0.25f, o.maxScale = 1.0f;
+    const float full = draw({{0, 0, 10}}, o).at(0).rect[2];
+    check(std::fabs(draw({{0, 0, 20}}, o).at(0).rect[2] - full * 0.5f) < 0.01f && std::fabs(draw({{0, 0, 90}}, o).at(0).rect[2] - full * 0.25f) < 0.01f && draw({{0, 0, 2}}, o).at(0).rect[2] == full, "smaller far away, within its limits");
+    const std::vector<mkui::Quad> two = draw({{0, 0, 10}, {0, 0, 20}}, o);
+    check(two.size() == 2 && two[0].rect[2] < two[1].rect[2], "the near one is on top");
+    o = {};
+    o.fadeFrom = 10.0f, o.fadeTo = 20.0f;
+    check((draw({{0, 0, 15}}, o).at(0).color0 >> 24) == 128 && draw({{0, 0, 25}}, o).empty(), "fades with the distance");
+    o = {};
+    o.clampToEdges = true;
+    const std::vector<mkui::Quad> right = draw({{50, 0, 10}}, o);
+    check(right.size() == 2 && right[0].rect[0] > 850.0f && b.ui.textOf(tag, "back").empty(), "clamped to the edge, where its arrow shows");
+    const std::vector<mkui::Quad> behind = draw({{-5, 0, -10}}, o);
+    check(behind.size() == 2 && behind[0].rect[0] < 100.0f, "what is behind on the left is at the left edge");
+}
+
+
 int main() {
+    testPanels();
+    testTags();
     testAccessTree();
     testMirrored();
     testTextScale();

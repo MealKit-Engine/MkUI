@@ -67,6 +67,10 @@ struct FrameInput {
     i32 tab = 0;        // Tab: 1 goes to the next widget, -1 (Shift+Tab) to the one before. Also without typing
     bool altPressed = false; // right mouse button ("gesture alt")
     f32 stickX = 0.0f, stickY = 0.0f; // with navigation: a stick, -1 to 1 (right, down), for "radialPick" frames
+    // A pointer in the world (a motion controller, the middle of the screen in first person) for panels drawn with drawPanel. mouseDown,
+    // mousePressed and wheel are its button too. Without it the mouse points at panels where no screen is in front (setCamera)
+    bool ray = false;
+    f32 rayOrigin[3] = {}, rayDirection[3] = {0.0f, 0.0f, 1.0f};
     f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
@@ -178,6 +182,45 @@ struct FocusMap {
 u32 hsvToRgba(f32 hue, f32 saturation, f32 value, f32 alpha = 1.0f);
 void rgbaToHsv(u32 color, f32& hue, f32& saturation, f32& value);
 
+// How a name tag stands out: all of it is optional
+struct TagOptions {
+    bool clampToEdges = false; // stays at the edge of the screen when its point is outside
+    f32 fullSizeAt = 0.0f;     // > 0: as large as in the file at this distance, smaller behind it and larger before it ...
+    f32 minScale = 0.5f, maxScale = 1.0f; // ... between these
+    f32 fadeFrom = 0.0f, fadeTo = 0.0f; // fadeTo > 0: fades out between these distances
+    f32 opacity = 1.0f; // the game's own (0 while a wall is in front)
+};
+
+// A screen on a plane in the world. right and up are directions, unit the world length of a logical unit
+struct Panel {
+    f32 center[3] = {};
+    f32 right[3] = {1.0f, 0.0f, 0.0f}, up[3] = {0.0f, 1.0f, 0.0f};
+    f32 unit = 0.001f;
+    f32 curve = 0.0f;      // > 0: bent around someone standing this far in front of its middle (world length)
+    f32 opacity = 1.0f;
+    bool twoSided = false; // else nothing is drawn, and nothing can be pressed, from behind
+    bool depthTest = true; // for the renderer: things in front of it hide it
+    bool input = true;     // the ray or the mouse can point at it
+};
+// One panel of the last render(), for shaders/mkui_quad.hlsl's VSPanel or tessellatePanel (Draw.h). They come from far to near
+struct PanelDraw {
+    ScreenId screen = kNoScreen;
+    Panel panel;
+    std::vector<Quad> quads;  // in panel pixels: x to the right and y down from its top left corner; masks first, as in render()
+    f32 transform[16] = {};   // row-major, for row vectors: (x, y, z, 1) in panel pixels to clip space. z is towards the viewer
+    f32 width = 0, height = 0; // panel pixels
+    f32 density = 1.0f;       // panel pixels in a logical unit: about as many as the panel covers on the screen
+    f32 curve = 0.0f;         // Panel::curve in panel pixels
+    f32 distance = 0.0f;      // clip w of its middle
+    f32 boardW = 0, boardH = 0;
+    f32 normal[3] = {};       // towards the viewer, length 1
+};
+struct PanelHit {
+    ScreenId screen = kNoScreen;
+    f32 x = 0, y = 0;     // logical units on it
+    f32 distance = 0;     // along the ray, in lengths of its direction
+};
+
 class System {
 public:
     // host and binder must outlive the system
@@ -245,6 +288,17 @@ public:
     // viewProj: row-major m[row][column], points are row vectors (p × M)
     void setCamera(const f32 viewProj[16]);
     void drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, bool clampToEdges = false);
+    // Tags are drawn from far to near. One that has "local distance 0", "local onEdge false" or "local edgeAngle 0" above its board gets the
+    // distance, whether it was clamped, and the way to its point then (degrees clockwise from up) in them
+    void drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, const TagOptions& options);
+    // A screen on a panel, this frame (between update and render). One of openWorld shows nowhere else, one of open is an ordinary screen again
+    // in the frames without this call. Each panel needs a screen of its own. An empty model: the bound one
+    void drawPanel(ScreenId screen, const Panel& panel, Model viewModel = {});
+    const std::vector<PanelDraw>& panels() const; // of the last render(): draw them before its quads
+    bool castRay(const f32 origin[3], const f32 direction[3], PanelHit& hit) const; // the nearest panel it meets
+    // The ray through a pixel, by setCamera's matrix. false when that can't be inverted
+    bool pixelRay(f32 x, f32 y, f32 origin[3], f32 direction[3]) const;
+    void setPanelFocus(ScreenId screen); // this panel takes the keyboard and gamepad, before the screens (kNoScreen: none does)
 
     // Lays out and returns this frame's quads (valid until the next call)
     const std::vector<Quad>& render();

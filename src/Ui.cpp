@@ -302,6 +302,10 @@ struct Screen {
     ScreenId id = kNoScreen;
     i32 layer = 0;
     bool worldTemplate = false;
+    bool panel = false;     // drawn with drawPanel: the pointer comes from a ray
+    bool pointed = false;   // it is on the panel: pointX, pointY, logical units as shown
+    f32 pointX = 0, pointY = 0, density = 0;
+    bool hasLeave = false;  // some row has a "leave" line
     bool closing = false; // closed while "on hide" looks run: drawn but takes no input, removed when they are done
     bool fresh = true; // hasn't gone through update since opening: ui.* actions are from the opening frame, so they aren't taken (so opening with Esc doesn't close with the same Esc)
     std::string path;
@@ -350,8 +354,84 @@ struct WorldDraw {
     ScreenId screen;
     f32 x, y, z;
     Model vm;
-    bool clamp;
+    TagOptions options;
+    f32 depth = 0; // clip w
 };
+struct PanelCall {
+    ScreenId screen;
+    Panel panel;
+    Model vm;
+    f32 depth = 0;
+};
+
+f32 dot3(const f32 a[3], const f32 b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void unit3(f32 v[3]) {
+    const f32 length = std::sqrt(dot3(v, v));
+    for (int i = 0; i < 3; ++i) v[i] = length > 1e-12f ? v[i] / length : 0.0f;
+}
+void cross3(const f32 a[3], const f32 b[3], f32 out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1], out[1] = a[2] * b[0] - a[0] * b[2], out[2] = a[0] * b[1] - a[1] * b[0];
+}
+bool invert4(const f32 in[4][4], f64 out[4][4]) { // Gauss-Jordan
+    f64 a[4][8] = {};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) a[r][c] = in[r][c];
+        a[r][4 + r] = 1.0;
+    }
+    for (int c = 0; c < 4; ++c) {
+        int best = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[best][c])) best = r;
+        if (!(std::fabs(a[best][c]) > 1e-12)) return false;
+        for (int k = 0; k < 8; ++k) std::swap(a[c][k], a[best][k]);
+        const f64 by = 1.0 / a[c][c];
+        for (f64& v : a[c]) v *= by;
+        for (int r = 0; r < 4; ++r) {
+            const f64 f = a[r][c];
+            for (int k = 0; r != c && k < 8; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) out[r][c] = a[r][4 + c];
+    return true;
+}
+
+// Where a ray meets the plane (or the bend) of a panel, in logical units from its top left corner. bounds: only on the panel itself
+bool meetPanel(const PanelDraw& p, const f32 origin[3], const f32 direction[3], bool bounds, f32& x, f32& y, f32& t) {
+    f32 right[3], up[3], n[3];
+    std::copy(p.panel.right, p.panel.right + 3, right), std::copy(p.panel.up, p.panel.up + 3, up);
+    unit3(right), unit3(up);
+    std::copy(p.normal, p.normal + 3, n);
+    const f32 from[3] = {origin[0] - p.panel.center[0], origin[1] - p.panel.center[1], origin[2] - p.panel.center[2]};
+    const f32 ox = dot3(from, right), oy = dot3(from, up), oz = dot3(from, n);
+    const f32 dx = dot3(direction, right), dy = dot3(direction, up), dz = dot3(direction, n);
+    const f32 unit = std::max(p.panel.unit, 1e-9f);
+    f32 across = 0.0f;
+    if (p.panel.curve > 0.0f) {
+        const f32 r = p.panel.curve, cz = oz - r; // around the axis through (0, r)
+        const f32 a = dx * dx + dz * dz, b = ox * dx + cz * dz, c = ox * ox + cz * cz - r * r, root = b * b - a * c;
+        if (a < 1e-12f || root < 0.0f) return false;
+        const f32 s = std::sqrt(root);
+        bool found = false;
+        for (const f32 at : {(-b - s) / a, (-b + s) / a}) {
+            const f32 hx = ox + dx * at, hz = cz + dz * at;
+            if (found || at <= 0.0f || (!bounds && hz > 0.0f)) continue; // a slider's pointer stays on the half with the panel
+            const bool front = dx * hx + dz * hz > 0.0f; // from the inside out
+            if (!front && !p.panel.twoSided) continue;
+            t = at, across = std::atan2(hx, -hz) * r;
+            found = !bounds || std::fabs(across) <= p.boardW * unit * 0.5f;
+        }
+        if (!found) return false;
+    } else {
+        if (std::fabs(dz) < 1e-9f || (dz > 0.0f && !p.panel.twoSided)) return false;
+        t = -oz / dz;
+        if (t <= 0.0f) return false;
+        across = ox + dx * t;
+    }
+    x = across / unit + p.boardW * 0.5f;
+    y = p.boardH * 0.5f - (oy + dy * t) / unit;
+    return !bounds || (x >= 0.0f && y >= 0.0f && x < p.boardW && y < p.boardH);
+}
 
 bool truthy(const Value& v) {
     switch (v.kind) {
@@ -939,6 +1019,9 @@ struct System::Impl {
     f32 viewX = 0, viewY = 0, viewW = 1, viewH = 1;
     f32 viewProj[4][4] = {};
     std::vector<WorldDraw> world;
+    std::vector<PanelCall> panelCalls;
+    std::vector<PanelDraw> panels;
+    ScreenId panelFocus = kNoScreen;
     std::vector<Quad> quads;
     std::vector<u32> quadBoxes; // per quad, the RNode that drew it
     u32 lastQuadCount = 0;
@@ -1077,9 +1160,10 @@ struct System::Impl {
         s.stateVisuals.clear();
         s.stateIndex.assign(s.doc.nodes.size(), -1);
         u32 maxDepth = 0;
-        s.bends = false;
+        s.bends = s.hasLeave = false;
         for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
             Node& d = s.doc.nodes[i];
+            s.hasLeave |= d.leaveTime > 0.0f;
             s.bends |= movesPoints(d) || d.mirror == Node::MirrorMode::Off;
             maxDepth = std::max(maxDepth, d.depth);
             resolveVisual(d.visual, theme);
@@ -2051,7 +2135,7 @@ struct System::Impl {
         if (!s.doc.nodes.empty()) buildSubtree(s, 0, -1, {}, -1);
         s.focus = s.hover = s.pressed = s.editing = -1;
         if (dragged) drag.node = -1;
-        const bool leaves = dataChanged && quadsWhole && !calm && !s.worldTemplate && s.drawnBuild == s.builds;
+        const bool leaves = dataChanged && quadsWhole && !calm && !s.worldTemplate && !s.panel && s.drawnBuild == s.builds;
         stays.assign(old.size(), 0);
         ++s.builds;
         size_t hint = 0; // mostly the nodes come in the order they had
@@ -3038,7 +3122,7 @@ struct System::Impl {
         if (frame < 0) return;
         const bool pointer = d.opensAt == PopupSide::Pointer && !focusVisible;
         openPopup(s, owner, static_cast<u32>(frame), pointer || d.opensAt != PopupSide::Pointer ? d.opensAt : PopupSide::Below, boardX(s, pointerNowX),
-                  (pointerNowY - s.originY) / s.scale);
+                  boardY(s, pointerNowY));
     }
     // Closes the open popup number `from` and those over it
     void closePopups(Screen& s, size_t from) {
@@ -3278,7 +3362,7 @@ struct System::Impl {
             y = o.rect.y + o.rect.h + 8.0f;
             if (y + h > bottom) y = o.rect.y - 8.0f - h;
         } else {
-            const f32 px = boardX(s, pointerX), py = (pointerY - s.originY) / s.scale;
+            const f32 px = boardX(s, pointerX), py = boardY(s, pointerY);
             x = px + 16.0f, y = py + 24.0f;
             if (x + w > right) x = px - 8.0f - w;
             if (y + h > bottom) y = py - 8.0f - h;
@@ -4382,6 +4466,10 @@ struct System::Impl {
 
     // Where the screen's part of the display starts
     void placeOrigin(Screen& s) const {
+        if (s.panel) {
+            s.originX = s.originY = 0.0f;
+            return;
+        }
         s.originX = s.hasPart ? s.part.x : viewX;
         s.originY = s.hasPart ? s.part.y : viewY;
     }
@@ -4394,6 +4482,13 @@ struct System::Impl {
         if (s.rebuild) rebuild(s);
         else if (listsChanged(s)) rebuild(s, true);
         const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);
+        if (s.panel) {
+            s.scale = s.density > 0.0f ? s.density : 1.0f;
+            s.rootW = bw, s.rootH = bh;
+            std::fill(std::begin(s.safe), std::end(s.safe), 0.0f);
+            s.mirrored = mirrored;
+            return arrange(s);
+        }
         s.scale = std::min(viewportW / bw, viewportH / bh) * uiScale;
         if (s.scale <= 0.0f) s.scale = 1.0f;
         s.rootW = viewportW / s.scale;
@@ -4432,9 +4527,10 @@ struct System::Impl {
     // ---- Mirrored screens ("setMirrored"): laid out and used as they are written, from left to right. Only the pointer's x is turned around on the
     // way in, and every box on the way out
     static f32 boardX(const Screen& s, f32 pixel) {
-        const f32 x = (pixel - s.originX) / s.scale;
+        const f32 x = s.panel ? (s.pointed ? s.pointX : -1e9f) : (pixel - s.originX) / s.scale;
         return s.mirrored ? s.rootW - x : x;
     }
+    static f32 boardY(const Screen& s, f32 pixel) { return s.panel ? (s.pointed ? s.pointY : -1e9f) : (pixel - s.originY) / s.scale; }
     static bool keepsOrder(const Screen& s, i32 i) { // the outermost "mirror off"
         const RNode& n = s.nodes[static_cast<size_t>(i)];
         return s.mirrored && !n.flipped && (n.parent < 0 || s.nodes[static_cast<size_t>(n.parent)].flipped);
@@ -4989,7 +5085,7 @@ struct System::Impl {
         for (const Screen* sp : order) {
             const Screen& s = *sp;
             bool covered = false;
-            const i32 i = nodeAt(s, boardX(s, in.mouseX), (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) {
+            const i32 i = nodeAt(s, boardX(s, in.mouseX), boardY(s, in.mouseY), covered, [&](i32 k) {
                 const RNode& n = s.nodes[static_cast<size_t>(k)];
                 const Node& d = s.doc.nodes[n.src];
                 return !n.disabled && (kind ? gestureOf(d, *kind) != nullptr : !d.gestures.empty());
@@ -5059,7 +5155,7 @@ struct System::Impl {
     void openMenu(const FrameInput& in) {
         for (Screen* sp : order) {
             Screen& s = *sp;
-            const f32 x = boardX(s, in.mouseX), y = (in.mouseY - s.originY) / s.scale;
+            const f32 x = boardX(s, in.mouseX), y = boardY(s, in.mouseY);
             pressOutside(s, x, y);
             bool covered = false;
             const i32 i = nodeAt(s, x, y, covered, [&](i32 k) { return s.doc.nodes[s.nodes[static_cast<size_t>(k)].src].opensAlt; });
@@ -5097,7 +5193,7 @@ struct System::Impl {
             carry = {};
             for (Screen* sp : order) {
                 Screen& s = *sp;
-                const f32 lx = boardX(s, in.mouseX), ly = (in.mouseY - s.originY) / s.scale;
+                const f32 lx = boardX(s, in.mouseX), ly = boardY(s, in.mouseY);
                 bool covered = false;
                 const i32 i = nodeAt(s, lx, ly, covered, [&](i32 k) { return s.nodes[static_cast<size_t>(k)].draggable && !s.nodes[static_cast<size_t>(k)].disabled; });
                 if (i >= 0) {
@@ -5132,7 +5228,7 @@ struct System::Impl {
         carry.over = {};
         for (Screen* sp : order) {
             Screen& s = *sp;
-            const f32 lx = boardX(s, carry.x), ly = (carry.y - s.originY) / s.scale;
+            const f32 lx = boardX(s, carry.x), ly = boardY(s, carry.y);
             bool covered = false;
             const i32 i = nodeAt(s, lx, ly, covered, [&](i32 k) { return accepts(s, k); });
             if (i >= 0) carry.over = keyOf(s, i);
@@ -5176,7 +5272,7 @@ struct System::Impl {
                     break;
                 }
                 if (!in.mouse) break;
-                const i32 i = nodeAt(s, boardX(s, in.mouseX), (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) { return has(s, k); });
+                const i32 i = nodeAt(s, boardX(s, in.mouseX), boardY(s, in.mouseY), covered, [&](i32 k) { return has(s, k); });
                 if (i >= 0) now = keyOf(s, i);
                 if (covered) break;
             }
@@ -5210,7 +5306,7 @@ struct System::Impl {
         }
         for (Screen* sp : order) {
             Screen& s = *sp;
-            if (s.player >= 0 && s.player != player) continue;
+            if ((s.player >= 0 && s.player != player) || (s.panel && s.id != panelFocus)) continue;
             if (s.fresh) break; // if the top is a just-opened screen, don't pass to screens below this time either
             bool any = false;
             for (size_t i = 0; i < s.nodes.size() && !any && s.doc.navigation; ++i) any = focusable(s, static_cast<i32>(i));
@@ -5294,6 +5390,141 @@ struct System::Impl {
         }
     }
 
+    // The panel the ray meets first is pointed at like a screen under all the others; one that is pressed keeps the pointer beyond its edges
+    void pointPanels(const FrameInput& in) {
+        for (Screen& s : screens) s.pointed = false;
+        if (panels.empty()) return;
+        f32 origin[3], direction[3];
+        bool ray = in.ray;
+        if (ray) std::copy(in.rayOrigin, in.rayOrigin + 3, origin), std::copy(in.rayDirection, in.rayDirection + 3, direction);
+        else ray = in.mouse && rayThrough(in.mouseX, in.mouseY, origin, direction);
+        const auto held = [&](const Screen& s) { return s.panel && !s.closing && s.pressed >= 0 && in.mouseDown; };
+        const bool holding = std::any_of(screens.begin(), screens.end(), held);
+        Screen* at = nullptr;
+        f32 x = 0, y = 0, t = 0, nearest = 1e30f;
+        for (const PanelDraw& p : panels) {
+            Screen* s = ray && p.panel.input ? find(p.screen) : nullptr;
+            if (!s || s->closing || held(*s) != holding || !meetPanel(p, origin, direction, !holding, x, y, t) || t >= nearest) continue;
+            at = s, nearest = t;
+            s->pointX = x, s->pointY = y;
+        }
+        for (Screen& s : screens) {
+            s.pointed = &s == at || held(s); // where it left off when the ray misses its plane
+            // A panel the pointer has left still has to end its hover and its press
+            if (s.panel && !s.closing && (s.pointed || s.id == panelFocus || s.hover >= 0 || s.pressed >= 0 || s.editing >= 0)) order.push_back(&s);
+        }
+    }
+    bool rayThrough(f32 px, f32 py, f32 origin[3], f32 direction[3]) const {
+        f64 inverse[4][4];
+        if (!invert4(viewProj, inverse)) return false;
+        const f64 x = (static_cast<f64>(px - viewX) / viewW) * 2.0 - 1.0, y = 1.0 - (static_cast<f64>(py - viewY) / viewH) * 2.0;
+        const auto back = [&](f64 cx, f64 cy, f64 cz, f64 cw, f64 out[4]) {
+            for (int c = 0; c < 4; ++c) out[c] = cx * inverse[0][c] + cy * inverse[1][c] + cz * inverse[2][c] + cw * inverse[3][c];
+        };
+        f64 eye[4], point[4], other[4];
+        back(0.0, 0.0, 1.0, 0.0, eye); // what every ray of a perspective goes through has x = y = w = 0
+        back(x, y, 0.5, 1.0, point);
+        if (std::fabs(point[3]) < 1e-12) return false;
+        for (int c = 0; c < 3; ++c) point[c] /= point[3];
+        f64 way[3];
+        if (std::fabs(eye[3]) > 1e-9) {
+            for (int c = 0; c < 3; ++c) eye[c] /= eye[3], way[c] = point[c] - eye[c];
+            const f64 w = (eye[0] + way[0]) * viewProj[0][3] + (eye[1] + way[1]) * viewProj[1][3] + (eye[2] + way[2]) * viewProj[2][3] + viewProj[3][3];
+            if (w < 0.0) for (f64& v : way) v = -v;
+        } else { // parallel rays: from far behind
+            back(x, y, 0.75, 1.0, other);
+            for (int c = 0; c < 3; ++c) way[c] = other[c] / other[3] - point[c];
+            for (int c = 0; c < 3; ++c) eye[c] = point[c] - way[c] * 1000.0;
+        }
+        const f64 length = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+        if (!(length > 1e-12)) return false;
+        for (int c = 0; c < 3; ++c) origin[c] = static_cast<f32>(eye[c]), direction[c] = static_cast<f32>(way[c] / length);
+        return true;
+    }
+
+    void toClip(const f32 v[3], f32 w, f32 out[4]) const {
+        for (int c = 0; c < 4; ++c) out[c] = v[0] * viewProj[0][c] + v[1] * viewProj[1][c] + v[2] * viewProj[2][c] + w * viewProj[3][c];
+    }
+    // Lays a panel's screen out and takes its quads. false: it can't be seen
+    bool drawPanel(const PanelCall& call, PanelDraw& out) {
+        Screen* s = find(call.screen);
+        if (!s || s->doc.nodes.empty()) return false;
+        const Panel& p = call.panel;
+        f32 right[3], up[3], n[3];
+        std::copy(p.right, p.right + 3, right), std::copy(p.up, p.up + 3, up);
+        unit3(right), unit3(up);
+        // The side from which "right" is on the right: which way that is depends on the camera's handedness
+        cross3(right, up, n);
+        const f32 (&vp)[4][4] = viewProj;
+        const f32 hand = vp[0][0] * (vp[1][1] * vp[2][3] - vp[1][3] * vp[2][1]) - vp[0][1] * (vp[1][0] * vp[2][3] - vp[1][3] * vp[2][0]) + vp[0][3] * (vp[1][0] * vp[2][1] - vp[1][1] * vp[2][0]);
+        if (hand > 0.0f)
+            for (f32& v : n) v = -v;
+        const f32 bw = std::max(1.0f, s->doc.boardW), bh = std::max(1.0f, s->doc.boardH);
+        // Its axes and its middle in clip space, a logical unit long
+        f32 ax[4], ay[4], az[4], middle[4];
+        const f32 rx[3] = {right[0] * p.unit, right[1] * p.unit, right[2] * p.unit}, ry[3] = {-up[0] * p.unit, -up[1] * p.unit, -up[2] * p.unit}, rz[3] = {n[0] * p.unit, n[1] * p.unit, n[2] * p.unit};
+        toClip(rx, 0.0f, ax), toClip(ry, 0.0f, ay), toClip(rz, 0.0f, az), toClip(p.center, 1.0f, middle);
+        const f32 bend = p.curve > 0.0f && p.unit > 0.0f ? p.curve / p.unit : 0.0f;
+        // Outside of one side of the view with all of it: a bent one as the box around it
+        int outside[5] = {}, corners = 0;
+        const f32 deep = bend > 0.0f ? bend * (1.0f - std::cos(std::min(bw * 0.5f / bend, 3.1415927f))) : 0.0f;
+        for (const f32 cx : {-0.5f, 0.5f})
+            for (const f32 cy : {-0.5f, 0.5f})
+                for (const f32 cz : {0.0f, 1.0f}) {
+                    f32 c[4];
+                    for (int i = 0; i < 4; ++i) c[i] = middle[i] + ax[i] * bw * cx + ay[i] * bh * cy + az[i] * deep * cz;
+                    ++corners;
+                    outside[0] += c[0] < -c[3], outside[1] += c[0] > c[3], outside[2] += c[1] < -c[3], outside[3] += c[1] > c[3], outside[4] += c[3] <= 1e-4f;
+                }
+        for (const int o : outside)
+            if (o == corners) return false;
+        // Which side shows: the sign stays the same however near the panel is
+        const f32 turn = ax[0] * (ay[1] * middle[3] - ay[3] * middle[1]) - ax[1] * (ay[0] * middle[3] - ay[3] * middle[0]) + ax[3] * (ay[0] * middle[1] - ay[1] * middle[0]);
+        if (turn >= 0.0f && !p.twoSided && bend == 0.0f) return false;
+        // Pixels of a logical unit on the screen, in steps, so shapes and pictures aren't made again at every movement
+        if (middle[3] > 1e-3f) {
+            const auto length = [&](const f32 a[4]) {
+                const f32 dx = (a[0] * middle[3] - middle[0] * a[3]) / (middle[3] * middle[3]) * viewW * 0.5f, dy = (a[1] * middle[3] - middle[1] * a[3]) / (middle[3] * middle[3]) * viewH * 0.5f;
+                return std::sqrt(dx * dx + dy * dy);
+            };
+            const f32 pixels = std::clamp(std::max(length(ax), length(ay)), 0.125f, 4.0f);
+            if (!(s->density > 0.0f) || pixels > s->density * 1.4f || pixels < s->density * 0.6f) s->density = std::exp2(std::ceil(std::log2(pixels) * 2.0f) * 0.5f);
+        } else if (!(s->density > 0.0f)) s->density = 1.0f;
+        s->panel = true;
+        if (call.vm) {
+            s->vm = call.vm;
+            if (s->rebuild || !rebind(*s)) rebuild(*s);
+        }
+        prepare(*s);
+        out.screen = s->id, out.panel = p;
+        std::copy(n, n + 3, out.normal);
+        out.density = s->density, out.boardW = bw, out.boardH = bh;
+        out.width = bw * s->density, out.height = bh * s->density;
+        out.curve = bend * s->density;
+        out.distance = middle[3];
+        for (int i = 0; i < 4; ++i) {
+            out.transform[i] = ax[i] / s->density, out.transform[4 + i] = ay[i] / s->density, out.transform[8 + i] = az[i] / s->density;
+            out.transform[12 + i] = middle[i] - ax[i] * bw * 0.5f - ay[i] * bh * 0.5f;
+        }
+        const f32 edge[4] = {0.0f, 0.0f, out.width, out.height};
+        std::swap(quads, out.quads);
+        quads.clear(), quadBoxes.clear(), masks.clear(), maskBoxes.clear();
+        mirror(*s);
+        if (s->nodes[0].visible) emitNode(*s, 0, p.opacity, edge);
+        for (const Popup& popup : s->popups)
+            if (popup.node >= 0 && s->nodes[static_cast<size_t>(popup.node)].visible) emitNode(*s, popup.node, p.opacity, edge);
+        if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) emitNode(*s, s->tip, p.opacity, edge);
+        mirror(*s);
+        quads.insert(quads.begin(), masks.begin(), masks.end());
+        std::swap(quads, out.quads);
+        quads.clear(), quadBoxes.clear(), masks.clear(), maskBoxes.clear();
+        return true;
+    }
+    void setLocal(Screen& s, const char* name, f32 number) {
+        for (LocalState& l : s.locals)
+            if (l.name == name) l.number = number, l.on = number != 0.0f;
+    }
+
     void update(const FrameInput* players, u32 count, f64 dt) {
         const FrameInput& in = players[0];
         const f32 step = static_cast<f32>(dt);
@@ -5307,11 +5538,12 @@ struct System::Impl {
         }
         order.clear();
         for (Screen& s : screens)
-            if (!s.worldTemplate && !s.closing) order.push_back(&s);
+            if (!s.worldTemplate && !s.panel && !s.closing) order.push_back(&s);
         sortByLayer(order, true);
+        pointPanels(in);
 
-        const bool mouse = in.mouse;
-        const f32 mx = mouse ? in.mouseX : -1e9f, my = mouse ? in.mouseY : -1e9f;
+        const bool mouse = in.mouse || (in.ray && !panels.empty());
+        const f32 mx = in.mouse ? in.mouseX : -1e9f, my = in.mouse ? in.mouseY : -1e9f;
         const bool down = mouse && in.mouseDown;
         const bool clicked = mouse && in.mousePressed;
         if (mouse && in.mouseMoved) focusVisible = false;
@@ -5332,7 +5564,7 @@ struct System::Impl {
         if (clicked && anyEditing)
             for (Screen* sp : order) {
                 bool covered = false;
-                const i32 h = hit(*sp, boardX(*sp, mx), (my - sp->originY) / sp->scale, covered);
+                const i32 h = hit(*sp, boardX(*sp, mx), boardY(*sp, my), covered);
                 if (h >= 0) onKey = sp->doc.nodes[sp->nodes[static_cast<size_t>(h)].src].widget == WidgetKind::Key;
                 if (h >= 0 || covered) break;
             }
@@ -5342,7 +5574,7 @@ struct System::Impl {
         for (Screen* sp : order) {
             Screen& s = *sp;
             if (s.nodes.empty()) continue;
-            const f32 lx = boardX(s, mx), ly = (my - s.originY) / s.scale;
+            const f32 lx = boardX(s, mx), ly = boardY(s, my);
             bool blocks = false;
             const bool mouseHere = !mouseTaken; // no screen above took the mouse (this screen's own panels set mouseTaken below)
             i32 h = mouseTaken ? -1 : hit(s, lx, ly, blocks);
@@ -5408,6 +5640,9 @@ struct System::Impl {
         }
         if (carryPointer(in, clicked, down, static_cast<f32>(dt))) mouseTaken = true;
         wantsMouse = mouseTaken;
+        // The mouse meets a panel after the screens in front of it; keys go to the one with the focus first
+        for (size_t i = 1; i < order.size(); ++i)
+            if (order[i]->panel && order[i]->id == panelFocus) std::rotate(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(i), order.begin() + static_cast<std::ptrdiff_t>(i) + 1);
 
         // While typing in a text input, only that field receives the keyboard (ui.* move/confirm/back aren't used either)
         Screen* typing = nullptr;
@@ -5502,7 +5737,7 @@ struct System::Impl {
                 }
             }
         for (Screen& s : screens)
-            if (!s.closing && !s.worldTemplate) runMachines(s, step);
+            if (!s.closing && (!s.worldTemplate || s.panel)) runMachines(s, step);
         // A closed screen goes once every node with an "on hide" look has blended to it
         screens.erase(std::remove_if(screens.begin(), screens.end(),
                                      [this](const Screen& s) {
@@ -5699,8 +5934,10 @@ struct System::Impl {
     void announce() {
         order.clear();
         for (Screen& s : screens)
-            if (!s.worldTemplate && !s.closing) order.push_back(&s);
+            if ((!s.worldTemplate || (s.panel && s.id == panelFocus)) && !s.closing) order.push_back(&s);
         sortByLayer(order, true);
+        for (size_t i = 1; i < order.size(); ++i)
+            if (order[i]->panel && order[i]->id == panelFocus) std::swap(order[0], order[i]);
         Screen* top = nullptr;
         for (Screen* s : order)
             if (!top && s->focus >= 0 && static_cast<size_t>(s->focus) < s->nodes.size()) top = s;
@@ -6113,6 +6350,9 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
         if (next.vm.data) bind(m->toastScreen, next.vm);
     }
     m->world.clear();
+    m->panelCalls.clear();
+    for (Screen& s : m->screens) // a screen of open() is on a panel only in the frames that put it there
+        if (!s.worldTemplate) s.panel = false;
     m->announcements.clear();
     if (m->reader) m->announce();
 }
@@ -6125,8 +6365,27 @@ bool System::editingText(std::string& value, u32& maxLength) const { return m->e
 void System::setCamera(const f32 viewProj[16]) { std::memcpy(m->viewProj, viewProj, sizeof(m->viewProj)); }
 
 void System::drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, bool clampToEdges) {
-    m->world.push_back({templateScreen, x, y, z, viewModel, clampToEdges});
+    TagOptions options;
+    options.clampToEdges = clampToEdges;
+    m->world.push_back({templateScreen, x, y, z, viewModel, options});
 }
+void System::drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, const TagOptions& options) {
+    m->world.push_back({templateScreen, x, y, z, viewModel, options});
+}
+void System::drawPanel(ScreenId screen, const Panel& panel, Model viewModel) {
+    if (Screen* s = m->find(screen)) s->panel = true;
+    m->panelCalls.push_back({screen, panel, viewModel});
+}
+const std::vector<PanelDraw>& System::panels() const { return m->panels; }
+bool System::castRay(const f32 origin[3], const f32 direction[3], PanelHit& hit) const {
+    hit = {};
+    f32 x = 0, y = 0, t = 0;
+    for (const PanelDraw& p : m->panels)
+        if (p.panel.input && meetPanel(p, origin, direction, true, x, y, t) && (hit.screen == kNoScreen || t < hit.distance)) hit = {p.screen, x, y, t};
+    return hit.screen != kNoScreen;
+}
+bool System::pixelRay(f32 x, f32 y, f32 origin[3], f32 direction[3]) const { return m->rayThrough(x, y, origin, direction); }
+void System::setPanelFocus(ScreenId screen) { m->panelFocus = screen; }
 
 const std::vector<Quad>& System::render() {
     std::vector<Screen*>& order = m->order;
@@ -6134,6 +6393,24 @@ const std::vector<Quad>& System::render() {
     for (Screen& s : m->screens) order.push_back(&s);
     sortByLayer(order, false);
     const f32 noClip[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+    for (Screen* s : order) // while the last frame's quads are still there: rows that went away fade from them
+        if (s->hasLeave && !s->rebuild && !s->worldTemplate && !s->panel && !s->nodes.empty() && m->listsChanged(*s)) m->rebuild(*s, true);
+    // Panels and tags from far to near
+    const auto depthOf = [&](const f32 at[3]) {
+        f32 c[4];
+        m->toClip(at, 1.0f, c);
+        return c[3];
+    };
+    for (PanelCall& p : m->panelCalls) p.depth = depthOf(p.panel.center);
+    for (WorldDraw& w : m->world) {
+        const f32 at[3] = {w.x, w.y, w.z};
+        w.depth = depthOf(at);
+    }
+    const auto farFirst = [](auto& list) { // mostly in order already, and few
+        for (size_t i = 1; i < list.size(); ++i)
+            for (size_t k = i; k > 0 && list[k].depth > list[k - 1].depth; --k) std::swap(list[k], list[k - 1]);
+    };
+    farFirst(m->panelCalls), farFirst(m->world);
     // An atlas that can't hold one frame restarts while quads are emitted (Atlas::image, glyph rebake); quads emitted before that point
     // at regions that now hold other pictures, so the frame is drawn once more against the fresh atlas. Only once: a working set that
     // can't fit would restart on every pass.
@@ -6146,22 +6423,41 @@ const std::vector<Quad>& System::render() {
         m->quadBoxes.clear();
         m->masks.clear();
         m->maskBoxes.clear();
-        // World-space UI first (below screen UI)
+        size_t shown = 0;
+        m->panels.resize(std::max(m->panels.size(), m->panelCalls.size()));
+        for (const PanelCall& p : m->panelCalls) shown += m->drawPanel(p, m->panels[shown]) ? 1 : 0;
+        m->panels.resize(shown);
+        // Name tags first (below screen UI)
         for (const WorldDraw& w : m->world) {
             Screen* s = m->find(w.screen);
             if (!s || s->doc.nodes.empty()) continue;
+            const TagOptions& tag = w.options;
+            f32 opacity = std::clamp(tag.opacity, 0.0f, 1.0f);
+            if (tag.fadeTo > 0.0f) opacity *= 1.0f - std::clamp((w.depth - tag.fadeFrom) / std::max(tag.fadeTo - tag.fadeFrom, 1e-3f), 0.0f, 1.0f);
+            if (opacity <= 0.0f) continue;
+            s->panel = false;
             const f32(&vp)[4][4] = m->viewProj;
             const f32 cx = w.x * vp[0][0] + w.y * vp[1][0] + w.z * vp[2][0] + vp[3][0];
             const f32 cy = w.x * vp[0][1] + w.y * vp[1][1] + w.z * vp[2][1] + vp[3][1];
             const f32 cw = w.x * vp[0][3] + w.y * vp[1][3] + w.z * vp[2][3] + vp[3][3];
-            if (cw <= 1e-4f && !w.clamp) continue; // behind the camera
+            if (cw <= 1e-4f && !tag.clampToEdges) continue; // behind the camera
             f32 nx = cx / std::max(cw, 1e-4f), ny = cy / std::max(cw, 1e-4f);
             if (cw <= 1e-4f) {
                 nx = -nx;
                 ny = -ny;
             }
-            if (!w.clamp && (nx < -1.2f || nx > 1.2f || ny < -1.2f || ny > 1.2f)) continue;
-            if (w.clamp) {
+            if (!tag.clampToEdges && (nx < -1.2f || nx > 1.2f || ny < -1.2f || ny > 1.2f)) continue;
+            const bool onEdge = tag.clampToEdges && (cw <= 1e-4f || std::fabs(nx) > 0.95f || std::fabs(ny) > 0.95f);
+            if (!s->locals.empty()) {
+                m->setLocal(*s, "distance", std::fabs(w.depth));
+                m->setLocal(*s, "onEdge", onEdge ? 1.0f : 0.0f);
+                m->setLocal(*s, "edgeAngle", onEdge ? std::atan2(nx * m->viewW, ny * m->viewH) / kDegToRad : 0.0f);
+            }
+            if (tag.clampToEdges) {
+                if (cw <= 1e-4f) { // behind: at the edge the way it is
+                    const f32 out = 0.95f / std::max({std::fabs(nx), std::fabs(ny), 1e-3f});
+                    nx *= out, ny *= out;
+                }
                 nx = std::clamp(nx, -0.95f, 0.95f);
                 ny = std::clamp(ny, -0.95f, 0.95f);
             }
@@ -6169,7 +6465,8 @@ const std::vector<Quad>& System::render() {
             const Model keep = s->vm;
             s->vm = w.vm;
             const f32 bw = std::max(1.0f, s->doc.boardW), bh = std::max(1.0f, s->doc.boardH);
-            const f32 k = std::min(m->viewW / 1920.0f, m->viewH / 1080.0f) * m->uiScale; // scale relative to the reference screen
+            const f32 k = std::min(m->viewW / 1920.0f, m->viewH / 1080.0f) * m->uiScale // scale relative to the reference screen
+                          * (tag.fullSizeAt > 0.0f && w.depth > 1e-4f ? std::clamp(tag.fullSizeAt / w.depth, tag.minScale, std::max(tag.minScale, tag.maxScale)) : 1.0f);
             if (s->rebuild || !m->rebind(*s)) m->rebuild(*s);
             s->scale = k;
             s->rootW = bw;
@@ -6179,12 +6476,12 @@ const std::vector<Quad>& System::render() {
             s->originX = px - bw * 0.5f * k;
             s->originY = py - bh * 0.5f * k;
             Impl::mirror(*s);
-            m->emitNode(*s, 0, 1.0f, noClip);
+            m->emitNode(*s, 0, opacity, noClip);
             Impl::mirror(*s);
             s->vm = keep; // nodes keep pointing at this draw's view model until the next draw rebinds them
         }
         for (Screen* s : order) {
-            if (s->worldTemplate || s->doc.nodes.empty()) continue;
+            if (s->worldTemplate || s->panel || s->doc.nodes.empty()) continue;
             m->prepare(*s);
             const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
             const f32* clip = s->hasPart ? part : noClip;
@@ -6225,6 +6522,8 @@ const std::vector<Quad>& System::render() {
             c = last[1];
         };
         for (Quad& q : m->quads) see(q.color0), see(q.color1), see(q.strokeColor);
+        for (PanelDraw& p : m->panels)
+            for (Quad& q : p.quads) see(q.color0), see(q.color1), see(q.strokeColor);
     }
     m->quadsWhole = m->vision == ColorVision::Normal; // a row that leaves is drawn from them
     m->lastQuadCount = static_cast<u32>(m->quads.size());

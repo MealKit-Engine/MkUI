@@ -400,6 +400,13 @@ private:
         ColorVision vision = ColorVision::Normal;
         std::vector<std::string> variants;
     } m_eyes;
+    struct { // View > In 3D: the preview draws the screen on a panel
+        bool on = false;
+        float yaw = 25.0f, pitch = -10.0f, curve = 0.0f; // degrees; curve: degrees the panel bends over
+    } m_space;
+    void drawSpaceMenu();
+    void placeInSpace(int width, int height);
+    void drawPanels();
     void applyEyes();
     void drawEyesMenu();
     bool m_interact = false;

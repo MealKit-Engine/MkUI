@@ -26,6 +26,39 @@ void App::uploadAtlases() {
     for (int* d : {g, m}) d[0] = d[1] = 1 << 30, d[2] = d[3] = -1;
 }
 
+// The camera looks along +z at a panel around the origin that would fill the preview if it stood straight
+void App::placeInSpace(int width, int height) {
+    const NodeBox board = m_ui->boxes(m_screen).empty() ? NodeBox{} : m_ui->boxes(m_screen).front();
+    const float w = std::max(board.w, 1.0f), h = std::max(board.h, 1.0f), aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1));
+    constexpr float kHalfView = 0.4142136f; // tan(22.5 degrees)
+    const float away = std::max(h, w / aspect) * 0.5f / kHalfView * 1.15f, front = away * 0.05f, back = away * 4.0f;
+    const float depth = back / (back - front);
+    const float camera[16] = {1.0f / (kHalfView * aspect), 0, 0, 0, 0, 1.0f / kHalfView, 0, 0, 0, 0, depth, 1, 0, 0, away * depth - front * depth, away};
+    m_ui->setCamera(camera);
+    const float yaw = m_space.yaw * 0.017453293f, pitch = m_space.pitch * 0.017453293f;
+    Panel p;
+    p.unit = 1.0f;
+    p.right[0] = std::cos(yaw), p.right[1] = 0.0f, p.right[2] = std::sin(yaw);
+    p.up[0] = -std::sin(yaw) * std::sin(pitch), p.up[1] = std::cos(pitch), p.up[2] = std::cos(yaw) * std::sin(pitch);
+    p.curve = m_space.curve > 0.5f ? w / (m_space.curve * 0.017453293f) : 0.0f;
+    p.twoSided = true;
+    m_ui->drawPanel(m_screen, p);
+}
+
+void App::drawPanels() {
+    static PanelList list;
+    for (const PanelDraw& p : m_ui->panels()) {
+        tessellatePanel(p, list, 32.0f); // SDL stretches a texture over a triangle without perspective
+        m_list.clear();
+        for (const PanelVertex& v : list.vertices) {
+            const float w = std::max(v.w, 1e-3f);
+            m_list.vertices.push_back({(v.x / w * 0.5f + 0.5f) * static_cast<float>(m_targetW), (0.5f - v.y / w * 0.5f) * static_cast<float>(m_targetH), v.u, v.v, v.color});
+        }
+        m_list.indices = list.indices, m_list.commands = list.commands;
+        drawList();
+    }
+}
+
 void App::renderPreview(int width, int height) {
     if (!m_target || m_targetW != width || m_targetH != height) {
         if (m_target) SDL_DestroyTexture(m_target);
@@ -39,6 +72,7 @@ void App::renderPreview(int width, int height) {
     SDL_SetRenderDrawColor(m_renderer, 38, 40, 46, 255); // stands in for the game behind the UI
     SDL_RenderClear(m_renderer);
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+    drawPanels();
     // Triangles know boxes, corners and sweeps; what is under a picture mask is drawn by the CPU, in its place between the others
     const auto pictured = [&](const Quad& q) {
         u32 n = (q.flags & kQuadKinds) == kQuadMask ? 0 : quadMask(q.flags);
@@ -555,6 +589,7 @@ void App::drawPreview(double dt) {
     Viewport viewport{0, 0, static_cast<f32>(res.w), static_cast<f32>(res.h)};
     std::copy(std::begin(res.safe), std::end(res.safe), viewport.safe);
     m_ui->update(input, viewport, dt);
+    if (m_space.on) placeInSpace(res.w, res.h);
     for (const Action& a : m_ui->actions()) {
         m_actions.push_back(a.name + (a.node.empty() ? "" : "  (" + a.node + ")") +
                             (a.dragNode.empty() ? "" : "  <- " + a.dragNode + (a.dragIndex < 0 ? "" : " " + std::to_string(a.dragIndex))));
@@ -566,6 +601,15 @@ void App::drawPreview(double dt) {
     m_focusMap = m_ui->focusMap(m_screen);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(m_target)), pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    if (m_space.on) { // no nodes are picked or moved there: a drag turns the panel
+        if (!m_interact && ImGui::IsItemActive()) {
+            m_space.yaw = std::clamp(m_space.yaw + io.MouseDelta.x * 0.4f, -80.0f, 80.0f);
+            m_space.pitch = std::clamp(m_space.pitch + io.MouseDelta.y * 0.4f, -80.0f, 80.0f);
+        }
+        m_drag = 0;
+        ImGui::End();
+        return;
+    }
 
     if (m_showSafe) { // what the device covers
         const ImU32 covered = IM_COL32(255, 80, 80, 45);

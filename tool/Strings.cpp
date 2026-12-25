@@ -557,6 +557,13 @@ constexpr mkkit::Translation kKorean[] = {
     {"off: keeps its order from left to right (a map, media keys). picture: turns the picture around too (an arrow)", "off: 왼쪽에서 오른쪽 순서를 지켜요(지도, 재생 버튼). picture: 그림도 뒤집어요(화살표)"},
     {"Keeps its text size", "글자 크기 고정"},
     {"Not larger with the player's text size: for icon fonts and logos", "플레이어의 글자 크기를 따르지 않아요. 아이콘 글꼴과 로고에 써요"},
+    {"In 3D", "3D로 보기"},
+    {"On a panel in the world", "월드에 세운 판에 그리기"},
+    {"Shows the screen as System::drawPanel does. Drag to turn it; with Interact on, the mouse points at it", "System::drawPanel처럼 보여 줘요. 끌면 돌아가고, 상호작용을 켜면 마우스로 가리켜요"},
+    {"Turned", "좌우 회전"},
+    {"Tipped", "위아래 기울기"},
+    {"Bent", "휨"},
+    {"Straight ahead", "정면으로"},
 };
 
 } // namespace
