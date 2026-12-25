@@ -734,9 +734,15 @@ void drawVector(const VectorImage& image, u32 w, u32 h, std::vector<u8>& rgba) {
 
 void drawPaint(const VectorPaint& paint, u32 w, u32 h, std::vector<u8>& rgba) {
     rgba.resize(static_cast<size_t>(w) * h * 4);
-    const u32 across = paint.kind == VectorPaintKind::Conic ? 3 : 1; // the seam of a conic one is a hard edge: several samples a pixel
+    // The seam of a conic one and the places of its colors can be hard edges: several samples for the pixels there
+    const f32 reach = std::hypot(0.5f / static_cast<f32>(w), 0.5f / static_cast<f32>(h)) / (2 * kPi);
+    const auto onEdge = [&](f32 px, f32 py) {
+        const f32 at = paintAt(paint, px, py), slack = reach / std::max(std::hypot(px - paint.p[0], py - paint.p[1]), 1e-6f); // how much a pixel spans
+        return at <= slack || at >= 1.0f - slack || std::any_of(paint.stops.begin(), paint.stops.end(), [&](const VectorStop& s) { return std::fabs(s.at - at) <= slack; });
+    };
     for (u32 y = 0; y < h; ++y)
         for (u32 x = 0; x < w; ++x) {
+            const u32 across = paint.kind == VectorPaintKind::Conic && onEdge((static_cast<f32>(x) + 0.5f) / static_cast<f32>(w), (static_cast<f32>(y) + 0.5f) / static_cast<f32>(h)) ? 3 : 1;
             f32 sum[4] = {};
             for (u32 k = 0; k < across * across; ++k) {
                 const f32 px = (static_cast<f32>(x) + (static_cast<f32>(k % across) + 0.5f) / static_cast<f32>(across)) / static_cast<f32>(w);

@@ -202,7 +202,7 @@ struct Size {
     bool drawn = false;
 };
 
-constexpr u32 kMostVectorPixels = 1024; // a side; larger ones are stretched
+constexpr u32 kMostVectorPixels = 1020; // a side; larger ones are stretched
 
 // Pictures that aren't files are in the same map: a byte no path starts with, then the key. Short enough to allocate nothing
 std::string madeName(u64 key) {

@@ -355,7 +355,7 @@ bool App::machineGraph(MachineBlock& b, const std::string& now) {
 }
 
 bool App::machineLines(MachineBlock& b) {
-    const float d = form::dpi(), spacing = ImGui::GetStyle().ItemSpacing.x, button = ImGui::GetFrameHeight();
+    const float spacing = ImGui::GetStyle().ItemSpacing.x, button = ImGui::GetFrameHeight();
     bool changed = false;
     form::section(tr("States"));
     for (size_t i = 0; i < b.states.size(); ++i) {

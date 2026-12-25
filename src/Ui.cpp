@@ -1013,6 +1013,9 @@ struct System::Impl {
     std::vector<u8> stays; // rebuild: old nodes that are still there
     bool quadsWhole = false; // quads are those of the last whole frame
     std::vector<u8> bakePixels;
+    static constexpr f32 kMostBaked = 1020.0f, kLeastBaked = 128.0f; // two of the largest go side by side in the atlas
+    f32 bakeMost = kMostBaked; // pixels a side of what is drawn here, larger ones are stretched; halved while a frame's don't fit the atlas
+    bool baking = false;       // some were drawn in this pass
     std::vector<f32> bakeCover, bakeOther;
     u32 mapped = 0;     // how many of the nodes around what is drawn now are turned, slanted or stretched
     f32 facing = 1.0f;  // -1: they show their backs
@@ -1031,6 +1034,11 @@ struct System::Impl {
     ScreenId panelFocus = kNoScreen;
     std::vector<Quad> quads;
     std::vector<u32> quadBoxes; // per quad, the RNode that drew it
+    struct LaterTip {
+        u32 index = 0;   // its RNode
+        size_t list = 0; // the number of its first list
+    };
+    std::vector<LaterTip> laterTips; // rebind: frames of open popups and the tooltip
     u32 lastQuadCount = 0;
     u32 atlasRebuilds = 0; // atlas.rebuilds() the shaped text was made with
     // Buffers kept between frames
@@ -2157,7 +2165,7 @@ struct System::Impl {
             if (at >= 0 && frame > 0 && s.nodes[static_cast<size_t>(at)].item) s.tipItems.push_back({static_cast<u32>(frame), s.nodes[static_cast<size_t>(at)].item});
         };
         for (const Popup& p : s.popups) rowFor(p.owner, static_cast<i32>(p.src));
-        if (tipShown && tipOwner.screen == s.id && tipOwner.src < s.doc.nodes.size()) rowFor(tipOwner, docNode(s, s.doc.nodes[tipOwner.src].tooltip));
+        if (const i32 tip = tipFrame(s); tip > 0) rowFor(tipOwner, tip);
         if (!s.tipItems.empty()) { // once more, now that the rows are known: a list in the popup may be one of the row's
             s.nodes.clear(), s.listCounts.clear(), s.rows.clear();
             buildSubtree(s, 0, -1, {}, -1);
@@ -2215,10 +2223,38 @@ struct System::Impl {
     // different view model per name tag). false if the expansion would differ (list counts changed): rebuild instead
     bool rebind(Screen& s) {
         size_t list = 0;
-        return !s.nodes.empty() && rebindSubtree(s, 0, {}, list);
+        laterTips.clear();
+        if (s.nodes.empty() || !rebindSubtree(s, 0, {}, list)) return false;
+        // Popups and the tooltip show the row of the node that opened them, which has its new item only now
+        const auto follow = [&](const NodeKey& owner, u32 src) {
+            const i32 at = owner ? indexOf(s, owner) : -1;
+            const Model row = at >= 0 ? s.nodes[static_cast<size_t>(at)].item : Model{};
+            for (const LaterTip& t : laterTips) {
+                size_t from = t.list;
+                if (s.nodes[t.index].src == src && !rebindNode(s, t.index, row, from)) return false;
+            }
+            return true;
+        };
+        for (const Popup& p : s.popups)
+            if (!follow(p.owner, p.src)) return false;
+        const i32 tip = tipFrame(s);
+        return tip < 0 || follow(tipOwner, static_cast<u32>(tip));
+    }
+    // The doc node of the tooltip shown on this screen, -1: none
+    i32 tipFrame(const Screen& s) const {
+        return tipShown && tipOwner.screen == s.id && tipOwner.src < s.doc.nodes.size() ? docNode(s, s.doc.nodes[tipOwner.src].tooltip) : -1;
     }
 
     bool rebindSubtree(Screen& s, u32 index, Model item, size_t& list) {
+        const u32 src = s.nodes[index].src;
+        if (s.isTip[src] && !item && (std::any_of(s.popups.begin(), s.popups.end(), [&](const Popup& p) { return p.src == src; }) || tipFrame(s) == static_cast<i32>(src))) {
+            laterTips.push_back({index, list});
+            for (u32 i = index; i < s.nodes[index].end; ++i) list += s.doc.nodes[s.nodes[i].src].widget == WidgetKind::List ? 1 : 0;
+            return true;
+        }
+        return rebindNode(s, index, item, list);
+    }
+    bool rebindNode(Screen& s, u32 index, Model item, size_t& list) {
         s.nodes[index].item = item;
         const Node& d = s.doc.nodes[s.nodes[index].src];
         const u32 end = s.nodes[index].end;
@@ -2239,20 +2275,6 @@ struct System::Impl {
         for (u32 c = index + 1; c < end; c = s.nodes[c].end)
             if (!rebindSubtree(s, c, item, list)) return false;
         return true;
-    }
-
-    bool listsChanged(Screen& s) {
-        size_t k = 0;
-        for (size_t i = 0; i < s.nodes.size(); ++i) {
-            const Node& d = s.doc.nodes[s.nodes[i].src];
-            if (d.widget != WidgetKind::List) continue;
-            Value list;
-            const u32 count = listCount(s, s.nodes[i], d, list);
-            if (k >= s.listCounts.size() || s.listCounts[k] != count) return true;
-            if (s.hasView[s.nodes[i].src] && !sameRows(s, s.nodes[i], d, list, count)) return true;
-            ++k;
-        }
-        return false;
     }
 
     // ---------------------------------------------------------------- Layout
@@ -3367,7 +3389,7 @@ struct System::Impl {
         const RNode& o = s.nodes[static_cast<size_t>(owner)];
         for (size_t i = static_cast<size_t>(s.tip); i < s.nodes[static_cast<size_t>(s.tip)].end; ++i) {
             RNode& n = s.nodes[i];
-            n.item = o.item;
+            if (n.listIndex == s.nodes[static_cast<size_t>(s.tip)].listIndex) n.item = o.item; // rows of a list in it have their own
             if (was == s.tip) continue;
             n.mix[static_cast<int>(State::Show)] = 1.0f; // appears from its "on show" look
             n.mix[static_cast<int>(State::Hide)] = 0.0f;
@@ -3755,14 +3777,14 @@ struct System::Impl {
     // The picture of a thing (its key says all that is in it but the size) for a place of w x h pixels
     template <class Draw>
     ImageInfo baked(u64 thing, f32 w, f32 h, const Draw& draw) {
-        constexpr f32 kMostPixels = 1024.0f; // a side; larger ones are stretched
         if (!(w > 0.0f) || !(h > 0.0f)) return {};
-        const f32 less = std::min(1.0f, kMostPixels / std::max(w, h));
+        const f32 less = std::min(1.0f, bakeMost / std::max(w, h));
         u32 pw = std::max(1u, static_cast<u32>(std::ceil(w * less - 0.01f))), ph = std::max(1u, static_cast<u32>(std::ceil(h * less - 0.01f)));
         atlas.settle(thing, pw, ph);
         const u64 key = sizeKey(thing, pw, ph);
         ImageInfo out;
         if (atlas.made(key, out)) return out;
+        baking = true;
         bakePixels.clear();
         draw(pw, ph, bakePixels);
         return atlas.add(key, pw, ph, bakePixels);
@@ -4519,7 +4541,7 @@ struct System::Impl {
         const f32* covered = s.hasPart ? s.part.safe : viewSafe;
         applyShape(s, viewportW / std::max(1.0f, viewportH));
         if (s.rebuild) rebuild(s);
-        else if (listsChanged(s)) rebuild(s, true);
+        else if (!s.listCounts.empty() && !rebind(s)) rebuild(s, true);
         const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);
         if (s.panel) {
             s.scale = s.density > 0.0f ? s.density : 1.0f;
@@ -4536,6 +4558,12 @@ struct System::Impl {
         s.mirrored = mirrored;
         if (s.mirrored) std::swap(s.safe[1], s.safe[3]);
         arrange(s);
+    }
+
+    // Before input, a question or a command from outside: the game may have changed or moved its lists since the last frame, and the rows
+    // still name the old items
+    void refresh(Screen& s) {
+        if (s.rebuild || (!s.listCounts.empty() && (!s.worldTemplate || s.panel) && !rebind(s))) prepare(s);
     }
 
     // ---------------------------------------------------------------- Input
@@ -5575,6 +5603,8 @@ struct System::Impl {
             nextReload = time + kReloadSeconds;
             reloadChanged();
         }
+        for (Screen& s : screens)
+            if (!s.nodes.empty() && (!s.worldTemplate || s.panel)) refresh(s);
         order.clear();
         for (Screen& s : screens)
             if (!s.worldTemplate && !s.panel && !s.closing) order.push_back(&s);
@@ -6354,7 +6384,7 @@ bool System::isOpen(ScreenId screen) const {
     const Screen* s = m->find(screen);
     return s && !s->closing;
 }
-void System::closeAll() { m->screens.clear(); }
+void System::closeAll() { m->screens.clear(), m->bakeMost = Impl::kMostBaked; }
 
 void System::bind(ScreenId screen, Model viewModel) {
     if (Screen* s = m->find(screen)) {
@@ -6444,7 +6474,7 @@ const std::vector<Quad>& System::render() {
     sortByLayer(order, false);
     const f32 noClip[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
     for (Screen* s : order) // while the last frame's quads are still there: rows that went away fade from them
-        if (s->hasLeave && !s->rebuild && !s->worldTemplate && !s->panel && !s->nodes.empty() && m->listsChanged(*s)) m->rebuild(*s, true);
+        if (s->hasLeave && !s->rebuild && !s->worldTemplate && !s->panel && !s->nodes.empty() && !m->rebind(*s)) m->rebuild(*s, true);
     // Panels and tags from far to near
     const auto depthOf = [&](const f32 at[3]) {
         f32 c[4];
@@ -6462,9 +6492,10 @@ const std::vector<Quad>& System::render() {
     };
     farFirst(m->panelCalls), farFirst(m->world);
     // An atlas that can't hold one frame restarts while quads are emitted (Atlas::image, glyph rebake); quads emitted before that point
-    // at regions that now hold other pictures, so the frame is drawn once more against the fresh atlas. Only once: a working set that
-    // can't fit would restart on every pass.
-    for (int pass = 0; pass < 2; ++pass) {
+    // at regions that now hold other pictures, so the frame is drawn once more against the fresh atlas. A working set that can't fit
+    // would restart on every pass: again only with smaller pictures of what the runtime draws itself.
+    for (int pass = 0;; ++pass) {
+        m->baking = false;
         m->atlas.beginFrame();
         m->syncAtlas();
         const u32 rebuildsBefore = m->atlas.rebuilds();
@@ -6555,6 +6586,9 @@ const std::vector<Quad>& System::render() {
         }
         m->emitCarried();
         if (m->atlas.rebuilds() == rebuildsBefore) break;
+        if (pass == 0) continue;
+        if (!m->baking || m->bakeMost <= Impl::kLeastBaked) break;
+        m->bakeMost = std::max(Impl::kLeastBaked, m->bakeMost * 0.5f);
     }
     if (!m->masks.empty()) { // the masks go first: number n is quads[n - 1]
         m->quads.insert(m->quads.begin(), m->masks.begin(), m->masks.end());
@@ -6756,7 +6790,7 @@ void System::setPreviewState(ScreenId screen, i32 node, State state) {
 void System::moveFocus(ScreenId screen, int direction) {
     Screen* s = m->find(screen);
     if (!s) return;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     m->stepFocus(*s, direction);
 }
 
@@ -6764,7 +6798,7 @@ FocusMap System::focusMap(ScreenId screen) {
     FocusMap map;
     Screen* s = m->find(screen);
     if (!s) return map;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     map.navigation = s->doc.navigation;
     std::vector<i32> stopOf(s->nodes.size(), -1), nodeOf;
     for (size_t i = 0; i < s->nodes.size(); ++i) {
@@ -6868,7 +6902,7 @@ std::vector<AccessNode> System::accessTree(ScreenId screen) {
     std::vector<AccessNode> out;
     Screen* s = m->find(screen);
     if (!s) return out;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     if (s->nodes.empty()) return out;
     m->accessIn(*s, 0, -1, out);
     for (const Popup& p : s->popups)
@@ -6878,7 +6912,7 @@ std::vector<AccessNode> System::accessTree(ScreenId screen) {
 std::string System::spoken(const AccessNode& node) const { return m->spoken(node); }
 bool System::perform(ScreenId screen, u32 id, AccessAction action, const std::string& text) {
     Screen* s = m->find(screen);
-    if (s && s->rebuild) m->prepare(*s);
+    if (s) m->refresh(*s);
     const i32 i = static_cast<i32>(id);
     if (!s || id >= s->nodes.size() || !m->focusable(*s, i)) return false;
     const Node& d = s->doc.nodes[s->nodes[id].src];
@@ -6936,7 +6970,7 @@ std::string System::textOf(ScreenId screen, const std::string& nodeName) const {
 bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     size_t k = 0;
     const std::string_view name = numbered(nodeName, k);
     i32 found = -1;
@@ -6978,7 +7012,7 @@ bool System::finishTyping(ScreenId screen, const std::string& nodeName) {
 bool System::openPopup(ScreenId screen, const std::string& frame, const std::string& byNode) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     const i32 src = m->docNode(*s, frame);
     if (src < 0 || !s->isTip[static_cast<size_t>(src)]) return false;
     i32 owner = -1;
@@ -7008,7 +7042,7 @@ void System::toast(const std::string& uiPath, f64 seconds, Model viewModel, i32 
 void System::setPreviewPopup(ScreenId screen, i32 node) {
     Screen* s = m->find(screen);
     if (!s) return;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     while (node >= 0 && static_cast<size_t>(node) < s->doc.nodes.size() && !s->isTip[static_cast<size_t>(node)]) node = s->doc.nodes[static_cast<size_t>(node)].parent;
     if (node >= 0 && static_cast<size_t>(node) >= s->doc.nodes.size()) node = -1;
     bool there = false;
@@ -7078,7 +7112,7 @@ bool System::textCaret(f32 rect[4]) const {
 bool System::press(ScreenId screen, const std::string& nodeName) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     size_t skip = 0;
     const std::string_view name = numbered(nodeName, skip);
     for (size_t i = 0; i < s->nodes.size(); ++i)
@@ -7102,7 +7136,7 @@ bool System::pressAny(const std::string& nodeName) {
 bool System::focusText(ScreenId screen, const std::string& nodeName) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s);
+    m->refresh(*s);
     for (size_t i = 0; i < s->nodes.size(); ++i) {
         const Node& d = s->doc.nodes[s->nodes[i].src];
         if (d.name != nodeName || d.widget != WidgetKind::TextInput || !m->focusable(*s, static_cast<i32>(i))) continue;

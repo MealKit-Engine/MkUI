@@ -2395,8 +2395,8 @@ void testMotion() {
 void testScreenState() {
     Bench b;
     b.open("@format ui 1\nlocal tab 0\nlocal open false\nmachine door\n  state shut\n  state open opened\n  go shut open on knock\n  go open shut after 1\nend\n"
-           "board t 1000 500\n  frame two\n    pos 0 0\n    size 100 100\n    setLocal tab 2\n    setLocal open toggle\n  end\n  text t\n    pos 200 0\n    content {machine.door}\n  end\nend\n");
-    check(b.errors().empty() && b.ui.textOf(b.screen, "t") == "shut", "a machine starts in its first state");
+           "board t 1000 500\n  frame two\n    pos 0 0\n    size 100 100\n    setLocal tab 2\n    setLocal open toggle\n  end\n  text now\n    pos 200 0\n    content {machine.door}\n  end\nend\n");
+    check(b.errors().empty() && b.ui.textOf(b.screen, "now") == "shut", "a machine starts in its first state");
     b.ui.press(b.screen, "two");
     mkui::Value v;
     check(b.ui.local(b.screen, "tab", v) && *static_cast<float*>(v.data) == 2.0f && b.ui.local(b.screen, "open", v) && *static_cast<bool*>(v.data), "a press sets the screen's own values");
@@ -2407,7 +2407,7 @@ void testScreenState() {
     check(opened && b.ui.machineState(b.screen, "door") == "open", "an action takes it on, and the state's action is fired");
     b.frame(1.1);
     b.frame();
-    check(b.ui.machineState(b.screen, "door") == "shut" && b.ui.textOf(b.screen, "t") == "shut", "and time takes it back");
+    check(b.ui.machineState(b.screen, "door") == "shut" && b.ui.textOf(b.screen, "now") == "shut", "and time takes it back");
 }
 
 void testChoices() {
@@ -2585,6 +2585,18 @@ struct Painter {
         return std::abs(p[0] - r) <= off && std::abs(p[1] - g) <= off && std::abs(p[2] - b) <= off;
     }
 };
+
+// More large pictures than the atlas holds at full size: drawn smaller, then kept
+void testLargeShapes() {
+    Bench b;
+    b.view = {0, 0, 1000, 1000};
+    b.open("@format ui 1\nboard t 1000 1000\n  shape star 5 0.4\n  fill conic 0.5 0.5 90 #FF0000 #00FF00 0.3 #0000FF\n  stroke 3 #FFFFFF\n  innerShadow 0 2 4 0 #000000\n  glow 6 #FFAA00\n"
+           "  frame other\n    size 1000 1000\n    shape star 6 0.4\n    fill #FF0000\n    stroke 5 #00FF00\n  end\nend\n");
+    b.frame();
+    const mkui::u32 restarts = b.ui.stats().atlasRestarts;
+    b.frame();
+    check(b.errors().empty() && restarts > 0 && b.ui.stats().atlasRestarts == restarts, "large shapes aren't drawn again in every frame");
+}
 
 void testVectorShapes() {
     mkui::VectorPath path;
@@ -2915,6 +2927,7 @@ void testAccessTree() {
     std::vector<mkui::ValueModel>& list = b.vm.list("items");
     list.resize(3);
     for (size_t i = 0; i < 3; ++i) list[i].set("name", std::string(1, static_cast<char>('a' + i)));
+    b.host.files["ui/a.png"] = "a";
     b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame sound\n    size 200 40\n    toggle sound\n    hint Turns the music off\n    text caption\n      content <1>Sound</1>\n    end\n  end\n"
            "  frame volume\n    pos 0 50\n    size 200 20\n    slider volume 0 1 0.1\n    label Volume\n  end\n  frame hp\n    pos 0 80\n    size 200 20\n    label Health\n    widthRatio hp\n  end\n"
            "  image art\n    pos 0 110\n    size 20 20\n    src ui/a.png\n  end\n  text news\n    pos 0 140\n    content {news}\n    live now\n  end\n  text dots\n    pos 0 170\n    content ...\n    unread\n  end\n"
@@ -3309,6 +3322,7 @@ int main() {
     testBidi();
     testTextFeatures();
     testVectorShapes();
+    testLargeShapes();
     testDrawing();
     testTransforms();
     testChoices();

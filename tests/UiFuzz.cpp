@@ -228,6 +228,11 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
             return false;
         }
         if (random.chance(10)) rows.resize(random.below(60)), ui.bind(screen, vm.model());
+        if (random.chance(10)) { // as many rows, somewhere else in memory
+            std::vector<mkui::ValueModel> moved;
+            for (mkui::ValueModel& row : rows) moved.push_back(std::move(row));
+            rows.swap(moved);
+        }
     }
     ui.boxes(screen);
     ui.info(screen);
