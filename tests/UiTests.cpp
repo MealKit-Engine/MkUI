@@ -16,6 +16,7 @@
 #include <cmath>
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -2547,16 +2548,9 @@ void testToast() {
     check(b.ui.screens().size() == 1, "until none is left");
 }
 
-// A host that keeps the image atlas, so what is drawn can be looked at
+// A screen of 400 x 400 pixels that can be looked at
 struct Painter {
-    struct PaintHost : MemoryHost {
-        std::vector<mkui::u8> images = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4, 0);
-        void uploadAtlas(mkui::AtlasKind kind, mkui::u32 x, mkui::u32 y, mkui::u32 w, mkui::u32 h, const mkui::u8* pixels) override {
-            if (kind != mkui::AtlasKind::Images) return;
-            for (mkui::u32 row = 0; row < h; ++row)
-                std::memcpy(&images[(static_cast<size_t>(y + row) * mkui::kAtlasSize + x) * 4], pixels + static_cast<size_t>(row) * w * 4, static_cast<size_t>(w) * 4);
-        }
-    } host;
+    FontHost host;
     mkui::ValueModel vm;
     mkui::System ui{host, mkui::valueBinder()};
     mkui::ScreenId screen = 0;
@@ -2574,7 +2568,7 @@ struct Painter {
         ui.update(in, {0, 0, 400, 400}, dt);
         quads = ui.render();
         canvas.clear(400, 400, mkui::rgba(0, 0, 0, 255));
-        mkui::drawQuads(quads, {nullptr, host.images.data()}, canvas);
+        mkui::drawQuads(quads, host.atlas, canvas);
     }
     bool is(unsigned x, unsigned y, int r, int g, int b, int off = 8) const {
         const mkui::u8* p = canvas.at(x, y);
@@ -2598,7 +2592,7 @@ void testVectorShapes() {
     cover.clear(), area = 0;
     mkui::coverage(arc, false, same, 20, 20, cover);
     for (const float v : cover) area += v;
-    check(std::fabs(area - 157.08f) < 3.0f, "half a circle and its other half from arcs"); // the right half: the second arc goes back along the left, cut off at 0
+    check(std::fabs(area - 314.16f) < 3.0f, "a circle of two arcs");
     mkui::VectorStroke stroke;
     stroke.width = 2;
     mkui::VectorPath line;
@@ -2695,7 +2689,114 @@ void testTransforms() {
 }
 
 
+std::vector<mkui::Quad> glyphsOf(const std::vector<mkui::Quad>& quads) {
+    std::vector<mkui::Quad> out;
+    for (const mkui::Quad& q : quads)
+        if ((q.flags & mkui::kQuadKinds) == mkui::kQuadGlyph) out.push_back(q);
+    return out;
+}
+
+void testBidi() {
+    using namespace mkui;
+    const u32 text[] = {'a', 'b', ' ', 0x5D0, 0x5D1, ' ', '1', '2', ' ', 0x5D2, '!'}; // ab ALEF BET 12 GIMEL !
+    constexpr size_t n = std::size(text);
+    u8 levels[n];
+    u32 order[n];
+    check(bidiLevels(text, n, TextDirection::Auto, levels) == 0, "a paragraph runs like its first letter");
+    check(levels[0] == 0 && levels[3] == 1 && levels[6] == 2 && levels[9] == 1 && levels[10] == 0, "levels");
+    bidiOrder(levels, n, 0, order);
+    const u32 shown[] = {0, 1, 2, 9, 8, 6, 7, 5, 4, 3, 10};
+    check(std::equal(std::begin(shown), std::end(shown), order), "digits keep their order inside right-to-left text");
+    check(bidiLevels(text, n, TextDirection::RightToLeft, levels) == 1 && levels[0] == 2 && levels[10] == 1, "the direction can be set");
+    check(joinedForm(0, 0x628, 0) == 0xFE8F && joinedForm(0, 0x628, 0x628) == 0xFE91 && joinedForm(0x628, 0x628, 0x628) == 0xFE92 && joinedForm(0x628, 0x628, 0) == 0xFE90,
+          "Arabic letters take their form from their neighbors");
+    check(joinedForm(0x627, 0x628, 0) == 0xFE8F && joinedForm(0x628, 0x627, 0x628) == 0xFE8E, "alef joins only to the letter before it");
+    check(lamAlef(0x644, 0x627, false) == 0xFEFB && lamAlef(0x644, 0x627, true) == 0xFEFC && lamAlef(0x628, 0x627, false) == 0, "lam and alef");
+}
+
+void testTextFeatures() {
+    struct TextBench {
+        FontHost host;
+        mkui::ValueModel vm;
+        mkui::System ui{host, mkui::valueBinder()};
+        mkui::ScreenId screen = 0;
+        mkui::FrameInput in;
+        void open(const std::string& text) {
+            host.files["ui/t.ui"] = text;
+            screen = ui.open("ui/t.ui");
+            ui.bind(screen, vm.model());
+            frame();
+        }
+        void frame(double dt = 0.016) {
+            ui.update(in, {0, 0, 1000, 700}, dt);
+            ui.render();
+        }
+    } b;
+    b.open("@format ui 1\nboard t 1000 700\n  text spoken\n    size 600 hug\n    content One. Two\n    typewriter 10 pause 1\n    typedAction shown\n  end\n"
+           "  text link\n    pos 0 100\n    size hug hug\n    content Go to <link:shop>the shop</link>\n  end\n"
+           "  text fitted\n    pos 0 200\n    size 200 40\n    content A long line that is much wider than its box\n    fontSize 80\n    wrap none\n    autoSize 6\n  end\n"
+           "  text column\n    pos 700 0\n    size hug hug\n    writing vertical\n    content \xEA\xB0\x80\xEB\x82\x98\xEB\x8B\xA4\n    fontSize 40\n  end\n"
+           "  text wide\n    pos 0 300\n    size 300 hug\n    textAlign justify\n    content some words that need more than one line to be shown\n  end\n"
+           "  text filled\n    pos 0 500\n    size hug hug\n    content HHHH\n    textFill linear 0 0 1 0 #FF0000 #0000FF\n  end\n"
+           "  text reading\n    pos 0 600\n    size hug hug\n    content <ruby:abc>X</ruby>\n  end\nend\n");
+    check(b.ui.info(b.screen).errors.empty(), "text lines are read");
+    const auto count = [&](const char* name) {
+        const std::vector<mkui::NodeBox> boxes = b.ui.boxes(b.screen);
+        const std::vector<mkui::Quad>& quads = b.ui.render();
+        size_t out = 0;
+        for (size_t i = 0; i < quads.size(); ++i)
+            out += (quads[i].flags & mkui::kQuadKinds) == mkui::kQuadGlyph && boxes[b.ui.quadBoxes()[i]].name == name;
+        return out;
+    };
+    check(count("spoken") < 3 && b.ui.typing(b.screen, "spoken"), "a typewriter starts with little");
+    for (int i = 0; i < 40; ++i) b.frame(0.016f);
+    check(count("spoken") == 4, "it rests after a sentence");
+    check(b.ui.finishTyping(b.screen, "spoken"), "it can be finished");
+    b.frame();
+    bool shown = false;
+    for (const mkui::Action& a : b.ui.actions()) shown |= a.name == "shown";
+    check(shown && count("spoken") == 7 && !b.ui.finishTyping(b.screen, "spoken"), "then all of it is there, and its action fires once");
+
+    const auto boxOf = [&](const char* name) {
+        for (const mkui::NodeBox& n : b.ui.boxes(b.screen))
+            if (n.name == name) return n;
+        return mkui::NodeBox{};
+    };
+    const mkui::NodeBox fitted = boxOf("fitted"), column = boxOf("column"), reading = boxOf("reading"), link = boxOf("link");
+    check(!fitted.overflow && fitted.fontSize < 80 && fitted.fontSize >= 6, "autoSize fits the box");
+    check(column.h > column.w * 1.5f, "vertical writing goes down");
+    check(reading.h > 24 * 1.2f + 8, "a reading takes room above its letters");
+    check(count("reading") == 4, "and is drawn");
+
+    const std::vector<mkui::Quad> filled = [&] {
+        std::vector<mkui::Quad> out;
+        const std::vector<mkui::NodeBox> boxes = b.ui.boxes(b.screen);
+        const std::vector<mkui::Quad>& quads = b.ui.render();
+        for (size_t i = 0; i < quads.size(); ++i)
+            if (boxes[b.ui.quadBoxes()[i]].name == "filled") out.push_back(quads[i]);
+        return out;
+    }();
+    check(filled.size() == 4 && (filled[0].flags & mkui::kQuadLinear) && (filled[0].color0 & 0xFF) > 200 && ((filled[3].color1 >> 16) & 0xFF) > 200, "textFill runs over the whole text");
+
+    const float scale = b.ui.info(b.screen).scale;
+    const auto press = [&](float x, float y) {
+        b.in.mouse = true, b.in.mouseX = x * scale + b.ui.info(b.screen).originX, b.in.mouseY = y * scale + b.ui.info(b.screen).originY;
+        b.in.mouseDown = b.in.mousePressed = true;
+        b.frame();
+        b.in.mousePressed = b.in.mouseDown = false;
+        b.frame();
+        std::string fired;
+        for (const mkui::Action& a : b.ui.actions()) fired = a.name + ":" + a.field;
+        return fired;
+    };
+    check(press(link.x + link.w - 10, link.y + link.h * 0.5f) == "shop:shop", "a link fires its name");
+    check(press(link.x + 4, link.y + link.h * 0.5f).empty(), "the words around it don't");
+}
+
+
 int main() {
+    testBidi();
+    testTextFeatures();
     testVectorShapes();
     testDrawing();
     testTransforms();

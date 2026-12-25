@@ -1,5 +1,7 @@
 #include "mkui/Atlas.h"
 
+#include "FontTables.h"
+
 #include "mkui/Host.h"
 #include "mkui/Vector.h"
 
@@ -166,6 +168,8 @@ struct FontFile {
     u64 time = 0;
     std::vector<u8> data;
     stbtt_fontinfo info{};
+    FontTables tables;
+    bool onlyPictures = false; // no outlines to bake
     f32 scale = 0.0f; // font units → baked pixels
     FontMetrics metrics;
 };
@@ -258,7 +262,26 @@ struct Atlas::Impl {
             if (!loadFont(f)) continue;
             fonts.push_back(std::move(f));
         }
+        for (FontFile& f : fonts) f.tables.open(f.data, static_cast<size_t>(std::max(stbtt_GetFontOffsetForIndex(f.data.data(), 0), 0))); // they stay where they are now
         if (fonts.empty()) host->log(LogLevel::Warn, "UI: no fonts in assets/fonts - text is not drawn");
+    }
+
+    // A font of pictures alone (CBDT, most color emoji fonts) has no outlines, without which stb_truetype doesn't open it: it is told that
+    // the pictures are the outlines, and never asked for one
+    static bool openPictures(FontFile& f, size_t offset) {
+        const auto rename = [&](const char* from, const char* to) {
+            for (size_t i = 0, count = offset + 6 <= f.data.size() ? static_cast<size_t>(f.data[offset + 4] << 8 | f.data[offset + 5]) : 0; i < count; ++i) {
+                const size_t at = offset + 12 + i * 16;
+                if (at + 16 > f.data.size()) return false;
+                if (std::memcmp(&f.data[at], from, 4) == 0) return std::memcpy(&f.data[at], to, 4), true;
+            }
+            return false;
+        };
+        const bool pictures = rename("CBDT", "glyf"), places = rename("CBLC", "loca");
+        f.onlyPictures = pictures && places && stbtt_InitFont(&f.info, f.data.data(), static_cast<int>(offset));
+        if (pictures) rename("glyf", "CBDT");
+        if (places) rename("loca", "CBLC");
+        return f.onlyPictures;
     }
 
     bool loadFont(FontFile& f) {
@@ -267,7 +290,7 @@ struct Atlas::Impl {
         f.data.assign(bytes.begin(), bytes.end());
         f.time = host->fileTime(f.path);
         const int offset = stbtt_GetFontOffsetForIndex(f.data.data(), 0);
-        if (offset < 0 || !stbtt_InitFont(&f.info, f.data.data(), offset)) {
+        if (offset < 0 || (!stbtt_InitFont(&f.info, f.data.data(), offset) && !openPictures(f, static_cast<size_t>(offset)))) {
             host->log(LogLevel::Warn, "UI: cannot read font assets/" + f.path);
             return false;
         }
@@ -277,6 +300,23 @@ struct Atlas::Impl {
         const f32 em = f.scale / kBakePixels;
         f.metrics = {static_cast<f32>(ascent) * em, static_cast<f32>(-descent) * em, static_cast<f32>(lineGap) * em};
         return true;
+    }
+
+    FoundGlyph find(i32 font, u32 codepoint) {
+        const auto [seen, isNew] = found.try_emplace((static_cast<u64>(font) << 32) | codepoint);
+        FoundGlyph& f = seen->second;
+        if (!isNew) return f;
+        f.font = font;
+        if (codepoint & kGlyphCode) { // sequence(): already a glyph of this font
+            f.index = static_cast<int>(codepoint & ~kGlyphCode);
+            return f;
+        }
+        f.index = stbtt_FindGlyphIndex(&fonts[static_cast<size_t>(font)].info, static_cast<int>(codepoint));
+        for (size_t i = 0; f.index == 0 && i < fonts.size(); ++i) { // in other fonts
+            f.index = stbtt_FindGlyphIndex(&fonts[i].info, static_cast<int>(codepoint));
+            if (f.index) f.font = static_cast<i32>(i);
+        }
+        return f;
     }
 
     void resetGlyphs() {
@@ -409,6 +449,7 @@ struct Atlas::Impl {
         int advance = 0, lsb = 0;
         stbtt_GetGlyphHMetrics(&f.info, glyphIndex, &advance, &lsb);
         g.advance = static_cast<f32>(advance) * f.scale * em;
+        if (f.onlyPictures) return g;
         stbtt_vertex* verts = nullptr;
         const int count = stbtt_GetGlyphShape(&f.info, glyphIndex, &verts);
         if (count <= 0) return g; // empty glyph (space)
@@ -514,29 +555,78 @@ const FontMetrics& Atlas::metrics(i32 font) {
 
 Glyph Atlas::glyph(i32& font, u32 codepoint) {
     if (font < 0 || font >= static_cast<i32>(m->fonts.size())) return m->none;
-    const auto [seen, isNew] = m->found.try_emplace((static_cast<u64>(font) << 32) | codepoint);
-    FoundGlyph& f = seen->second;
-    if (isNew) {
-        f.font = font;
-        f.index = stbtt_FindGlyphIndex(&m->fonts[static_cast<size_t>(font)].info, static_cast<int>(codepoint));
-        for (size_t i = 0; f.index == 0 && i < m->fonts.size(); ++i) { // in other fonts
-            f.index = stbtt_FindGlyphIndex(&m->fonts[i].info, static_cast<int>(codepoint));
-            if (f.index) f.font = static_cast<i32>(i);
-        }
-    }
+    const FoundGlyph f = m->find(font, codepoint);
     font = f.font;
     const u64 key = (static_cast<u64>(f.font) << 32) | codepoint;
     if (const auto it = m->glyphs.find(key); it != m->glyphs.end()) {
         use(it->second);
         return it->second;
     }
-    const Glyph baked = m->bake(m->fonts[static_cast<size_t>(f.font)], f.index, key); // .notdef if missing
+    FontFile& file = m->fonts[static_cast<size_t>(f.font)];
+    Glyph baked;
+    f32 box[4];
+    if (f.index && file.tables.colored() && file.tables.box(file.info, static_cast<u32>(f.index), box)) {
+        int advance = 0, side = 0;
+        stbtt_GetGlyphHMetrics(&file.info, f.index, &advance, &side);
+        baked.valid = baked.color = true;
+        baked.advance = static_cast<f32>(advance) * file.scale / kBakePixels;
+        baked.x0 = box[0], baked.y0 = box[1], baked.x1 = box[2], baked.y1 = box[3];
+    } else baked = m->bake(file, f.index, key); // .notdef if missing
     m->glyphs[key] = baked;
     return baked;
 }
 
+bool Atlas::has(i32 font, u32 codepoint) { return font >= 0 && font < static_cast<i32>(m->fonts.size()) && m->find(font, codepoint).index != 0; }
+
+ImageInfo Atlas::colorGlyph(i32 font, u32 codepoint, f32 pixels) {
+    if (!m->host || font < 0 || font >= static_cast<i32>(m->fonts.size()) || !(pixels > 0.0f)) return m->noImage;
+    const Glyph g = glyph(font, codepoint);
+    if (!g.color) return m->noImage;
+    FontFile& file = m->fonts[static_cast<size_t>(font)];
+    const int index = m->find(font, codepoint).index;
+    const f32 less = std::min(1.0f, static_cast<f32>(kMostVectorPixels) / (std::max(g.x1 - g.x0, g.y1 - g.y0) * pixels));
+    const auto whole = [&](f32 em) { return std::max(1u, static_cast<u32>(std::ceil(em * pixels * less - 0.01f))); };
+    u32 w = whole(g.x1 - g.x0), h = whole(g.y1 - g.y0);
+    const u64 name[2] = {file.time, static_cast<u64>(static_cast<u32>(index))};
+    const u64 thing = hashBytes(name, sizeof(name), hashBytes(file.path.data(), file.path.size()));
+    settle(thing, w, h);
+    const u64 key = sizeKey(thing, w, h);
+    ImageInfo out;
+    if (made(key, out)) return out;
+    std::vector<u8> rgba;
+    if (!file.tables.draw(file.info, *m->host, static_cast<u32>(index), w, h, rgba)) {
+        w = h = 1;
+        rgba.assign(4, 0); // a broken picture: nothing, and not asked for again each frame
+    }
+    return add(key, w, h, rgba);
+}
+
+u32 Atlas::sequence(i32& font, const u32* codepoints, size_t count, size_t& used) {
+    if (font < 0 || font >= static_cast<i32>(m->fonts.size()) || count < 2) return 0;
+    const FoundGlyph first = m->find(font, codepoints[0]);
+    if (!first.index) return 0;
+    FontFile& file = m->fonts[static_cast<size_t>(first.font)];
+    constexpr size_t kMost = 16;
+    u32 glyphs[kMost];
+    size_t from[kMost + 1]; // the code points before each glyph
+    size_t n = 0;
+    for (size_t i = 0; i < count && n < kMost; ++i) {
+        const int index = i ? stbtt_FindGlyphIndex(&file.info, static_cast<int>(codepoints[i])) : first.index;
+        if (!index && codepoints[i] == 0xFE0F) continue; // "as a picture": most fonts leave it out
+        if (!index) break;
+        from[n] = i, glyphs[n++] = static_cast<u32>(index);
+    }
+    from[n] = n ? from[n - 1] + 1 : 0;
+    size_t glyphsUsed = 0;
+    const u32 made = file.tables.ligature(glyphs, n, glyphsUsed);
+    if (!made) return 0;
+    used = from[glyphsUsed];
+    font = first.font;
+    return kGlyphCode | made;
+}
+
 f32 Atlas::kerning(i32 font, u32 a, u32 b) {
-    if (font < 0 || font >= static_cast<i32>(m->fonts.size())) return 0.0f;
+    if (font < 0 || font >= static_cast<i32>(m->fonts.size()) || ((a | b) & kGlyphCode)) return 0.0f;
     constexpr size_t kMostKept = 1u << 16;
     if (m->kernings.size() >= kMostKept) m->kernings.clear();
     const auto [it, isNew] = m->kernings.try_emplace((static_cast<u64>(font) << 42) | (static_cast<u64>(a & 0x1FFFFFu) << 21) | (b & 0x1FFFFFu));

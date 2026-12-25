@@ -1,8 +1,11 @@
 #include "mkui/Text.h"
 
+#include "mkui/Bidi.h"
 #include "mkui/Document.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <iterator>
 
 namespace mkui {
 namespace {
@@ -11,7 +14,50 @@ constexpr u32 kEllipsis = 0x2026; // …
 
 bool isWide(u32 cp) { // characters broken per syllable (Hangul, Han, Kana, fullwidth symbols)
     return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
-           (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF);
+           (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x3FFFF) || (cp & kGlyphCode);
+}
+
+// A line doesn't start with the first ones (closing marks, small kana), nor end with the second ones (opening marks)
+constexpr u32 kNotFirst[] = {'!', '%', ')', ',', '.', ':', ';', '?', ']', '}', 0xA2, 0xB0, 0x2019, 0x201D, 0x2026, 0x3001, 0x3002, 0x3005, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015,
+                             0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30EE,
+                             0x30FB, 0x30FC, 0xFF01, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF3D, 0xFF5D, 0xFF5E};
+constexpr u32 kNotLast[] = {'(', '[', '{', 0x2018, 0x201C, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0xFF08, 0xFF3B, 0xFF5B};
+bool notFirst(u32 cp) { return std::binary_search(std::begin(kNotFirst), std::end(kNotFirst), cp); }
+bool notLast(u32 cp) { return std::binary_search(std::begin(kNotLast), std::end(kNotLast), cp); }
+
+// Parts of an emoji that show nothing by themselves: joiners, "as text" and "as a picture", tags after a letter
+bool isInvisible(u32 cp) { return (cp >= 0x200B && cp <= 0x200F) || cp == 0x2060 || cp == 0xFE0E || cp == 0xFE0F || (cp >= 0xE0020 && cp <= 0xE007F); }
+bool joinsEmoji(u32 cp) { return cp == 0x200D || cp == 0xFE0F || cp == 0x20E3 || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0x1F1E6 && cp <= 0x1F1FF) || (cp >= 0xE0020 && cp <= 0xE007F); }
+
+// "<name:value>" at i: where the value starts and ends. false: something else
+bool tagAt(const std::vector<u32>& cps, size_t i, const char* name, size_t& from, size_t& to) {
+    size_t j = i + 1;
+    for (; *name; ++name, ++j)
+        if (j >= cps.size() || cps[j] != static_cast<u32>(*name)) return false;
+    if (j >= cps.size() || cps[j] != ':') return false;
+    from = ++j;
+    while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
+    to = j;
+    return j < cps.size() && cps[j] == '>' && to > from;
+}
+bool closesAt(const std::vector<u32>& cps, size_t i, const char* name) {
+    size_t j = i + 1;
+    if (j >= cps.size() || cps[j++] != '/') return false;
+    for (; *name; ++name, ++j)
+        if (j >= cps.size() || cps[j] != static_cast<u32>(*name)) return false;
+    return j < cps.size() && cps[j] == '>';
+}
+std::string utf8Of(const std::vector<u32>& cps, size_t from, size_t to) {
+    std::string out;
+    const auto tail = [&](u32 bits) { out += static_cast<char>(0x80 | (bits & 0x3F)); };
+    for (size_t c = from; c < to; ++c) {
+        const u32 p = cps[c];
+        if (p < 0x80) out += static_cast<char>(p);
+        else if (p < 0x800) out += static_cast<char>(0xC0 | (p >> 6)), tail(p);
+        else if (p < 0x10000) out += static_cast<char>(0xE0 | (p >> 12)), tail(p >> 6), tail(p);
+        else out += static_cast<char>(0xF0 | (p >> 18)), tail(p >> 12), tail(p >> 6), tail(p);
+    }
+    return out;
 }
 
 } // namespace
@@ -92,6 +138,99 @@ void shapeCap(const u32* text, size_t count, u16 runIndex, Atlas& atlas, Shaped&
     out.glyphs.back().advance = pad + around.letterSpacing;
 }
 
+// The reading over the glyphs from begin on. What is wider than them spreads them
+void shapeRuby(const std::vector<u32>& cps, size_t from, size_t to, u32 begin, Atlas& atlas, Shaped& out) {
+    Ruby r;
+    r.begin = begin, r.end = static_cast<u32>(out.glyphs.size());
+    r.smallBegin = static_cast<u32>(out.small.size());
+    if (r.end == r.begin) return;
+    const TextRun& run = out.runs[out.glyphs[begin].run];
+    for (size_t i = from; i < to; ++i) {
+        ShapedGlyph g;
+        g.cp = cps[i], g.run = out.glyphs[begin].run, g.font = run.font;
+        g.glyph = atlas.glyph(g.font, g.cp);
+        g.advance = g.glyph.advance * run.size * kRubySize;
+        r.width += g.advance;
+        out.small.push_back(g);
+    }
+    r.smallEnd = static_cast<u32>(out.small.size());
+    f32 below = 0.0f;
+    for (u32 i = r.begin; i < r.end; ++i) below += out.glyphs[i].advance;
+    const f32 more = std::max(0.0f, r.width - below) / static_cast<f32>(r.end - r.begin);
+    out.rubies.push_back(r);
+    for (u32 i = r.begin; i < r.end; ++i) {
+        ShapedGlyph& g = out.glyphs[i];
+        g.advance += more, g.shift += more * 0.5f;
+        g.ruby = static_cast<u16>(out.rubies.size());
+    }
+}
+
+// Arabic letters take the form their neighbors ask for, and every glyph its level
+void shapeRightToLeft(const Node& d, Atlas& atlas, Shaped& out) {
+    std::vector<ShapedGlyph>& glyphs = out.glyphs;
+    out.codepoints.resize(glyphs.size()); // as they were written: the forms are told from these
+    for (size_t i = 0; i < glyphs.size(); ++i) out.codepoints[i] = glyphs[i].cp;
+    const auto before = [&](size_t i) -> u32 { // marks don't come between
+        while (i-- > 0)
+            if (!isArabicMark(out.codepoints[i])) return out.codepoints[i];
+        return 0;
+    };
+    const auto after = [&](size_t i) -> u32 {
+        while (++i < glyphs.size())
+            if (!isArabicMark(out.codepoints[i])) return out.codepoints[i];
+        return 0;
+    };
+    std::vector<bool> gone(glyphs.size(), false);
+    for (size_t i = 0; i < glyphs.size(); ++i) {
+        ShapedGlyph& g = glyphs[i];
+        if (g.cap || g.image >= 0 || gone[i]) continue;
+        if (isArabicMark(g.cp)) {
+            g.mark = true, g.advance = 0.0f;
+            continue;
+        }
+        const u32 last = before(i);
+        u32 form = joinedForm(last, g.cp, after(i));
+        if (!out.plain && i + 1 < glyphs.size() && !glyphs[i + 1].cap)
+            if (const u32 pair = lamAlef(g.cp, glyphs[i + 1].cp, joinsAfter(last)); pair && atlas.has(g.font, pair)) form = pair, gone[i + 1] = true;
+        if (form == g.cp || !atlas.has(g.font, form)) continue;
+        const TextRun& r = out.runs[g.run];
+        g.font = r.font;
+        g.cp = form;
+        g.glyph = atlas.glyph(g.font, form);
+        g.advance = g.glyph.advance * r.size + r.letterSpacing;
+    }
+    size_t kept = 0;
+    std::vector<u32> at(glyphs.size() + 1); // where each glyph went, for the readings
+    for (size_t i = 0; i < glyphs.size(); ++i) {
+        at[i] = static_cast<u32>(kept);
+        if (gone[i]) continue;
+        out.codepoints[kept] = out.codepoints[i];
+        glyphs[kept++] = glyphs[i];
+    }
+    at[glyphs.size()] = static_cast<u32>(kept);
+    glyphs.resize(kept);
+    out.codepoints.resize(kept);
+    for (Ruby& r : out.rubies) r.begin = at[r.begin], r.end = at[r.end];
+    out.levels.resize(kept);
+    for (size_t from = 0; from < kept;) {
+        size_t to = from;
+        while (to < kept && glyphs[to].cp != '\n') ++to;
+        const u8 base = bidiLevels(&out.codepoints[from], to - from, d.direction, &out.levels[from]);
+        if (to < kept) out.levels[to++] = base;
+        for (size_t i = from; i < to; ++i) {
+            if ((out.levels[i] & 1) && glyphs[i].image < 0 && !glyphs[i].cap)
+                if (const u32 m = mirrored(glyphs[i].cp); m != glyphs[i].cp) {
+                    const TextRun& r = out.runs[glyphs[i].run];
+                    glyphs[i].cp = m, glyphs[i].font = r.font;
+                    glyphs[i].glyph = atlas.glyph(glyphs[i].font, m);
+                    glyphs[i].advance = glyphs[i].glyph.advance * r.size + r.letterSpacing;
+                }
+            if (base) out.levels[i] = static_cast<u8>(out.levels[i] | 0x80);
+        }
+        from = to;
+    }
+}
+
 } // namespace
 
 // Resolves tags (<1>…</1>) into styles and decides font/size/width per glyph
@@ -101,6 +240,12 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
     out.glyphs.clear();
     out.lines.clear();
     out.images.clear();
+    out.small.clear();
+    out.rubies.clear();
+    out.links.clear();
+    out.levels.clear();
+    out.order.clear();
+    out.waits = 0.0f;
     out.width = out.height = 0.0f;
     TextRun base;
     base.font = atlas.font(d.text.font);
@@ -109,6 +254,12 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
     base.underline = d.text.underline;
     base.strike = d.text.strike;
     out.runs.push_back(base);
+    const f32 grow = d.fitMin > 0.0f && size > 0.0f && d.text.size > 0.0f ? size / d.text.size : 1.0f; // "autoSize": its spans go along
+    u16 link = 0;
+    f32 wait = 0.0f;
+    size_t rubyFrom = 0, rubyTo = 0;
+    u32 rubyBegin = 0;
+    bool rightToLeft = d.direction == TextDirection::RightToLeft;
     constexpr size_t kMaxNesting = 16; // deeper tags keep the outer style
     u16 stack[kMaxNesting] = {0};
     size_t depth = 1;
@@ -120,18 +271,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
             size_t j = i + 5; // <img:path>: a picture one em tall, as wide as its aspect ratio makes it
             while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
             if (j < cps.size() && cps[j] == '>' && j > i + 5) {
-                std::string path;
-                for (size_t c = i + 5; c < j; ++c) { // back to UTF-8 (asset paths may hold any letters)
-                    const u32 p = cps[c];
-                    if (p < 0x80) path += static_cast<char>(p);
-                    else if (p < 0x800) path += static_cast<char>(0xC0 | (p >> 6)), path += static_cast<char>(0x80 | (p & 0x3F));
-                    else if (p < 0x10000)
-                        path += static_cast<char>(0xE0 | (p >> 12)), path += static_cast<char>(0x80 | ((p >> 6) & 0x3F)),
-                            path += static_cast<char>(0x80 | (p & 0x3F));
-                    else
-                        path += static_cast<char>(0xF0 | (p >> 18)), path += static_cast<char>(0x80 | ((p >> 12) & 0x3F)),
-                            path += static_cast<char>(0x80 | ((p >> 6) & 0x3F)), path += static_cast<char>(0x80 | (p & 0x3F));
-                }
+                std::string path = utf8Of(cps, i + 5, j); // asset paths may hold any letters
                 ShapedGlyph g;
                 g.cp = kObjectReplacement;
                 g.run = stack[depth - 1];
@@ -142,6 +282,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                 if (img.valid && img.height > 0)
                     g.advance = r.size * static_cast<f32>(img.width) / static_cast<f32>(img.height) + r.letterSpacing;
                 out.images.push_back(std::move(path));
+                g.link = link, g.wait = wait, wait = 0.0f;
                 out.glyphs.push_back(g);
                 i = j;
                 continue;
@@ -151,8 +292,41 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
             size_t j = i + 5;
             while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
             if (j < cps.size() && cps[j] == '>' && j > i + 5 && j - i < 64) {
+                const size_t first = out.glyphs.size();
                 shapeCap(&cps[i + 5], j - i - 5, stack[depth - 1], atlas, out);
+                out.glyphs[first].wait = wait, wait = 0.0f;
+                for (size_t g = first; g < out.glyphs.size(); ++g) out.glyphs[g].link = link;
                 i = j;
+                continue;
+            }
+        }
+        if (!plain && cp == '<') {
+            size_t from = 0, to = 0;
+            if (tagAt(cps, i, "link", from, to) && out.links.size() < 0xFFFF) {
+                out.links.push_back(utf8Of(cps, from, to));
+                link = static_cast<u16>(out.links.size());
+                i = to;
+                continue;
+            }
+            if (tagAt(cps, i, "wait", from, to)) {
+                wait += std::clamp(static_cast<f32>(std::atof(utf8Of(cps, from, to).c_str())), 0.0f, 60.0f);
+                i = to;
+                continue;
+            }
+            if (tagAt(cps, i, "ruby", from, to)) {
+                rubyFrom = from, rubyTo = to, rubyBegin = static_cast<u32>(out.glyphs.size());
+                i = to;
+                continue;
+            }
+            if (closesAt(cps, i, "link")) {
+                link = 0;
+                i += 6;
+                continue;
+            }
+            if (closesAt(cps, i, "ruby")) {
+                if (rubyTo > rubyFrom && out.rubies.size() < 0xFFFF) shapeRuby(cps, rubyFrom, rubyTo, rubyBegin, atlas, out);
+                rubyFrom = rubyTo = 0;
+                i += 6;
                 continue;
             }
         }
@@ -172,11 +346,13 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                         const SpanStyle& sp = d.spans[s];
                         if (sp.tag != tag) continue;
                         if (!sp.font.empty()) r.font = atlas.font(sp.font);
-                        if (sp.size > 0.0f) r.size = sp.size;
+                        if (sp.size > 0.0f) r.size = sp.size * grow;
                         if (sp.letterSpacing > -1e8f) r.letterSpacing = sp.letterSpacing;
                         if (sp.underline >= 0) r.underline = sp.underline != 0;
                         if (sp.strike >= 0) r.strike = sp.strike != 0;
                         if (sp.hasColor) r.span = static_cast<i32>(s);
+                        if (sp.hasBackground) r.back = static_cast<i32>(s);
+                        if (sp.hasEffect) r.effect = static_cast<i32>(s);
                     }
                     out.runs.push_back(r);
                     if (depth < kMaxNesting) stack[depth++] = static_cast<u16>(out.runs.size() - 1);
@@ -190,20 +366,79 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
         g.run = stack[depth - 1];
         const TextRun& r = out.runs[g.run];
         g.font = r.font;
+        g.link = link;
+        g.wait = wait, wait = 0.0f;
+        rightToLeft |= cp >= 0x590 && isRightToLeft(cp);
+        if (isInvisible(cp)) { // nothing to draw; a glyph all the same in a text input, where each character has one
+            if (!plain) wait = g.wait;
+            else out.glyphs.push_back(g);
+            continue;
+        }
+        if (!plain && i + 1 < cps.size() && joinsEmoji(cps[i + 1])) {
+            size_t used = 0;
+            if (const u32 whole = atlas.sequence(g.font, &cps[i], std::min<size_t>(cps.size() - i, 16), used)) g.cp = whole, i += used - 1;
+        }
         if (g.cp != '\n') {
             g.glyph = atlas.glyph(g.font, g.cp);
             g.advance = g.glyph.advance * r.size + r.letterSpacing;
             if (!out.glyphs.empty()) {
                 const ShapedGlyph& prev = out.glyphs.back();
-                if (prev.font == g.font && prev.run == g.run && prev.cp != '\n' && prev.image < 0 && !prev.cap)
+                if (prev.font == g.font && prev.run == g.run && prev.cp != '\n' && prev.image < 0 && !prev.cap && !prev.ruby)
                     out.glyphs.back().advance += atlas.kerning(g.font, prev.cp, g.cp) * r.size;
             }
         }
         out.glyphs.push_back(g);
     }
+    if (rightToLeft && !out.glyphs.empty()) shapeRightToLeft(d, atlas, out);
+    for (const ShapedGlyph& g : out.glyphs) out.waits += g.wait;
 }
 
 namespace {
+
+// The glyph can't be parted from the one before it: the rest of a keycap, of the letters under one reading, a mark
+bool sticks(const Shaped& s, u32 i) {
+    const ShapedGlyph& g = s.glyphs[i];
+    return g.cap == kCapInside || g.mark || (g.ruby && i > 0 && s.glyphs[i - 1].ruby == g.ruby);
+}
+
+u32 withoutSpaces(const Shaped& s, const ShapedLine& line) { // the line's end before the spaces it ends with
+    u32 end = line.end;
+    while (end > line.begin && (s.glyphs[end - 1].cp == ' ' || s.glyphs[end - 1].cp == '\n')) --end;
+    return end;
+}
+
+// Widens the gaps of a line to fill the width: between words, or between letters where there are none
+void justifyLine(Shaped& s, ShapedLine& line, f32 width) {
+    const u32 end = withoutSpaces(s, line);
+    const f32 room = width - line.width;
+    if (room <= 0.0f || end <= line.begin + 1) return;
+    u32 spaces = 0, gaps = 0;
+    for (u32 i = line.begin; i + 1 < end; ++i) spaces += s.glyphs[i].cp == ' ' ? 1u : 0u, gaps += sticks(s, i + 1) ? 0u : 1u;
+    if (!spaces && !gaps) return;
+    const f32 more = room / static_cast<f32>(spaces ? spaces : gaps);
+    for (u32 i = line.begin; i + 1 < end; ++i)
+        if (spaces ? s.glyphs[i].cp == ' ' : !sticks(s, i + 1)) s.glyphs[i].advance += more;
+    line.width = width;
+}
+
+// The order of a line's glyphs from left to right
+void orderLine(Shaped& s, const ShapedLine& line) {
+    if (line.end <= line.begin) return;
+    const u32 end = withoutSpaces(s, line);
+    const u8 base = static_cast<u8>(s.levels[line.begin] >> 7);
+    static thread_local std::vector<u8> levels;
+    levels.resize(line.end - line.begin);
+    for (u32 i = line.begin; i < line.end; ++i) levels[i - line.begin] = i < end ? static_cast<u8>(s.levels[i] & 0x7F) : base; // spaces at its end stay at its end
+    bidiOrder(levels.data(), levels.size(), line.begin, &s.order[line.begin]);
+    // A keycap is one thing: back in its own order
+    for (u32 i = line.begin; i < line.end; ++i) {
+        if (s.glyphs[s.order[i]].cap != kCapInside) continue;
+        u32 to = i;
+        while (to < line.end && s.glyphs[s.order[to]].cap == kCapInside) ++to;
+        if (to < line.end && s.glyphs[s.order[to]].cap && s.order[to] < s.order[i]) std::reverse(s.order.begin() + i, s.order.begin() + to + 1), ++to;
+        i = to - 1;
+    }
+}
 
 void measureLine(const Node& d, Shaped& s, ShapedLine& line, Atlas& atlas) {
     u32 visibleEnd = line.end; // excluding trailing spaces
@@ -220,6 +455,10 @@ void measureLine(const Node& d, Shaped& s, ShapedLine& line, Atlas& atlas) {
     };
     if (line.begin == line.end) add(s.runs[0], s.runs[0].font);
     for (u32 i = line.begin; i < line.end; ++i) add(s.runs[s.glyphs[i].run], s.glyphs[i].font);
+    f32 above = 0.0f; // room for readings
+    for (u32 i = line.begin; !s.rubies.empty() && i < line.end; ++i)
+        if (s.glyphs[i].ruby) above = std::max(above, s.runs[s.glyphs[i].run].size * kRubySize);
+    asc += above, height += above;
     line.ascent = asc;
     line.descent = desc;
     line.height = height; // line height as is, like CSS (glyphs may overflow)
@@ -235,11 +474,12 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
     u32 lineStart = 0, lastBreak = 0;
     f32 x = 0.0f;
     auto canBreakAfter = [&](u32 i) {
-        if (i + 1 < count && s.glyphs[i + 1].cap == kCapInside) return false; // a keycap stays whole
+        if (i + 1 < count && sticks(s, i + 1)) return false;
         if (s.glyphs[i].cp == ' ') return true;
         if (d.wrapMode != WrapMode::Syllable) return false;
         // Inline pictures break like a syllable: on either side
         auto wide = [&](u32 k) { return s.glyphs[k].image >= 0 || s.glyphs[k].cap || isWide(s.glyphs[k].cp); };
+        if (notLast(s.glyphs[i].cp) || (i + 1 < count && notFirst(s.glyphs[i + 1].cp))) return false;
         return wide(i) || (i + 1 < count && wide(i + 1));
     };
     auto pushLine = [&](u32 begin, u32 end) {
@@ -259,7 +499,7 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
         }
         if (wrap && x + g.advance > wrapWidth + 0.01f && i > lineStart && g.cp != ' ') {
             u32 cut = lastBreak > lineStart ? lastBreak : i;
-            while (cut > lineStart && s.glyphs[cut].cap == kCapInside) --cut;
+            while (cut > lineStart && sticks(s, cut)) --cut;
             if (cut == lineStart) { // a keycap wider than the line runs over it
                 x += g.advance;
                 continue;
@@ -275,7 +515,16 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
     }
     if (lineStart < count || s.lines.empty() || (count > 0 && s.glyphs[count - 1].cp == '\n')) pushLine(lineStart, count);
 
+    const auto finish = [&] {
+        if (d.textAlign == TextAlign::Justify && wrap && !s.plain)
+            for (size_t i = 0; i + 1 < s.lines.size(); ++i)
+                if (const u32 end = s.lines[i].end; end > s.lines[i].begin && s.glyphs[end - 1].cp != '\n') justifyLine(s, s.lines[i], wrapWidth);
+        if (s.levels.empty()) return;
+        s.order.resize(s.glyphs.size());
+        for (const ShapedLine& l : s.lines) orderLine(s, l);
+    };
     if (s.plain) { // scrolls instead
+        finish();
         s.truncated = false;
         s.width = s.height = 0.0f;
         for (const ShapedLine& l : s.lines) s.width = std::max(s.width, l.width), s.height += l.height;
@@ -312,19 +561,45 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
         f32 w = 0.0f;
         for (u32 i = last.begin; i < end; ++i) w += s.glyphs[i].advance;
         while (end > last.begin && w + dots.advance > limit) w -= s.glyphs[--end].advance;
-        while (end > last.begin && end < s.glyphs.size() && s.glyphs[end].cap == kCapInside) w -= s.glyphs[--end].advance; // no half keycap
+        while (end > last.begin && end < s.glyphs.size() && sticks(s, end)) w -= s.glyphs[--end].advance; // no half keycap
         s.glyphs.resize(end); // later glyphs are dropped (the following lines were already cut)
+        if (end > last.begin) dots.link = s.glyphs[end - 1].link;
         s.glyphs.push_back(dots);
+        for (Ruby& r : s.rubies) r.begin = std::min(r.begin, end), r.end = std::min(r.end, end);
+        if (!s.levels.empty()) {
+            const u8 base = static_cast<u8>(s.levels[last.begin < end ? last.begin : 0] >> 7);
+            s.levels.resize(end);
+            s.levels.push_back(static_cast<u8>(base | (base << 7)));
+        }
         last.end = static_cast<u32>(s.glyphs.size());
         measureLine(d, s, last, atlas);
         s.truncated = true;
     }
+    finish();
     s.width = 0.0f;
     s.height = 0.0f;
     for (const ShapedLine& l : s.lines) {
         s.width = std::max(s.width, l.width);
         s.height += l.height;
     }
+}
+
+ColumnForm columnForm(u32 cp) {
+    if (cp == 0x3001 || cp == 0x3002 || cp == 0xFF0C || cp == 0xFF0E) return ColumnForm::Corner;
+    if ((cp >= 0x3008 && cp <= 0x3011) || (cp >= 0x3014 && cp <= 0x301F) || cp == 0x30FC || cp == 0xFF08 || cp == 0xFF09 || cp == 0xFF0D || cp == 0xFF1A || cp == 0xFF1D || cp == 0xFF3B ||
+        cp == 0xFF3D || cp == 0xFF5B || cp == 0xFF5C || cp == 0xFF5D || cp == 0xFF5E || cp == 0x2026)
+        return ColumnForm::Sideways; // brackets and long marks turn with the line
+    static constexpr u32 kSmall[] = {0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30EE};
+    if (std::binary_search(std::begin(kSmall), std::end(kSmall), cp)) return ColumnForm::Small;
+    return isWide(cp) || cp == kObjectReplacement ? ColumnForm::Upright : ColumnForm::Sideways;
+}
+
+f32 lineLead(const Shaped& s, const ShapedLine& line) {
+    if (s.order.empty()) return 0.0f;
+    const u32 end = withoutSpaces(s, line);
+    f32 lead = 0.0f;
+    for (u32 i = line.begin; i < line.end && s.order[i] >= end; ++i) lead += s.glyphs[s.order[i]].advance;
+    return lead;
 }
 
 } // namespace mkui

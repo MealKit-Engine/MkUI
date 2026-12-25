@@ -160,6 +160,9 @@ inline const Widget kWidgets[] = {
     {trn("Panel"), trn("A box that lines its children up in a column (padding, gap, rounded corners)"),
      "frame panel\n  size 420 hug\n  layout column\n  gap 12\n  padding 24\n  fill #1B2130E6\n  radius 14\nend\n"},
     {trn("Text"), trn("A line of text. {field} in it shows a view model value"), "text label\n  content Text\n  fontSize 28\n  color #FFFFFF\nend\n"},
+    {trn("Dialogue text"), trn("Text that appears letter by letter, with a part that shakes"),
+     "text line\n  size 720 hug\n  content I heard something. <wait:0.4><1>Behind you!</1>\n  fontSize 28\n  color #FFFFFF\n  typewriter 30 pause 0.25\n"
+     "  typedAction lineShown\n  span 1 color #FF6A5A effect shake\nend\n"},
     {trn("Image"), trn("A picture from assets (set src to a PNG path)"), "image image\n  size 96 96\nend\n"},
     {trn("Button"), trn("A button that sends an action when pressed"),
      "frame button\n  size 280 60\n  layout row\n  justify center\n  align center\n  fill #3B6FE0\n  radius 10\n  button confirm\n"
@@ -425,7 +428,7 @@ inline const Widget kWidgets[] = {
 // Property values (Inspector, Values, Preview)
 inline constexpr const char* kJustify[] = {"start", "center", "end", "space-between", "space-around", "space-evenly"};
 inline constexpr const char* kAlign[] = {"start", "center", "end", "stretch"};
-inline constexpr const char* kTextAlign[] = {"left", "center", "right"};
+inline constexpr const char* kTextAlign[] = {"left", "center", "right", "justify"};
 
 inline std::string num(float v) {
     char buf[32];

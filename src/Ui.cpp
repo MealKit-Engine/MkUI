@@ -189,11 +189,14 @@ struct RNode {
     f32 animTime = 0.0f;
     bool stateInit = false; // the show/hide progress has been set for this node
     bool wasWanted = true;  // "visible" asked for the node last frame
+    f32 typeTime = 0.0f;    // "typewriter": since its text began, and whether all of it is there
+    bool typeDone = false;
     std::vector<f32> propMix; // [property * State::Count + state]: only for nodes with per-property transitions
     std::string text; // text with bindings resolved
     bool placeholder = false; // the text input is empty and shows placeholder text
     Shaped shaped;
     f32 shapedWidth = -2.0f; // lines were broken at this width
+    f32 shapedHeight = -2.0f; // and, with "autoSize", fitted to this height
     std::string shapedText;
     f32 shapedSize = 0.0f; // font size from fontSizeField when shaped (0 = the node's)
     f32 scroll = 0.0f, contentExtent = 0.0f;
@@ -836,6 +839,10 @@ struct System::Impl {
     bool ghost = false; // drawing the copy that follows the pointer
     f32 viewSafe[4] = {}, safeMargin = 0.0f; // Viewport::safe, setSafeMargin
     std::vector<Quad> letters; // a text's shadows
+    std::vector<f32> typeAt;   // when each glyph of a "typewriter" text appears
+    std::vector<VectorStop> textStops; // of the "textFill" drawn now
+    u16 overLink = 0, keyLink = 0;     // Shaped::links index + 1: under the pointer (of the hovered node), chosen with the keyboard (of the focused one)
+    bool calm = false; // System::setReducedMotion
     std::vector<u8> bakePixels;
     std::vector<f32> bakeCover, bakeOther;
     u32 mapped = 0;     // how many of the nodes around what is drawn now are turned, slanted or stretched
@@ -1329,17 +1336,104 @@ struct System::Impl {
         edit.selectFrom = composed ? 0 : std::min(at, other), edit.selectTo = composed ? 0 : std::max(at, other);
     }
 
+    // The box a text is laid out in. Vertical writing is laid out like any other in a box on its side, which emitText turns upright: along the
+    // box's x goes down the screen, and its lines go from right to left
+    static bool isColumn(const RNode& n, const Node& d) { return d.vertical && !n.shaped.plain; }
+    static Rect textBox(const RNode& n, const Node& d) {
+        return isColumn(n, d) ? Rect{n.rect.x, n.rect.y, n.rect.h, n.rect.w} : n.rect;
+    }
     // Top of the first line and left of a line, without the scrolling of a text input
     static f32 textTop(const RNode& n, const Node& d) {
-        const f32 room = n.rect.h - n.shaped.height;
-        if (d.hMode == SizeMode::Hug || (n.shaped.plain && room < 0.0f)) return n.rect.y;
-        return n.rect.y + (d.verticalAlign == VerticalAlign::Center ? room * 0.5f : d.verticalAlign == VerticalAlign::Bottom ? room : 0.0f);
+        const Rect box = textBox(n, d);
+        const f32 room = box.h - n.shaped.height;
+        if ((isColumn(n, d) ? d.wMode : d.hMode) == SizeMode::Hug || (n.shaped.plain && room < 0.0f)) return box.y;
+        return box.y + (d.verticalAlign == VerticalAlign::Center ? room * 0.5f : d.verticalAlign == VerticalAlign::Bottom ? room : 0.0f);
     }
     static f32 lineLeft(const RNode& n, const Node& d, f32 width) {
-        const f32 room = n.rect.w - width;
-        if (n.shaped.plain && room < 0.0f) return n.rect.x;
-        return n.rect.x + (d.textAlign == TextAlign::Center ? room * 0.5f : d.textAlign == TextAlign::Right ? room : 0.0f);
+        const Rect box = textBox(n, d);
+        const f32 room = box.w - width;
+        if (n.shaped.plain && room < 0.0f) return box.x;
+        return box.x + (d.textAlign == TextAlign::Center ? room * 0.5f : d.textAlign == TextAlign::Right ? room : 0.0f);
     }
+    // The glyph at the i-th place of the line, from the left
+    static u32 glyphInOrder(const Shaped& sh, u32 i) { return sh.order.empty() ? i : sh.order[i]; }
+    static bool runsLeft(const Shaped& sh, u32 glyph) { return !sh.levels.empty() && (sh.levels[glyph] & 1); }
+
+    // The <link:...> of a text at a point of the board, 0: none
+    u16 linkAt(const Screen& s, i32 index, f32 x, f32 y) const {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        if (d.kind != NodeKind::Text || n.shaped.links.empty()) return 0;
+        toLocal(s, index, x, y);
+        if (isColumn(n, d)) {
+            const f32 along = n.rect.x + (y - n.rect.y);
+            y = n.rect.y + (n.rect.x + n.rect.w - x), x = along;
+        }
+        f32 top = textTop(n, d);
+        for (const ShapedLine& line : n.shaped.lines) {
+            if (y >= top && y < top + line.height) {
+                f32 left = lineLeft(n, d, line.width) - lineLead(n.shaped, line);
+                for (u32 i = line.begin; i < line.end; ++i) {
+                    const ShapedGlyph& g = n.shaped.glyphs[glyphInOrder(n.shaped, i)];
+                    if (x >= left && x < left + g.advance) return g.link;
+                    left += g.advance;
+                }
+                return 0;
+            }
+            top += line.height;
+        }
+        return 0;
+    }
+    void pressLink(Screen& s, i32 index) {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        const u16 link = focusVisible ? std::max<u16>(keyLink, 1) : overLink;
+        if (d.kind != NodeKind::Text || !link || link > n.shaped.links.size()) return;
+        const std::string name = n.shaped.links[link - 1u];
+        emit(s, index, d.linkAction.empty() ? name : d.linkAction, name);
+    }
+    // Left and right go through the links of the focused text first
+    bool stepLink(const Screen& s, i32 step) {
+        if (s.focus < 0 || !focusVisible) return false;
+        const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
+        const i32 to = static_cast<i32>(std::max<u16>(keyLink, 1)) + step;
+        if (s.doc.nodes[n.src].kind != NodeKind::Text || to < 1 || to > static_cast<i32>(n.shaped.links.size())) return false;
+        keyLink = static_cast<u16>(to);
+        return true;
+    }
+
+    // "typewriter": when each glyph appears, and when all of them are there
+    f32 typeTimes(const RNode& n, const Node& d) {
+        const Shaped& sh = n.shaped;
+        const f32 each = 1.0f / std::max(d.typeSpeed, 1e-3f);
+        typeAt.resize(sh.glyphs.size());
+        f32 at = 0.0f;
+        for (size_t i = 0; i < sh.glyphs.size(); ++i) {
+            const ShapedGlyph& g = sh.glyphs[i];
+            at += g.wait;
+            typeAt[i] = at;
+            if (g.cp == '\n' || g.mark || (g.cap == kCapInside)) continue;
+            at += each;
+            const bool stop = g.cp == '.' || g.cp == ',' || g.cp == '!' || g.cp == '?' || g.cp == ':' || g.cp == ';' || g.cp == 0x2026 || g.cp == 0x3001 || g.cp == 0x3002 || g.cp == 0xFF01 || g.cp == 0xFF1F;
+            const bool last = i + 1 >= sh.glyphs.size() || sh.glyphs[i + 1].cp == ' ' || sh.glyphs[i + 1].cp == '\n' || g.cp >= 0x3000; // not in "3.14"
+            if (stop && last && i + 1 < sh.glyphs.size()) at += d.typePause;
+        }
+        return at + d.typeFade;
+    }
+    void typeOn(Screen& s, i32 index, f32 dt) {
+        RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        if (!n.visible) {
+            n.typeTime = 0.0f, n.typeDone = false;
+            return;
+        }
+        if (n.typeDone || (n.shaped.glyphs.empty() && !n.text.empty())) return;
+        n.typeTime += dt;
+        if (!calm && n.typeTime < typeTimes(n, d)) return;
+        n.typeDone = true;
+        if (!d.typedAction.empty() && !n.text.empty()) emit(s, index, d.typedAction);
+    }
+
     // Where the caret stands before a glyph
     static void caretPoint(const RNode& n, const Node& d, u32 glyph, f32& x, f32& y, f32& h) {
         x = n.rect.x, y = textTop(n, d), h = d.text.size * d.lineHeight;
@@ -1348,8 +1442,18 @@ struct System::Impl {
         size_t at = 0;
         while (at + 1 < lines.size() && lines[at + 1].begin <= glyph) y += lines[at++].height;
         const ShapedLine& line = lines[at];
-        x = lineLeft(n, d, line.width), h = line.height;
-        for (u32 i = line.begin; i < std::min(glyph, line.end) && i < n.shaped.glyphs.size(); ++i) x += n.shaped.glyphs[i].advance;
+        const Shaped& sh = n.shaped;
+        x = lineLeft(n, d, line.width) - lineLead(sh, line), h = line.height;
+        if (sh.order.empty()) {
+            for (u32 i = line.begin; i < std::min(glyph, line.end) && i < sh.glyphs.size(); ++i) x += sh.glyphs[i].advance;
+            return;
+        }
+        if (line.end <= line.begin) return;
+        // At the side of the glyph where reading reaches it, or where it leaves the last one
+        const bool behind = glyph >= line.end;
+        const u32 beside = behind ? line.end - 1 : glyph;
+        for (u32 i = line.begin; i < line.end && sh.order[i] != beside; ++i) x += sh.glyphs[sh.order[i]].advance;
+        if (runsLeft(sh, beside) != behind) x += sh.glyphs[beside].advance;
     }
     // The last place for the caret that still shows on the line
     static u32 lineLast(const Shaped& sh, size_t line) {
@@ -1366,6 +1470,17 @@ struct System::Impl {
         const ShapedLine& line = sh.lines[at];
         f32 left = lineLeft(n, d, line.width);
         const u32 last = lineLast(sh, at);
+        if (!sh.order.empty()) {
+            left -= lineLead(sh, line);
+            u32 nearest = last;
+            for (u32 k = line.begin; k < line.end; ++k) {
+                const u32 i = sh.order[k];
+                const f32 advance = sh.glyphs[i].advance;
+                if (k == line.begin || x >= left) nearest = std::min((x >= left + advance * 0.5f) != runsLeft(sh, i) ? i + 1 : i, last);
+                left += advance;
+            }
+            return nearest;
+        }
         for (u32 i = line.begin; i < last; ++i) {
             const f32 advance = sh.glyphs[i].advance;
             if (x < left + advance * 0.5f) return i;
@@ -1650,6 +1765,8 @@ struct System::Impl {
                     s.nodes[i].page = o.page;
                     s.nodes[i].stateInit = o.stateInit;
                     s.nodes[i].wasWanted = o.wasWanted;
+                    s.nodes[i].typeTime = o.typeTime, s.nodes[i].typeDone = o.typeDone;
+                    s.nodes[i].text = o.text; // or its typewriter would start over
                     break;
                 }
         }
@@ -1705,6 +1822,7 @@ struct System::Impl {
 
     // ---------------------------------------------------------------- Layout
 
+    // wrapWidth, maxHeight: along the lines and across them (vertical writing: height and width)
     void shapeText(Screen& s, i32 index, f32 wrapWidth, f32 maxHeight) {
         RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
@@ -1714,11 +1832,31 @@ struct System::Impl {
             if (resolve(s, n, d.fontSizeField, v)) size = std::max(0.0f, static_cast<f32>(numberOf(v)));
             else missingField(s, d.fontSizeField);
         }
-        const bool plain = d.widget == WidgetKind::TextInput && !n.placeholder;
-        if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size && n.shaped.plain == plain) return;
-        shapeGlyphs(d, n.text, atlas, n.shaped, size, plain);
-        breakLines(d, n.shaped, plain && !d.multiline ? -1.0f : wrapWidth, maxHeight, atlas);
+        const bool plain = d.widget == WidgetKind::TextInput && !n.placeholder, fits = d.fitMin > 0.0f && !plain;
+        if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size && n.shaped.plain == plain && (!fits || n.shapedHeight == maxHeight)) return;
+        const auto shape = [&](f32 at) {
+            shapeGlyphs(d, n.text, atlas, n.shaped, at, plain);
+            breakLines(d, n.shaped, plain && !d.multiline ? -1.0f : wrapWidth, maxHeight, atlas);
+        };
+        if (!fits) shape(size);
+        else { // "autoSize": the largest size, in half units, that stays in the box
+            const auto inside = [&](f32 at) {
+                shape(at);
+                const Shaped& sh = n.shaped;
+                return !sh.truncated && (wrapWidth < 0.0f || sh.width <= wrapWidth + 0.01f) && (maxHeight < 0.0f || sh.height <= maxHeight + 0.01f);
+            };
+            const f32 most = std::max(d.fitMin, d.fitMax > 0.0f ? d.fitMax : size > 0.0f ? size : d.text.size);
+            if (!inside(most)) {
+                i32 low = 0, high = static_cast<i32>(std::ceil((most - d.fitMin) * 2.0f)); // fitMin + low / 2 is taken to fit
+                while (high - low > 1) {
+                    const i32 middle = (low + high) / 2;
+                    (inside(d.fitMin + static_cast<f32>(middle) * 0.5f) ? low : high) = middle;
+                }
+                shape(d.fitMin + static_cast<f32>(low) * 0.5f);
+            }
+        }
         n.shapedWidth = wrapWidth;
+        n.shapedHeight = maxHeight;
         n.shapedText = n.text;
         n.shapedSize = size;
     }
@@ -1747,10 +1885,16 @@ struct System::Impl {
             return;
         }
         if (d.kind == NodeKind::Text) {
-            const f32 wrap = d.wMode == SizeMode::Hug ? -1.0f : (d.wMode == SizeMode::Fixed ? d.w : availW);
-            shapeText(s, index, wrap, -1.0f);
-            outW = d.wMode == SizeMode::Fixed ? d.w : n.shaped.width;
-            outH = d.hMode == SizeMode::Fixed ? d.h : n.shaped.height;
+            const bool column = d.vertical && d.widget != WidgetKind::TextInput;
+            const f32 fixedH = d.hMode == SizeMode::Fixed ? d.h : -1.0f;
+            const f32 wrap = column ? fixedH : d.wMode == SizeMode::Hug ? -1.0f : (d.wMode == SizeMode::Fixed ? d.w : availW);
+            const f32 across = column ? (d.wMode == SizeMode::Fixed ? d.w : -1.0f) : fixedH;
+            // A box whose size the layout gives fits its text when it is placed: what was found there last time does until then
+            const bool later = d.fitMin > 0.0f && n.shapedText == n.text && n.shapedWidth > -2.0f && (column ? d.hMode : d.hMode == SizeMode::Fixed ? d.wMode : d.hMode) == SizeMode::Fill;
+            if (!later) shapeText(s, index, wrap, d.fitMin > 0.0f ? across : -1.0f);
+            const f32 tw = column ? n.shaped.height : n.shaped.width, th = column ? n.shaped.width : n.shaped.height;
+            outW = d.wMode == SizeMode::Fixed ? d.w : tw;
+            outH = d.hMode == SizeMode::Fixed ? d.h : th;
             return;
         }
         if (d.layout == LayoutKind::Grid) {
@@ -1987,8 +2131,9 @@ struct System::Impl {
         n.rect = r;
         if (d.moveTime > 0.0f) trackMove(s, n, d);
         if (d.kind == NodeKind::Text) {
-            const f32 wrap = d.wMode == SizeMode::Hug ? -1.0f : r.w;
-            shapeText(s, index, wrap, d.hMode == SizeMode::Fixed || d.hMode == SizeMode::Fill ? r.h : -1.0f);
+            const f32 alongX = d.wMode == SizeMode::Hug ? -1.0f : r.w, alongY = d.hMode == SizeMode::Hug ? -1.0f : r.h;
+            const bool column = d.vertical && d.widget != WidgetKind::TextInput;
+            shapeText(s, index, column ? alongY : alongX, column ? alongX : alongY);
             if (s.editing == index && n.shaped.plain) followCaret(n, d);
         }
         layoutChildren(s, index);
@@ -2732,7 +2877,11 @@ struct System::Impl {
             }
             if (d.kind == NodeKind::Text) {
                 resolveText(s, static_cast<i32>(i), textBuf);
-                if (textBuf != n.text) n.text.assign(textBuf);
+                if (textBuf != n.text) {
+                    if (n.text.empty() || textBuf.compare(0, n.text.size(), n.text) != 0) n.typeTime = 0.0f; // what is added to a text goes on from there
+                    n.typeDone = false;
+                    n.text.assign(textBuf);
+                }
             }
             n.disabled = !d.disabledField.empty() && flag(s, n, d.disabledField);
             n.draggable = !d.dragGroup.empty() && (d.dragField.empty() || flag(s, n, d.dragField));
@@ -2835,12 +2984,8 @@ struct System::Impl {
             f32 top = textTop(n, d) - scrollY;
             for (const ShapedLine& line : sh.lines) {
                 if (from < line.end && to > line.begin) {
-                    f32 x0 = lineLeft(n, d, line.width) - scrollX, x1 = x0;
-                    for (u32 i = line.begin; i < std::min(to, line.end); ++i) {
-                        const f32 advance = sh.glyphs[i].cp == '\n' ? sh.runs[sh.glyphs[i].run].size * 0.3f : sh.glyphs[i].advance;
-                        if (i < from) x0 += advance;
-                        x1 += advance;
-                    }
+                    f32 x0 = lineLeft(n, d, line.width) - lineLead(sh, line) - scrollX, x1 = x0;
+                    const auto put = [&] {
                     Quad q;
                     q.rect[0] = s.originX + x0 * k, q.rect[2] = (x1 - x0) * k;
                     q.rect[1] = s.originY + (under ? top + line.height * 0.92f : top) * k, q.rect[3] = under ? std::max(1.0f, line.height * 0.05f * k) : line.height * k;
@@ -2848,6 +2993,17 @@ struct System::Impl {
                     q.color0 = color;
                     q.flags = kQuadShape;
                     quads.push_back(q);
+                    };
+                    for (u32 k = line.begin; k < line.end; ++k) { // in right-to-left text what is selected can lie in several places
+                        const u32 i = glyphInOrder(sh, k);
+                        const f32 advance = sh.glyphs[i].cp == '\n' ? sh.runs[sh.glyphs[i].run].size * 0.3f : sh.glyphs[i].advance;
+                        if (i >= from && i < to) x1 += advance;
+                        else {
+                            if (x1 > x0) put();
+                            x0 = x1 += advance;
+                        }
+                    }
+                    if (x1 > x0) put();
                 }
                 top += line.height;
             }
@@ -2890,40 +3046,200 @@ struct System::Impl {
         }
         const f32 shear = std::tan(skewDeg * 3.14159265f / 180.0f);
         const u32 shearBits = skewDeg != 0.0f ? quadShearBits(shear) : 0u;
+        const bool column = isColumn(n, d);
+        const Rect box = textBox(n, d);
+        const f32 left = s.originX + box.x * k, topPx = s.originY + box.y * k; // pixels
+        const bool types = d.typeSpeed > 0.0f && !n.typeDone && !sh.plain;
+        if (types) typeTimes(n, d);
+        // "textFill": where a point of the text lies in the gradient. A letter takes its two ends from it, exact for two colors
+        const bool filled = d.textFill.kind != PaintKind::None && !n.placeholder;
+        f32 area[4] = {}; // x y w h, pixels
+        if (filled) {
+            textStops.clear();
+            const Paint& p = d.textFill;
+            if (p.stops.empty()) textStops.push_back({0.0f, theme.color(p.c0, p.c0.rgba)}), textStops.push_back({1.0f, theme.color(p.c1, p.c1.rgba)});
+            for (const PaintStop& stop : p.stops) textStops.push_back({stop.at, theme.color(stop.color, stop.color.rgba)});
+            area[0] = s.originX + lineLeft(n, d, sh.width) * k, area[1] = s.originY + y * k, area[2] = std::max(sh.width * k, 1.0f), area[3] = std::max(sh.height * k, 1.0f);
+        }
+        const auto paintLetter = [&](Quad& q) {
+            const Paint& p = d.textFill;
+            const f32 u0 = (q.rect[0] - area[0]) / area[2], v0 = (q.rect[1] - area[1]) / area[3], uw = q.rect[2] / area[2], vh = q.rect[3] / area[3];
+            if (p.kind == PaintKind::Linear) {
+                const f32 bx = p.p[2] - p.p[0], by = p.p[3] - p.p[1], length = std::max(bx * bx + by * by, 1e-6f);
+                const f32 across = uw * bx / length, down = vh * by / length, start = ((u0 - p.p[0]) * bx + (v0 - p.p[1]) * by) / length;
+                const f32 low = std::clamp(start + std::min(across, 0.0f) + std::min(down, 0.0f), 0.0f, 1.0f), high = std::clamp(start + std::max(across, 0.0f) + std::max(down, 0.0f), 0.0f, 1.0f);
+                q.color0 = withAlpha(stopColor(textStops, low), opacity);
+                if (high - low < 1e-4f) return;
+                const f32 gx = across / (high - low), gy = down / (high - low), from = (start - low) / (high - low), size = std::max(gx * gx + gy * gy, 1e-9f);
+                q.color1 = withAlpha(stopColor(textStops, high), opacity);
+                q.gradient[0] = -from * gx / size, q.gradient[1] = -from * gy / size;
+                q.gradient[2] = q.gradient[0] + gx / size, q.gradient[3] = q.gradient[1] + gy / size;
+                q.flags |= kQuadLinear;
+                return;
+            }
+            const f32 mx = u0 + uw * 0.5f, my = v0 + vh * 0.5f;
+            f32 at = 0.0f;
+            if (p.kind == PaintKind::Radial) at = std::hypot((mx - p.p[0]) / std::max(p.p[2], 1e-4f), (my - p.p[1]) / std::max(p.p[3], 1e-4f));
+            else if (p.kind == PaintKind::Conic) {
+                at = (std::atan2((mx - p.p[0]) * area[2], -(my - p.p[1]) * area[3]) - p.p[2] * kDegToRad) / (360.0f * kDegToRad);
+                at -= std::floor(at);
+            }
+            q.color0 = withAlpha(p.kind == PaintKind::Solid ? theme.color(p.c0, p.c0.rgba) : stopColor(textStops, std::min(at, 1.0f)), opacity);
+        };
+        const auto turnAbout = [](Quad& q, f32 px, f32 py, f32 radians) {
+            const f32 co = std::cos(radians), si = std::sin(radians), dx = q.rect[0] + q.rect[2] * 0.5f - px, dy = q.rect[1] + q.rect[3] * 0.5f - py;
+            q.rect[0] = px + dx * co - dy * si - q.rect[2] * 0.5f, q.rect[1] = py + dx * si + dy * co - q.rect[3] * 0.5f;
+            q.rotation += radians;
+        };
         for (const ShapedLine& line : sh.lines) {
-            f32 x = n.rect.x;
             // squeeze: a line still wider than the box fills it; every x is taken toward the line's start by sx
             const f32 narrowed = line.width * narrow;
-            const f32 sx = sh.plain ? 1.0f : d.squeeze && narrowed > n.rect.w && line.width > 0.0f ? n.rect.w / line.width : narrow;
-            if (sh.plain) x = lineLeft(n, d, line.width) - scrollX;
-            else if (d.textAlign == TextAlign::Center) x += (n.rect.w - line.width * sx) * 0.5f;
-            else if (d.textAlign == TextAlign::Right) x += n.rect.w - line.width * sx;
-            const f32 lineX = x;
-            auto sq = [&](f32 at) { return lineX + (at - lineX) * sx; };
+            const f32 sx = sh.plain ? 1.0f : d.squeeze && narrowed > box.w && line.width > 0.0f ? box.w / line.width : narrow;
+            const f32 lineX = lineLeft(n, d, line.width * sx) - (sh.plain ? scrollX : 0.0f);
+            f32 x = lineX - lineLead(sh, line);
+            auto sq = [&](f32 v) { return lineX + (v - lineX) * sx; };
             const f32 baseline = y + (line.height - (line.ascent + line.descent)) * 0.5f + line.ascent;
             const f32 baselinePx = s.originY + baseline * k;
+            const f32 bent = column ? 0.0f : d.curve * kDegToRad, middle = s.originX + (lineX + line.width * sx * 0.5f) * k; // "curve"
+            const f32 arc = bent != 0.0f ? line.width * sx * k / bent : 0.0f;                                                   // its radius, pixels
             auto slant = [&](Quad& q) { // lean q about the baseline (no-op without skew)
                 if (!shearBits) return;
                 q.rect[0] -= shear * (q.rect[1] + q.rect[3] * 0.5f - baselinePx);
                 q.flags |= shearBits;
             };
-            for (u32 i = line.begin; i < line.end; ++i) {
-                ShapedGlyph& g = sh.glyphs[i];
+            // Everything a letter goes through after it has its place in the line. center: the middle of its cell; form: how it stands in a column
+            const auto finish = [&](Quad& q, f32 center, f32 cellMiddle, ColumnForm form, const LetterLook* effect, u32 index, f32 size) {
+                slant(q);
+                if (effect) {
+                    const f32 t = static_cast<f32>(std::fmod(time, 3600.0)) * effect->speed, phase = static_cast<f32>(index) * 0.55f, amount = effect->amount;
+                    const f32 grip = baselinePx - size * 0.35f * k;
+                    if (effect->kind == LetterEffect::Wave) q.rect[1] += std::sin(t * 6.0f - phase) * amount * k;
+                    else if (effect->kind == LetterEffect::Bounce) q.rect[1] -= std::fabs(std::sin(t * 4.0f - phase)) * amount * k;
+                    else if (effect->kind == LetterEffect::Shake) { // another place 24 times a second
+                        const u32 beat = static_cast<u32>(t * 24.0f), key[2] = {beat, index};
+                        const u64 random = hashBytes(key, sizeof(key));
+                        q.rect[0] += (static_cast<f32>(random & 0xFFFF) / 32767.5f - 1.0f) * amount * k, q.rect[1] += (static_cast<f32>((random >> 16) & 0xFFFF) / 32767.5f - 1.0f) * amount * k;
+                    } else if (effect->kind == LetterEffect::Swing) turnAbout(q, center, grip, std::sin(t * 5.0f - phase) * amount * kDegToRad);
+                    else if (effect->kind == LetterEffect::Pulse) {
+                        const f32 by = 1.0f + std::sin(t * 6.0f - phase) * amount;
+                        q.rect[0] = center + (q.rect[0] - center) * by, q.rect[1] = grip + (q.rect[1] - grip) * by;
+                        q.rect[2] *= by, q.rect[3] *= by, q.sdfScale *= by;
+                    }
+                }
+                if (arc != 0.0f) {
+                    const f32 angle = (center - middle) / arc;
+                    turnAbout(q, center, baselinePx, angle);
+                    q.rect[0] += middle + arc * std::sin(angle) - center, q.rect[1] += arc * (1.0f - std::cos(angle));
+                }
+                if (!column) return;
+                const f32 right = left + n.rect.w * k; // the box on its side, put upright
+                const f32 qx = q.rect[0] + q.rect[2] * 0.5f, qy = q.rect[1] + q.rect[3] * 0.5f;
+                if (form == ColumnForm::Sideways) {
+                    q.rect[0] = right - (qy - topPx) - q.rect[2] * 0.5f, q.rect[1] = topPx + (qx - left) - q.rect[3] * 0.5f;
+                    q.rotation += 90.0f * kDegToRad;
+                    return;
+                }
+                const f32 off = (form == ColumnForm::Corner ? 0.55f : form == ColumnForm::Small ? 0.1f : 0.0f) * size * k;
+                q.rect[0] = right - (cellMiddle - topPx) + (qx - center) + off - q.rect[2] * 0.5f;
+                q.rect[1] = topPx + (center - left) + (qy - cellMiddle) - off - q.rect[3] * 0.5f;
+            };
+            // One glyph with its pen at x (logical units); size: of its letters
+            const auto draw = [&](ShapedGlyph& g, f32 penX, f32 base, f32 size, u32 color, bool ownColor, const LetterLook* effect, u32 index, f32 alpha) {
                 if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.cp); // not drawn for long: its region was given away
+                const bool colored = g.glyph.color;
+                if (!colored && !(g.glyph.u1 > g.glyph.u0)) return;
+                Quad q;
+                q.rect[0] = s.originX + sq(penX + g.shift + g.glyph.x0 * size) * k;
+                q.rect[1] = s.originY + (base + g.glyph.y0 * size) * k;
+                q.rect[2] = (g.glyph.x1 - g.glyph.x0) * size * sx * k;
+                q.rect[3] = (g.glyph.y1 - g.glyph.y0) * size * k;
+                std::memcpy(q.clip, clip, sizeof(q.clip));
+                if (colored) {
+                    const ImageInfo img = atlas.colorGlyph(g.font, g.cp, size * k);
+                    if (!img.valid) return;
+                    q.uv[0] = img.u0, q.uv[1] = img.v0, q.uv[2] = img.u1, q.uv[3] = img.v1;
+                    q.color0 = withAlpha(0xFFFFFFFFu, opacity * alpha);
+                    q.flags = kQuadImage;
+                } else {
+                    q.uv[0] = g.glyph.u0, q.uv[1] = g.glyph.v0, q.uv[2] = g.glyph.u1, q.uv[3] = g.glyph.v1;
+                    q.color0 = color;
+                    q.flags = kQuadGlyph;
+                    q.sdfScale = sdfUnits * size * k / kBakePixels;
+                    if (effect && effect->kind == LetterEffect::Rainbow) {
+                        const f32 hue = static_cast<f32>(std::fmod(time * static_cast<f64>(effect->speed) * 0.3, 1.0)) - static_cast<f32>(index) * effect->amount;
+                        q.color0 = hsvToRgba((hue - std::floor(hue)) * 360.0f, 0.75f, 1.0f, static_cast<f32>(color >> 24) / 255.0f);
+                    } else if (filled && !ownColor) paintLetter(q);
+                    if (alpha < 1.0f) q.color0 = withAlpha(q.color0, alpha), q.color1 = withAlpha(q.color1, alpha);
+                    if (outline > 0.0f) { // screen px outside the edge, within the glyph's padded box
+                        q.strokeWidth = std::min(outline, size * kMaxOutlineEm) * k;
+                        q.strokeColor = outlineColored ? withAlpha(outlineColor, opacity * alpha) : q.color0;
+                    }
+                }
+                const FontMetrics& fm = atlas.metrics(g.font);
+                finish(q, s.originX + sq(penX + g.advance * 0.5f) * k, s.originY + (base + (fm.descent - fm.ascent) * size * 0.5f) * k, column ? columnForm(g.cp) : ColumnForm::Upright, effect, index, size);
+                quads.push_back(q);
+            };
+            f32 rubyX = x;
+            for (u32 place = line.begin; place < line.end; ++place) {
+                const u32 i = glyphInOrder(sh, place);
+                ShapedGlyph& g = sh.glyphs[i];
                 const TextRun& run = sh.runs[g.run];
+                const auto endReading = [&] { // the reading over the letters that end here
+                    if (!g.ruby || (place + 1 < line.end && sh.glyphs[glyphInOrder(sh, place + 1)].ruby == g.ruby)) return;
+                    const Ruby& ruby = sh.rubies[g.ruby - 1u];
+                    const f32 size = run.size * kRubySize, base = baseline - atlas.metrics(g.font).ascent * run.size * 0.92f;
+                    f32 at = (rubyX + x) * 0.5f - ruby.width * 0.5f;
+                    const bool shows = !types || (ruby.begin < typeAt.size() && n.typeTime >= typeAt[ruby.begin]);
+                    for (u32 r = ruby.smallBegin; shows && r < ruby.smallEnd; ++r) {
+                        const u32 color = run.span >= 0 ? theme.color(d.spans[static_cast<size_t>(run.span)].color, v.textColor) : v.textColor;
+                        draw(sh.small[r], at, base, size, withAlpha(color, opacity), run.span >= 0, nullptr, i, 1.0f);
+                        at += sh.small[r].advance;
+                    }
+                };
+                if (g.ruby && (place == line.begin || sh.glyphs[glyphInOrder(sh, place - 1)].ruby != g.ruby)) rubyX = x;
+                f32 alpha = 1.0f;
+                if (types) {
+                    const f32 since = n.typeTime - typeAt[i];
+                    if (since < 0.0f) {
+                        x += g.advance;
+                        endReading();
+                        continue;
+                    }
+                    if (d.typeFade > 0.0f) alpha = std::min(since / d.typeFade, 1.0f);
+                }
+                const LetterLook* effect = run.effect >= 0 ? &d.spans[static_cast<size_t>(run.effect)].effect : &d.effect;
+                if (effect->kind == LetterEffect::None || calm) effect = nullptr;
+                const FontMetrics& fm = atlas.metrics(g.font);
+                const f32 cell = s.originX + sq(x + g.advance * 0.5f) * k, cellMiddle = s.originY + (baseline + (fm.descent - fm.ascent) * run.size * 0.5f) * k;
+                const bool overIt = g.link && ((g.link == overLink && s.hover >= 0 && &n == &s.nodes[static_cast<size_t>(s.hover)]) ||
+                                               (g.link == std::max<u16>(keyLink, 1) && focusVisible && s.focus >= 0 && &n == &s.nodes[static_cast<size_t>(s.focus)]));
+                bool ownColor = run.span >= 0;
                 u32 color = v.textColor;
-                if (run.span >= 0) color = theme.color(d.spans[static_cast<size_t>(run.span)].color, color);
+                if (ownColor) color = theme.color(d.spans[static_cast<size_t>(run.span)].color, color);
+                else if (g.link) color = theme.color({0, "link"}, rgba(90, 170, 255, 255)), ownColor = true;
                 color = withAlpha(color, opacity);
+                const auto strip = [&](f32 top, f32 height, u32 paint) { // across the glyph's cell
+                    Quad q;
+                    q.rect[0] = s.originX + sq(x) * k, q.rect[1] = s.originY + top * k, q.rect[2] = g.advance * sx * k, q.rect[3] = height * k;
+                    std::memcpy(q.clip, clip, sizeof(q.clip));
+                    q.color0 = paint;
+                    q.flags = kQuadShape;
+                    finish(q, cell, cellMiddle, ColumnForm::Sideways, nullptr, i, run.size);
+                    quads.push_back(q);
+                };
+                if (run.back >= 0 && g.cp != '\n') {
+                    const ColorValue& back = d.spans[static_cast<size_t>(run.back)].background;
+                    strip(y, line.height, withAlpha(theme.color(back, back.rgba), opacity * alpha));
+                }
                 if (g.image >= 0) { // inline picture: one em tall, centred on the em box around the baseline, untinted
                     const std::string& path = sh.images[static_cast<size_t>(g.image)];
                     const ImageInfo img = atlas.picture(path, (g.advance - run.letterSpacing) * k, run.size * k);
                     if (!img.valid) bindingError(s, "image assets/" + path + " not found (inline <img:>)");
                     else if (g.advance > 0.0f) {
-                        const FontMetrics& fm = atlas.metrics(g.font);
-                        const f32 h = run.size, w = g.advance - run.letterSpacing;
+                        const f32 h = run.size, w = g.advance - run.letterSpacing - g.shift * 2.0f;
                         const f32 top = baseline + (fm.descent - fm.ascent) * run.size * 0.5f - h * 0.5f;
                         Quad q;
-                        q.rect[0] = s.originX + sq(x) * k;
+                        q.rect[0] = s.originX + sq(x + g.shift) * k;
                         q.rect[1] = s.originY + top * k;
                         q.rect[2] = w * sx * k;
                         q.rect[3] = h * k;
@@ -2932,19 +3248,19 @@ struct System::Impl {
                         q.uv[1] = img.v0;
                         q.uv[2] = img.u1;
                         q.uv[3] = img.v1;
-                        q.color0 = withAlpha(0xFFFFFFFFu, opacity);
+                        q.color0 = withAlpha(0xFFFFFFFFu, opacity * alpha);
                         q.color1 = 0;
                         q.flags = kQuadImage;
-                        slant(q);
+                        finish(q, cell, cellMiddle, ColumnForm::Upright, effect, i, run.size);
                         quads.push_back(q);
                     }
                     x += g.advance;
+                    endReading();
                     continue;
                 }
                 if (g.cap && g.cap != kCapInside) { // the keycap behind the glyphs that follow
                     f32 width = 0.0f;
                     for (u32 c = i; c < line.end && c < i + g.cap; ++c) width += sh.glyphs[c].advance;
-                    const FontMetrics& fm = atlas.metrics(g.font);
                     const f32 margin = run.size * kCapMargin, top = baseline + (fm.descent - fm.ascent) * run.size * 0.5f - run.size * 0.5f;
                     Quad q;
                     q.rect[0] = s.originX + sq(x + margin) * k;
@@ -2953,53 +3269,28 @@ struct System::Impl {
                     q.rect[3] = run.size * k;
                     std::memcpy(q.clip, clip, sizeof(q.clip));
                     for (f32& radius : q.radii) radius = run.size * 0.2f * k;
-                    q.color0 = withAlpha(color, 0.14f);
-                    q.strokeColor = color;
+                    q.color0 = withAlpha(color, 0.14f * alpha);
+                    q.strokeColor = withAlpha(color, alpha);
                     q.strokeWidth = std::max(1.0f, run.size * 0.055f * k);
                     q.flags = kQuadShape;
-                    slant(q);
+                    finish(q, q.rect[0] + q.rect[2] * 0.5f, cellMiddle, ColumnForm::Sideways, nullptr, i, run.size);
                     quads.push_back(q);
                 }
-                if (g.glyph.u1 > g.glyph.u0) {
-                    Quad q;
-                    q.rect[0] = s.originX + sq(x + g.glyph.x0 * run.size) * k;
-                    q.rect[1] = s.originY + (baseline - run.raise + g.glyph.y0 * run.size) * k;
-                    q.rect[2] = (g.glyph.x1 - g.glyph.x0) * run.size * sx * k;
-                    q.rect[3] = (g.glyph.y1 - g.glyph.y0) * run.size * k;
-                    std::memcpy(q.clip, clip, sizeof(q.clip));
-                    q.uv[0] = g.glyph.u0;
-                    q.uv[1] = g.glyph.v0;
-                    q.uv[2] = g.glyph.u1;
-                    q.uv[3] = g.glyph.v1;
-                    q.color0 = color;
-                    q.flags = kQuadGlyph;
-                    q.sdfScale = sdfUnits * run.size * k / kBakePixels;
-                    if (outline > 0.0f) { // screen px outside the edge, within the glyph's padded box
-                        q.strokeWidth = std::min(outline, run.size * kMaxOutlineEm) * k;
-                        q.strokeColor = outlineColored ? withAlpha(outlineColor, opacity) : color;
-                    }
-                    slant(q);
-                    quads.push_back(q);
+                f32 penX = x;
+                if (g.mark && i > line.begin) { // over the middle of the letter it stands on
+                    u32 letter = i - 1;
+                    while (letter > line.begin && sh.glyphs[letter].mark) --letter;
+                    const f32 width = sh.glyphs[letter].advance, from = runsLeft(sh, i) ? x : x - width;
+                    penX = from + (width - (g.glyph.x0 + g.glyph.x1) * run.size) * 0.5f;
                 }
-                if ((run.underline || run.strike) && g.cp != '\n' && !g.cap) {
-                    const FontMetrics& fm = atlas.metrics(g.font);
+                draw(g, penX, baseline - run.raise, run.size, color, ownColor, effect, i, alpha);
+                if ((run.underline || run.strike || overIt) && g.cp != '\n' && !g.cap) {
                     const f32 thick = std::max(1.0f / k, run.size * 0.06f);
-                    auto deco = [&](f32 dy) {
-                        Quad q;
-                        q.rect[0] = s.originX + sq(x) * k;
-                        q.rect[1] = s.originY + (baseline + dy) * k;
-                        q.rect[2] = g.advance * sx * k;
-                        q.rect[3] = thick * k;
-                        std::memcpy(q.clip, clip, sizeof(q.clip));
-                        q.color0 = color;
-                        q.flags = kQuadShape;
-                        slant(q);
-                        quads.push_back(q);
-                    };
-                    if (run.underline) deco(run.size * 0.12f);
-                    if (run.strike) deco(-fm.ascent * run.size * 0.32f);
+                    if (run.underline || overIt) strip(baseline + run.size * 0.12f, thick, withAlpha(color, alpha));
+                    if (run.strike) strip(baseline - fm.ascent * run.size * 0.32f, thick, withAlpha(color, alpha));
                 }
                 x += g.advance;
+                endReading();
             }
             y += line.height;
         }
@@ -3638,7 +3929,8 @@ struct System::Impl {
                     if ((quads[i].flags & kQuadKinds) != kQuadGlyph) continue;
                     Quad q = quads[i];
                     q.rect[0] += sh.dx * k, q.rect[1] += sh.dy * k;
-                    q.color0 = withAlpha(sh.color.rgba, opacity);
+                    q.color0 = withAlpha(sh.color.rgba, opacity * static_cast<f32>(q.color0 >> 24) / 255.0f);
+                    q.flags &= ~(3u << 4); // one color
                     const f32 soft = std::max(1.0f, std::min(sh.blur * k, q.sdfScale)); // the letters' pictures know how far the edge is only near it
                     const f32 wide = (q.strokeWidth + sh.spread * k) / soft;
                     q.sdfScale /= soft;
@@ -3775,7 +4067,7 @@ struct System::Impl {
         }
         if (carry.active && carry.pad) return accepts(s, i) || keyOf(s, i) == carry.from; // where it can go, and back
         const WidgetKind w = s.doc.nodes[n.src].widget;
-        return n.draggable || (w != WidgetKind::None && w != WidgetKind::List && w != WidgetKind::Scroll);
+        return n.draggable || (w == WidgetKind::None && !n.shaped.links.empty()) || (w != WidgetKind::None && w != WidgetKind::List && w != WidgetKind::Scroll);
     }
 
     static bool inTip(const Screen& s, i32 i) { return s.tip >= 0 && i >= s.tip && i < static_cast<i32>(s.nodes[static_cast<size_t>(s.tip)].end); }
@@ -3887,7 +4179,7 @@ struct System::Impl {
                 on = true;
                 const RNode& n = s.nodes[static_cast<size_t>(i)];
                 const WidgetKind w = s.doc.nodes[n.src].widget;
-                if (w != WidgetKind::None && w != WidgetKind::List && !n.disabled) return i;
+                if ((w != WidgetKind::None && w != WidgetKind::List && !n.disabled) || linkAt(s, i, x, y)) return i;
             }
             if (on || s.doc.nodes[o.src].modal) return -1;
         }
@@ -3896,7 +4188,7 @@ struct System::Impl {
             const RNode& n = s.nodes[static_cast<size_t>(i)];
             if (!covers(s, i, x, y)) continue;
             const Node& d = s.doc.nodes[n.src];
-            if (d.widget != WidgetKind::None && d.widget != WidgetKind::List && !n.disabled) {
+            if ((d.widget != WidgetKind::None && d.widget != WidgetKind::List && !n.disabled) || linkAt(s, i, x, y)) {
                 blocks = true;
                 return i;
             }
@@ -3968,6 +4260,7 @@ struct System::Impl {
             break;
         case WidgetKind::Pad: padHeld = padHeld == keyOf(s, index) ? NodeKey{} : keyOf(s, index); break; // then the directions move its point
         case WidgetKind::Key: pressKey(d); break;
+        case WidgetKind::None: pressLink(s, index); break;
         default: break;
         }
         if (d.widget != WidgetKind::Button && !d.localSets.empty()) setLocals(s, d);
@@ -4559,7 +4852,11 @@ struct System::Impl {
             }
             if (!any) continue;
             for (int dir = 0; dir < 4; ++dir)
-                if (dirs[dir]) stepFocus(s, dir);
+                if (dirs[dir] && !(dir >= 2 && stepLink(s, dir == 3 ? 1 : -1))) {
+                    const i32 was = s.focus;
+                    stepFocus(s, dir);
+                    if (s.focus != was) keyLink = 1;
+                }
             if (in.stickX * in.stickX + in.stickY * in.stickY > 0.25f)
                 for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
                     const RNode& n = s.nodes[static_cast<size_t>(i)];
@@ -4656,6 +4953,7 @@ struct System::Impl {
             }
 
         bool mouseTaken = false;
+        overLink = 0;
         for (Screen* sp : order) {
             Screen& s = *sp;
             if (s.nodes.empty()) continue;
@@ -4672,6 +4970,7 @@ struct System::Impl {
             }
             if (blocks) mouseTaken = true;
             s.hover = h;
+            if (h >= 0) overLink = linkAt(s, h, lx, ly);
             if (clicked && mouseHere && pressOutside(s, lx, ly)) mouseTaken = true;
             if (clicked && !onKey && s.editing >= 0 && h != s.editing) s.editing = -1; // clicking elsewhere stops typing
             if (clicked && h >= 0) {
@@ -4763,6 +5062,7 @@ struct System::Impl {
                 }
                 if (n.motion.age < 1.0f) n.motion.age = d.moveTime > 0.0f ? std::min(1.0f, n.motion.age + step / d.moveTime) : 1.0f;
                 for (RNode::Motion::Count& c : n.motion.counts) c.age = std::min(1.0f, c.age + step / std::max(d.countTime, 1e-3f));
+                if (d.typeSpeed > 0.0f) typeOn(s, static_cast<i32>(i), step);
                 if (s.stateIndex[n.src] < 0) {
                     if (d.hasPlay && n.visible) playOn(s, static_cast<i32>(i), d.play, static_cast<f32>(dt)); // a node without states: only its own play line
                     continue;
@@ -5511,6 +5811,24 @@ bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth)
     if (found < 0) return false;
     m->scrollIntoView(*s, found, smooth);
     return true;
+}
+
+bool System::typing(ScreenId screen, const std::string& nodeName) const {
+    const Screen* s = m->find(screen);
+    for (size_t i = 0; s && i < s->nodes.size(); ++i)
+        if (const Node& d = s->doc.nodes[s->nodes[i].src]; d.name == nodeName && d.typeSpeed > 0.0f) return s->nodes[i].visible && !s->nodes[i].typeDone;
+    return false;
+}
+bool System::finishTyping(ScreenId screen, const std::string& nodeName) {
+    Screen* s = m->find(screen);
+    for (size_t i = 0; s && i < s->nodes.size(); ++i) {
+        const Node& d = s->doc.nodes[s->nodes[i].src];
+        if (d.name != nodeName || d.typeSpeed <= 0.0f) continue;
+        if (s->nodes[i].typeDone || !s->nodes[i].visible) return false;
+        s->nodes[i].typeTime = 1e9f; // the next update sees that it is over and fires its action
+        return true;
+    }
+    return false;
 }
 
 bool System::openPopup(ScreenId screen, const std::string& frame, const std::string& byNode) {

@@ -84,17 +84,18 @@ struct Refs {
     }
     // The arguments of a property whose first one is word i; the kinds follow applyProperty in Document.cpp
     void arguments(const Line& l, const std::string& key, size_t i, u32 line) {
-        for (const char* text : {"content", "key", "placeholder", "button", "tooltip"})
+        for (const char* text : {"content", "key", "placeholder", "button", "tooltip", "typeKey", "shape"})
             if (key == text) return; // "$5" in a text is no token
         const size_t count = l.words.size() - std::min(i, l.words.size());
         if (count == 1 && (key == "shadow" || key == "font" || key == "src"))
             return add(l.words[i], key == "shadow" ? ThemeKind::Shadow : key == "font" ? ThemeKind::Font : ThemeKind::Image, line);
-        const bool gradient = key == "fill" && (isWord(l, i, "linear") || isWord(l, i, "radial"));
+        const bool fill = key == "fill" || key == "textFill";
+        const size_t numbers = !fill ? 0 : isWord(l, i, "linear") || isWord(l, i, "radial") ? 5 : isWord(l, i, "conic") ? 4 : 0; // words before the colors
         for (size_t n = 0; n < count; ++n) {
             const Word& w = l.words[i + n];
-            bool color = key == "color" || key == "tint" || (key == "fill" && (!gradient || n >= 5)) || (key == "stroke" && n == 1) ||
-                         (key == "shadow" && n == 4) || (key == "outline" && n == 1);
-            if (key == "span") color = n > 0 && l.words[i + n - 1].text == "color";
+            bool color = key == "color" || key == "tint" || (fill && n >= numbers) || ((key == "stroke" || key == "glow") && n == 1) || key == "modal" ||
+                         ((key == "shadow" || key == "innerShadow") && n == 4) || (key == "outline" && n == 1);
+            if (key == "span") color = n > 0 && (l.words[i + n - 1].text == "color" || l.words[i + n - 1].text == "background");
             size_t cut = 0; // grid tracks: "$wide" and "$partfr"
             if (key == "rows" || key == "columns") {
                 if (w.text.size() > 3 && w.text.compare(w.text.size() - 2, 2, "fr") == 0) cut = 2;

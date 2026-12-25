@@ -474,6 +474,19 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             number(tr("Backdrop blur"), "backdropBlur", 0.0f, 0.25f, 0.0f, 200.0f, "%.0f");
             ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box, in a renderer that supports it. This preview doesn't show it"));
         }
+        if (node.kind == "text") {
+            static constexpr const char* kWriting[] = {"horizontal", "vertical"};
+            static constexpr const char* kDirections[] = {"auto", "ltr", "rtl"};
+            wordsRow(tr("Moving letters"), "effect", {"wave", tr("Amount"), tr("Speed")}, tr("wave, shake, bounce, swing, pulse or rainbow. For a part of the text: span 1 effect wave"));
+            wordsRow(tr("Typewriter"), "typewriter", {"30", "pause", "0.2"}, tr("Letters a second; pause: rest after a sentence; fade: seconds each letter takes to appear"));
+            if (get(node, "typewriter", value)) wordsRow(tr("When typed"), "typedAction", {tr("Action (optional)")}, tr("Fired when the last letter has appeared"));
+            wordsRow(tr("Text gradient"), "textFill", {"linear", "0", "0", "0", "1", "#FFFFFF #FFC040"}, tr("Like the fill of a frame, over the whole text"));
+            wordsRow(tr("Fit to the box"), "autoSize", {tr("Smallest"), tr("Largest")}, tr("The font size that fills the box, between these"));
+            number(tr("Curve"), "curve", 0.0f, 0.5f, -360.0f, 360.0f, "%.0f");
+            ImGui::SetItemTooltip("%s", tr("Degrees: the line lies on an arc, its middle up"));
+            combo(tr("Writing"), "writing", kWriting, std::size(kWriting));
+            combo(tr("Direction"), "direction", kDirections, std::size(kDirections));
+        }
         wordsRow(tr("Shadow"), "shadow", {"0", "4", "12", "0", "#00000080"}, tr("Across, down, blur, spread, color"));
         wordsRow(tr("Glow"), "glow", {tr("Size"), "#FFFFFF80"}, tr("Size and color"));
         if (node.kind == "image") {

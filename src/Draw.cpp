@@ -74,7 +74,8 @@ struct Builder {
         const u32 kind = q.flags & kQuadKinds;
         const u32 paint = (q.flags >> 4) & 0x3;
         const bool imageGradient = kind == kQuadImage && paint == 1; // tint from color0 to strokeColor (gradientField)
-        if ((kind != kQuadShape && !imageGradient) || paint == 0) return c0;
+        const bool glyphGradient = kind == kQuadGlyph && paint == 1; // "textFill"
+        if ((kind != kQuadShape && !imageGradient && !glyphGradient) || paint == 0) return c0;
         const f32 bx = (lx + halfW) / std::max(q.rect[2], 1e-3f), by = (ly + halfH) / std::max(q.rect[3], 1e-3f);
         f32 t;
         if (paint == 1) {
@@ -139,8 +140,8 @@ struct Builder {
     void build() {
         const u32 kind = q.flags & kQuadKinds;
         if (kind == kQuadGlyph) {
-            const u32 c = q.color0;
-            const u32 v0 = vertex(-halfW, -halfH, c), v1 = vertex(halfW, -halfH, c), v2 = vertex(halfW, halfH, c), v3 = vertex(-halfW, halfH, c);
+            const auto corner = [&](f32 x, f32 y) { return vertex(x, y, (q.flags >> 4) & 0x3 ? pack(fillAt(x, y), 1.0f) : q.color0); };
+            const u32 v0 = corner(-halfW, -halfH), v1 = corner(halfW, -halfH), v2 = corner(halfW, halfH), v3 = corner(-halfW, halfH);
             tri(v0, v1, v2);
             tri(v0, v2, v3);
         } else if (kind == kQuadShadow) {

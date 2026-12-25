@@ -37,8 +37,11 @@ struct Glyph {
     f32 advance = 0.0f;  // per em (multiplied by size)
     f32 x0 = 0, y0 = 0, x1 = 0, y1 = 0; // box relative to the baseline, per em (y is + downward), including padding
     f32 u0 = 0, v0 = 0, u1 = 0, v1 = 0; // atlas coordinates (0 for empty glyphs)
+    bool color = false;                 // drawn by colorGlyph, not from the glyph atlas (x0..y1 without padding)
     u32 slot = 0, stamp = 0;            // Atlas::use: its region, and whether it is still this glyph's (stamp 0: has none)
 };
+
+inline constexpr u32 kGlyphCode = 0x80000000u; // a "code point" that is a glyph's number (Atlas::sequence)
 
 struct FontMetrics {
     f32 ascent = 0.8f, descent = 0.2f, lineGap = 0.0f; // per em (descent is positive)
@@ -70,6 +73,12 @@ public:
     // If not in this font, looks in other fonts (fontOut changes)
     Glyph glyph(i32& fontInOut, u32 codepoint);
     f32 kerning(i32 font, u32 a, u32 b); // per em
+    bool has(i32 font, u32 codepoint);   // it or another font has the letter
+    // A glyph of its own colors (emoji), drawn into the image atlas for a font size of so many pixels
+    ImageInfo colorGlyph(i32 font, u32 codepoint, f32 pixels);
+    // Several code points that a font draws as one (an emoji family, a flag): the "code point" to ask glyph() for with this font, 0: none.
+    // used: how many of them it takes
+    u32 sequence(i32& fontInOut, const u32* codepoints, size_t count, size_t& used);
     f32 sdfUnitsPerPixel() const;        // how many baked pixels a value of 1 (0..1) is in the baked SDF
 
     ImageInfo image(const std::string& assetPath);

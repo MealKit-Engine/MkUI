@@ -141,6 +141,28 @@ All but `pivot` work in `on <state>` lines and blend with `transition transform 
 A click lands where the node's own lines put it; what states and animations do to it only shows. In `animate` they are `turn`, `zoomX`, `zoomY`,
 `skew`, `tiltX` and `tiltY`.
 
+**Text.** Tags in a text: `<1>...</1>` is `span 1`, `<img:ui/a.png>`, `<cap:E>` and `<action:name>` as above, and
+
+| Tag | What it does |
+|---|---|
+| `<link:name>...</link>` | Pressing it fires the action `name` (with `linkAction <action>` on the text that one, and `name` as its field). Colored by the theme's `$link`; the focus goes through links with left and right |
+| `<ruby:reading>...</ruby>` | Small letters over these (furigana) |
+| `<wait:0.5>` | A typewriter rests here |
+
+| Lines | What they do |
+|---|---|
+| `effect wave\|shake\|bounce\|swing\|pulse\|rainbow [<amount> [<speed>]]` | Letters that move by themselves. For a part: `span 1 effect shake` |
+| `typewriter <letters a second> [pause <seconds>] [fade <seconds>]`, `typedAction <action>` | Letters appear one by one; `pause` after a sentence. The layout is that of the whole text. `System::finishTyping` shows the rest at once |
+| `textFill linear <x0> <y0> <x1> <y1> <color> [place] <color> ...` | A gradient over the whole text (as in `fill`). A letter blends between the two colors at its ends |
+| `autoSize <smallest> [<largest>]` | The largest font size that stays in the box |
+| `textAlign justify`, `curve <degrees>`, `writing vertical` | Lines as wide as the box; on an arc; downwards, from right to left (Latin letters turned) |
+| `direction auto\|ltr\|rtl` | Where a paragraph starts. Arabic and Hebrew are put in their order, Arabic letters are joined |
+| `span <n> background <color>` | Behind its letters |
+
+Emoji come in color from a font in `assets/fonts` with COLR (version 0), CBDT or sbix glyphs, also those made of several (families, flags).
+Arabic uses the joined letters the font has at U+FB50 to U+FEFC. Scripts that need a full shaping engine (Devanagari, Thai with stacked marks)
+aren't put together. A text input shows right-to-left text in its order too; its arrow keys go by the order of writing.
+
 **Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
 `Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
 `spring(<swings>)` or `steps(<count>)` (no spaces inside).
@@ -180,7 +202,8 @@ Two ways (`mkui/Draw.h`):
   `blend invert` is bit 3 of the flags: draw each run of such quads with the color blend OneMinusDstColor / OneMinusSrcColor.
   Bits 16-17 are the other blends: 1 add (One, One), 2 multiply (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One).
   A quad of kind 5 (`kQuadBackdrop`) asks for the pixels behind it blurred by `softness`; the shader draws nothing for it.
-  A renderer that knows none of these draws the quads normally and leaves the blur out.
+  A glyph quad with `kQuadLinear` goes from `color0` to `color1` (`textFill`).
+  A renderer that knows none of these draws the quads normally, in one color, and leaves the blur out.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).

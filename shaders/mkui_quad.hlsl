@@ -139,6 +139,11 @@ float4 PSMain(VSOutput input) : SV_Target
         float inside = (s - 0.5) * q.sdfScale; // screen px inside the edge
         float a = saturate(inside + 0.5);
         float4 c = unpack(q.color0);
+        if (((q.flags >> 4) & 0x3) == 1) // linear, over the glyph's box ("textFill")
+        {
+            float2 from = q.gradient.xy, along = q.gradient.zw - q.gradient.xy;
+            c = lerp(c, unpack(q.color1), saturate(dot(box01 - from, along) / max(dot(along, along), 1e-6)));
+        }
         if (q.strokeWidth > 0.0) // outline: strokeWidth screen px outside the edge in strokeColor
         {
             float o = saturate(inside + 0.5 + q.strokeWidth) - a;

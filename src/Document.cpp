@@ -693,7 +693,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
-    "backHidden", "backdropBlur", "dash", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
+    "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
@@ -1240,7 +1240,8 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 1 && t[1] == "left") n.textAlign = TextAlign::Left;
         else if (args == 1 && t[1] == "center") n.textAlign = TextAlign::Center;
         else if (args == 1 && t[1] == "right") n.textAlign = TextAlign::Right;
-        else return fail("left|center|right");
+        else if (args == 1 && t[1] == "justify") n.textAlign = TextAlign::Justify;
+        else return fail("left|center|right|justify");
         return true;
     }
     if (k == "verticalAlign") {
@@ -1275,6 +1276,45 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.maxLines = static_cast<u32>(lines);
         return true;
     }
+    // effect <kind> [<amount> [<speed>]] from t[at] on; at moves behind it
+    const auto letterEffect = [&](size_t& at, LetterLook& out) {
+        const auto name = at < t.size() ? std::find(std::begin(kLetterEffectNames), std::end(kLetterEffectNames), t[at]) : std::end(kLetterEffectNames);
+        if (name == std::end(kLetterEffectNames)) return false;
+        out = {};
+        out.kind = static_cast<LetterEffect>(name - std::begin(kLetterEffectNames));
+        static constexpr f32 kUsual[] = {0.0f, 3.0f, 1.5f, 6.0f, 8.0f, 0.12f, 0.06f};
+        out.amount = kUsual[static_cast<size_t>(out.kind)];
+        ++at;
+        if (num(at, out.amount) && ++at && num(at, out.speed)) ++at;
+        return true;
+    };
+    if (k == "effect") {
+        size_t at = 1;
+        return (letterEffect(at, n.effect) && at == t.size()) || fail("effect none|wave|shake|bounce|swing|pulse|rainbow [<amount> [<speed>]]");
+    }
+    if (k == "typewriter") {
+        const char* usage = "typewriter <letters a second> [pause <seconds>] [fade <seconds>]";
+        n.typePause = n.typeFade = 0.0f;
+        if (args < 1 || !num(1, n.typeSpeed) || n.typeSpeed < 0.0f) return fail(usage);
+        for (size_t i = 2; i < t.size(); i += 2)
+            if (!((t[i] == "pause" && num(i + 1, n.typePause)) || (t[i] == "fade" && num(i + 1, n.typeFade)))) return fail(usage);
+        return true;
+    }
+    if (k == "typedAction") return args == 1 ? (n.typedAction = t[1], true) : fail("typedAction <action>");
+    if (k == "linkAction") return args == 1 ? (n.linkAction = t[1], true) : fail("linkAction <action>");
+    if (k == "autoSize") {
+        n.fitMax = 0.0f;
+        const bool ok = (args == 1 || args == 2) && num(1, n.fitMin) && n.fitMin > 0.0f && (args == 1 || (num(2, n.fitMax) && n.fitMax >= n.fitMin));
+        return ok || fail("autoSize <smallest> [<largest>]");
+    }
+    if (k == "curve") return (args == 1 && num(1, n.curve) && std::fabs(n.curve) <= 360.0f) || fail("curve <degrees, -360 to 360>");
+    if (k == "writing") return args == 1 && (t[1] == "vertical" || t[1] == "horizontal") ? (n.vertical = t[1] == "vertical", true) : fail("writing horizontal|vertical");
+    if (k == "direction") {
+        if (args != 1 || (t[1] != "auto" && t[1] != "ltr" && t[1] != "rtl")) return fail("direction auto|ltr|rtl");
+        n.direction = t[1] == "ltr" ? TextDirection::LeftToRight : t[1] == "rtl" ? TextDirection::RightToLeft : TextDirection::Auto;
+        return true;
+    }
+    if (k == "textFill") return parsePaint(t, theme, n.textFill) || fail("textFill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ... | radial ... | conic ... | none");
     if (k == "span") {
         f32 tag = 0;
         if (!num(1, tag) || tag < 1) return fail("span <tag number> <property> <value> ...");
@@ -1288,7 +1328,9 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             else if ((p == "size" || p == "fontSize") && num(i + 1, s.size)) ++i;
             else if (p == "color" && i + 1 < t.size() && parseColor(t[i + 1], s.color)) s.hasColor = true, ++i;
             else if (p == "letterSpacing" && num(i + 1, s.letterSpacing)) ++i;
-            else return fail("span properties: font, size, color, letterSpacing, underline, strike");
+            else if (p == "background" && i + 1 < t.size() && parseColor(t[i + 1], s.background)) s.hasBackground = true, ++i;
+            else if (size_t at = i + 1; p == "effect" && letterEffect(at, s.effect)) s.hasEffect = true, i = at - 1;
+            else return fail("span properties: font, size, color, letterSpacing, underline, strike, background, effect");
         }
         n.spans.push_back(s);
         return true;

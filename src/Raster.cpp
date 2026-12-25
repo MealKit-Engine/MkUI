@@ -73,7 +73,7 @@ struct Shader {
         const f32 u = (x + hx) / std::max(q.rect[2], 1e-3f), v = (y + hy) / std::max(q.rect[3], 1e-3f);
         if (kind == kQuadGlyph) {
             const f32 in = inside(u, v), a = saturate(in + 0.5f);
-            Color out = premultiplied(c0, a);
+            Color out = premultiplied(paint == 1 ? mix(c0, c1, along(u, v)) : c0, a);
             if (q.strokeWidth > 0.0f) {
                 const Color o = premultiplied(stroke, saturate(in + 0.5f + q.strokeWidth) - a);
                 out = {out.r + o.r, out.g + o.g, out.b + o.b, out.a + o.a};

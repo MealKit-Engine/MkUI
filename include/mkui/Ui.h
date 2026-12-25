@@ -83,7 +83,8 @@ struct Quad {
     u32 color0 = 0;                           // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
     // shapes: border colour; glyphs: outline colour (with strokeWidth: screen px outside the edge); images with kQuadLinear:
-    // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness)
+    // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness).
+    // Glyphs with kQuadLinear go from color0 to color1 along `gradient`, over their own box
     u32 strokeColor = 0;
     u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadInvert | kQuadLinear/kQuadRadial | mask (kQuadMaskShift)
     f32 strokeWidth = 0.0f;
@@ -246,6 +247,10 @@ public:
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);
+    // A "typewriter" text: whether letters are still to come, and showing all of them at once (a press while someone speaks). false: it was
+    // all there already
+    bool typing(ScreenId screen, const std::string& nodeName) const;
+    bool finishTyping(ScreenId screen, const std::string& nodeName);
     // Shows a "popup" frame of the screen, by a node ("name#k") or in the middle. false when there is no such frame
     bool openPopup(ScreenId screen, const std::string& frame, const std::string& byNode = {});
     void closePopup(ScreenId screen, bool all = false); // the top one, or all of them

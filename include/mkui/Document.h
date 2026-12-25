@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkui/Bidi.h"
 #include "mkui/Types.h"
 #include "mkui/Vector.h"
 
@@ -68,7 +69,7 @@ enum class ImageFit : u8 { Fill, Contain, Cover };
 enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key };
 // Where a popup opens: beside the node that opened it (the other side when there is no room), at the pointer, or in the middle of the screen
 enum class PopupSide : u8 { Below, Above, Left, Right, Pointer, Center };
-enum class TextAlign : u8 { Left, Center, Right };
+enum class TextAlign : u8 { Left, Center, Right, Justify };
 enum class VerticalAlign : u8 { Top, Center, Bottom };
 enum class WrapMode : u8 { Word, Syllable, None };
 enum class TextTransform : u8 { None, Upper, Lower };
@@ -280,8 +281,21 @@ struct Track {
     f32 value = 0.0f; // fixed: logical units, Flex: fr, Percent: %
 };
 
+// "effect <kind> [<amount> [<speed>]]": letters that move by themselves
+enum class LetterEffect : u8 { None, Wave, Shake, Bounce, Swing, Pulse, Rainbow };
+inline constexpr const char* kLetterEffectNames[] = {"none", "wave", "shake", "bounce", "swing", "pulse", "rainbow"};
+struct LetterLook {
+    LetterEffect kind = LetterEffect::None;
+    f32 amount = 0.0f; // units (wave, shake, bounce), degrees (swing), share of the size (pulse), share of the color wheel from letter to letter (rainbow)
+    f32 speed = 1.0f;  // times the usual one
+};
+
 struct SpanStyle {
     u32 tag = 0; // <tag>…</tag>
+    LetterLook effect;
+    bool hasEffect = false;
+    ColorValue background; // "background <color>": behind its letters
+    bool hasBackground = false;
     // Overrides only what's set
     std::string font;
     f32 size = 0.0f;
@@ -395,6 +409,15 @@ struct Node {
     f32 outline = 0.0f;
     ColorValue outlineColor;
     bool hasOutlineColor = false;
+    LetterLook effect;
+    f32 typeSpeed = 0.0f, typePause = 0.0f, typeFade = 0.0f; // "typewriter <letters a second> [pause <seconds>] [fade <seconds>]"; pause: after . , ! ?
+    std::string typedAction;                                 // "typedAction <action>": the last letter has appeared
+    f32 fitMin = 0.0f, fitMax = 0.0f; // "autoSize <smallest> [<largest>]": the font size that fills the box (largest 0: fontSize)
+    f32 curve = 0.0f;                 // "curve <degrees>": the line lies on an arc that turns this much (positive: its middle is up)
+    bool vertical = false;            // "writing vertical": lines go down, the first one at the right
+    TextDirection direction = TextDirection::Auto; // "direction auto|ltr|rtl"
+    Paint textFill;                   // "textFill linear ...": over all of the text; it replaces the color (not that of a span)
+    std::string linkAction;           // "linkAction <action>": <link:name> fires this with the name as its field; without it the name is the action
 
     // Bindings (view model field paths, ! in front inverts)
     std::string visibleField, disabledField, widthRatioField, colorField;

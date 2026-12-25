@@ -33,6 +33,7 @@ add_library(mkui STATIC
     include/mkui/Check.h
     include/mkui/Atlas.h
     include/mkui/Text.h
+    include/mkui/Bidi.h
     include/mkui/Ui.h
     include/mkui/Draw.h
     include/mkui/Values.h
@@ -46,6 +47,9 @@ add_library(mkui STATIC
     src/Check.cpp
     src/Atlas.cpp
     src/Text.cpp
+    src/Bidi.cpp
+    src/FontTables.h
+    src/FontTables.cpp
     src/Ui.cpp
     src/Draw.cpp
     src/Values.cpp
@@ -58,7 +62,7 @@ target_compile_features(mkui PUBLIC cxx_std_20)
 target_compile_definitions(mkui PUBLIC MKUI_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkui PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Ui.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/FontTables.cpp src/Ui.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkui PRIVATE -Wall -Wextra)
