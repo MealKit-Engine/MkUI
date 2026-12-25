@@ -182,6 +182,7 @@ bool parseState(const std::string& s, State& out) {
             out = static_cast<State>(i);
             return true;
         }
+    if (s == "invalid") return out = State::Invalid, true;
     return false;
 }
 
@@ -216,7 +217,7 @@ std::string mergeKey(const std::string& line) {
     if (t.empty()) return {};
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
-    if (k == "span" && t.size() > 1) return "span " + t[1];
+    if ((k == "span" || k == "gesture") && t.size() > 1) return k + " " + t[1];
     if (k == "at") {
         AtRule rule;
         if (const size_t at = parseAt(t, rule)) return line.substr(0, line.size() - rest(line, at).size()) + mergeKey(rest(line, at));
@@ -583,9 +584,9 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 constexpr const char* kPropertyNames[] = {
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
-    "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
-    "margin", "mask", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "safeArea", "scaleField", "scroll", "select", "shadow", "size", "skew",
+    "gap", "gesture", "gradientField", "hidden", "id", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
+    "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "multiline", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
+    "overflow", "padding", "play", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "shadow", "size", "skew",
     "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
     "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip",
     "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
@@ -1040,6 +1041,58 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.maxLength = static_cast<u32>(length);
         return true;
     }
+    if (k == "minLength") {
+        f32 length = 0;
+        if (args != 1 || !num(1, length) || length < 0) return fail("minLength <characters>");
+        n.minLength = static_cast<u32>(length);
+        return true;
+    }
+    if (k == "multiline") {
+        if (args > 1 || (args == 1 && t[1] != "submit")) return fail("multiline [submit]");
+        n.multiline = true;
+        n.enterSubmits = args == 1;
+        return true;
+    }
+    if (k == "inputType") {
+        static const char* names[] = {"text", "integer", "number", "password"};
+        for (int i = 0; i < 4; ++i)
+            if (args == 1 && t[1] == names[i]) return n.inputType = static_cast<InputType>(i), true;
+        return fail("inputType text|integer|number|password");
+    }
+    if (k == "inputRange") return (args == 2 && num(1, n.inputMin) && num(2, n.inputMax) && n.inputMin <= n.inputMax) || fail("inputRange <min> <max>");
+    if (k == "inputAction") return args == 1 ? (n.inputAction = t[1], true) : fail("inputAction <action>");
+    if (k == "gesture") {
+        const char* usage = "gesture <double|long|alt|swipeLeft|swipeRight|swipeUp|swipeDown|pinch> <action>";
+        if (args != 2) return fail(usage);
+        for (size_t i = 0; i < std::size(kGestureNames); ++i) {
+            if (t[1] != kGestureNames[i]) continue;
+            const Gesture gesture = static_cast<Gesture>(i);
+            for (auto& [kind, action] : n.gestures)
+                if (kind == gesture) return action = t[2], true;
+            n.gestures.emplace_back(gesture, t[2]);
+            return true;
+        }
+        return fail(usage);
+    }
+    if (k == "repeat") {
+        if ((args != 0 && args != 2) || (args == 2 && (!num(1, n.repeatDelay) || !num(2, n.repeatEvery) || n.repeatDelay < 0 || n.repeatEvery < 0.01f)))
+            return fail("repeat [<delay seconds> <interval seconds>]");
+        return n.repeat = true;
+    }
+    if (k == "scrollSmooth") {
+        n.scrollSmooth = 0.2f;
+        return args == 0 || (args == 1 && num(1, n.scrollSmooth) && n.scrollSmooth >= 0) || fail("scrollSmooth [seconds]");
+    }
+    if (k == "scrollBounce") return args == 0 ? (n.scrollBounce = true) : fail("scrollBounce takes no arguments");
+    if (k == "scrollSnap") {
+        if (args == 1 && t[1] == "none") return n.scrollSnap = ScrollSnap::None, true;
+        if (args == 1 && t[1] == "items") return n.scrollSnap = ScrollSnap::Items, true;
+        if (args == 1 && t[1] == "pages") return n.scrollSnap = ScrollSnap::Pages, true;
+        if (args != 1 || !num(1, n.snapSize) || n.snapSize < 1.0f) return fail("scrollSnap items|pages|<size>|none");
+        n.scrollSnap = ScrollSnap::Size;
+        return true;
+    }
+    if (k == "refresh") return args == 1 ? (n.refreshAction = t[1], n.scrollBounce = true) : fail("refresh <action>");
     if (k == "scroll") {
         if (n.widget == WidgetKind::List) return fail("scroll and list on one frame: put the list in a child frame of the scroll area");
         n.widget = WidgetKind::Scroll;
@@ -1192,7 +1245,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "style") return fail("a style is named on a node's own line (or in another style), not in a state");
     if (k == "on") {
         StateOverride o;
-        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|show|hide|dragged|drop> <property> ...");
+        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|invalid|show|hide|dragged|drop> <property> ...");
         const std::string inner = rest(line, 2);
         if (t[2] == "at") return fail("write it the other way round: at <shape> on <state> <property>");
         Node probe; // checks in advance whether this line is valid

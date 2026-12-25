@@ -2058,7 +2058,275 @@ void testAnimationSource() {
     check(mkui::getProperty(copies[0], "tooltip", value) && value == "tip2 Some tip", "a copied tooltip goes with its copy");
 }
 
+// Types in one text input of a screen
+struct Typist : Bench {
+    struct ClipHost : FontHost {
+        std::string held;
+        bool clipboard(std::string& text) override { return text = held, !held.empty(); }
+        void setClipboard(const std::string& text) override { held = text; }
+    } fonts;
+    mkui::System typed{fonts, mkui::valueBinder()};
+    std::vector<mkui::TextKey> keys;
+
+    void start(const std::string& lines) {
+        fonts.files["ui/t.ui"] = "@format ui 1\nboard t 1000 500\n  text in\n    pos 0 0\n    size 300 40\n    fontSize 20\n    textInput value send\n" + lines + "  end\nend\n";
+        screen = typed.open("ui/t.ui");
+        typed.bind(screen, vm.model());
+        step();
+        typed.focusText(screen, "in");
+        step();
+    }
+    void step() {
+        in.typing = true;
+        typed.update(in, view, 0.016);
+        typed.render();
+        in.text = nullptr, in.textKeys = nullptr, in.textKeyCount = 0, in.composition = nullptr;
+        in.enter = in.mousePressed = false;
+        in.backspaces = 0;
+    }
+    void type(const std::string& text) {
+        in.text = &text;
+        step();
+    }
+    void key(mkui::TextKey::Kind kind, bool select = false, bool word = false) {
+        const mkui::TextKey one{kind, select, word};
+        in.textKeys = &one, in.textKeyCount = 1;
+        step();
+    }
+    std::string shown() { return typed.textOf(screen, "in"); }
+    bool fired(const std::string& name) {
+        for (const mkui::Action& a : typed.actions())
+            if (a.name == name) return true;
+        return false;
+    }
+};
+
+void testTyping() {
+    using Kind = mkui::TextKey::Kind;
+    {
+        Typist t;
+        t.vm.set("value", "");
+        t.start("    inputAction typed\n");
+        t.type("hello wrld");
+        check(t.shown() == "hello wrld" && t.fired("typed"), "typing goes into the field");
+        for (int i = 0; i < 3; ++i) t.key(Kind::Left);
+        t.type("o");
+        check(t.shown() == "hello world", "letters go in at the caret");
+        t.key(Kind::Left, true, true);
+        t.key(Kind::Copy);
+        check(t.fonts.held == "wo", "a word is selected up to its start and copied");
+        t.type("W");
+        check(t.shown() == "hello Wrld", "typing replaces the selection");
+        t.key(Kind::Undo);
+        check(t.shown() == "hello world", "undo brings it back");
+        t.key(Kind::Redo);
+        check(t.shown() == "hello Wrld", "redo");
+        t.key(Kind::End);
+        t.key(Kind::Backspace, false, true);
+        check(t.shown() == "hello ", "Ctrl+Backspace takes the word");
+        t.key(Kind::Paste);
+        check(t.shown() == "hello wo", "paste");
+        t.key(Kind::Home);
+        t.key(Kind::Delete);
+        check(t.shown() == "ello wo", "delete goes forward");
+        const std::string compose = "한";
+        t.in.composition = &compose;
+        t.step();
+        check(t.shown() == "한ello wo", "what the input method composes shows at the caret");
+        float caret[4] = {};
+        check(t.typed.textCaret(caret) && caret[0] > 1.0f, "and the caret stands behind it");
+        t.type("한");
+        check(t.shown() == "한ello wo", "then it is typed");
+        t.type("<1>");
+        check(t.shown() == "한<1>ello wo", "tags are plain letters in an input");
+        t.in.enter = true;
+        t.step();
+        check(t.fired("send") && !t.typed.editingText(), "Enter sends");
+    }
+    {
+        Typist t;
+        t.vm.set("value", 5);
+        t.start("    inputRange 1 20\n    on invalid color #FF0000\n");
+        t.type("0x");
+        check(t.shown() == "50", "a number field takes digits only");
+        t.in.enter = true;
+        t.step();
+        check(!t.fired("send") && t.typed.editingText(), "a number out of range isn't sent");
+        t.key(Kind::Backspace);
+        t.key(Kind::Backspace);
+        t.type("12");
+        t.in.enter = true;
+        t.step();
+        check(t.fired("send") && t.shown() == "12", "one in range is, and the field has it");
+    }
+    {
+        Typist t;
+        t.vm.set("value", "abc");
+        t.start("    inputType password\n");
+        t.key(Kind::SelectAll);
+        t.key(Kind::Copy);
+        check(t.shown() == "•••" && t.fonts.held.empty(), "a password shows dots and isn't copied");
+    }
+    {
+        Typist t;
+        t.vm.set("value", "");
+        t.start("    multiline submit\n");
+        t.type("one");
+        t.in.enter = t.in.shift = true;
+        t.step();
+        t.in.shift = false;
+        t.type("two");
+        check(t.shown() == "one\ntwo", "Shift+Enter starts a line");
+        t.key(Kind::Up);
+        t.type("!");
+        check(t.shown() == "one!\ntwo", "up keeps the column");
+        t.in.enter = true;
+        t.step();
+        check(t.fired("send"), "Enter sends");
+    }
+}
+
+void testScrolling() {
+    std::string rows;
+    for (int i = 0; i < 10; ++i) rows += "      frame r" + std::to_string(i) + "\n        size 200 100\n      end\n";
+    const auto open = [&](Bench& b, const std::string& lines) {
+        b.open("@format ui 1\nboard t 1000 500\n  frame area\n    pos 0 0\n    size 200 250\n    scroll\n" + lines + "    frame content\n      size fill hug\n      layout column\n" + rows +
+               "    end\n  end\n  frame track\n    pos 210 0\n    size 10 250\n    frame thumb\n      size 10 20\n      thumb area\n    end\n  end\nend\n");
+    };
+    const auto top = [](Bench& b) { return -b.box("r0").y; };
+    const auto settle = [](Bench& b) {
+        for (int i = 0; i < 200; ++i) b.frame();
+    };
+    {
+        Bench b;
+        open(b, "    scrollSmooth 0.2\n");
+        b.mouse(50, 50, false);
+        b.in.wheel = -2;
+        b.frame();
+        b.in.wheel = 0;
+        check(top(b) > 0 && top(b) < 120, "a smooth wheel is on its way");
+        settle(b);
+        check(near(top(b), 120), "and arrives");
+    }
+    {
+        Bench b;
+        open(b, "    scrollSnap items\n");
+        b.mouse(50, 50, false);
+        b.in.wheel = -1;
+        b.frame();
+        b.in.wheel = 0;
+        settle(b);
+        check(near(top(b), 100), "a snapping area goes an item at a time");
+        check(b.ui.scrollTo(b.screen, "r6", false), "scrollTo finds the node");
+        b.frame();
+        check(b.box("r6").y >= 0 && b.box("r6").y + 100 <= 250.5f, "and brings it into view");
+    }
+    {
+        Bench b;
+        open(b, "");
+        b.mouse(215, 20, true, true);
+        b.mouse(215, 20 + 93.75f, true);
+        b.mouse(215, 20 + 93.75f, false);
+        check(near(top(b), 375), "the thumb of a scroll bar is dragged");
+        b.mouse(215, 240, true, true);
+        b.mouse(215, 240, false);
+        settle(b);
+        check(top(b) > 500, "pressing the bar goes a page further");
+    }
+    {
+        Bench b;
+        open(b, "    refresh reload\n");
+        b.in.touch = true;
+        b.mouse(50, 20, true, true);
+        for (int i = 1; i <= 10; ++i) b.mouse(50, 20 + i * 20.0f, true);
+        check(b.box("r0").y > 70, "a finger pulls past the start");
+        b.mouse(50, 220, false);
+        bool fired = false;
+        for (const mkui::Action& a : b.ui.actions()) fired |= a.name == "reload";
+        check(fired, "far enough it refreshes");
+        settle(b);
+        check(near(top(b), 0), "and springs back");
+        b.mouse(50, 200, true, true);
+        for (int i = 1; i <= 5; ++i) b.mouse(50, 200 - i * 20.0f, true);
+        const float let = top(b);
+        b.mouse(50, 100, false);
+        settle(b);
+        check(top(b) > let + 20, "let go, it goes on");
+    }
+}
+
+void testGestures() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame card\n    pos 0 0\n    size 400 200\n    fill #FFFFFF\n    gesture double twice\n    gesture long hold\n    gesture swipeLeft away\n    gesture alt menu\n  end\n"
+           "  frame more\n    pos 0 300\n    size 100 50\n    button add\n    repeat 0.3 0.1\n  end\nend\n");
+    const auto fired = [&](const char* name) {
+        int n = 0;
+        for (const mkui::Action& a : b.ui.actions()) n += a.name == name;
+        return n;
+    };
+    b.mouse(100, 100, true, true);
+    b.mouse(100, 100, false);
+    b.mouse(100, 100, true, true);
+    check(fired("twice") == 1, "a double press");
+    b.mouse(100, 100, false);
+    b.frame(1.0);
+    b.mouse(300, 100, true, true);
+    b.frame(0.3);
+    check(fired("hold") == 0, "not held long enough");
+    b.frame(0.3);
+    check(fired("hold") == 1, "a long press");
+    b.mouse(300, 100, false);
+    b.frame(1.0);
+    b.mouse(300, 100, true, true);
+    b.mouse(200, 105, true);
+    b.mouse(200, 105, false);
+    check(fired("away") == 1, "a swipe");
+    b.in.altPressed = true;
+    b.frame();
+    b.in.altPressed = false;
+    check(fired("menu") == 1, "the right button");
+    b.mouse(50, 320, true, true);
+    b.frame(0.25);
+    check(fired("add") == 0, "a repeating button waits");
+    b.frame(0.1);
+    check(fired("add") == 1, "then fires");
+    b.frame(0.1);
+    check(fired("add") == 1, "again and again");
+    b.mouse(50, 320, false);
+    check(fired("add") == 0, "and not once more when let go");
+}
+
+void testPlayers() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame a\n    pos 0 0\n    size 100 100\n    button one\n  end\n  frame c\n    pos 0 200\n    size 100 100\n    button two\n  end\nend\n");
+    const mkui::ScreenId second = b.ui.open("ui/t.ui");
+    const mkui::Viewport left{0, 0, 500, 500}, right{500, 0, 500, 500};
+    b.ui.setPlayer(b.screen, 0, &left);
+    b.ui.setPlayer(second, 1, &right);
+    mkui::FrameInput players[2];
+    players[0].navigation = players[1].navigation = true;
+    const auto step = [&] {
+        b.ui.update(players, 2, b.view, 0.016);
+        b.ui.render();
+        for (mkui::FrameInput& p : players) p.down = p.confirm = false;
+    };
+    step();
+    players[1].down = true;
+    step();
+    players[1].down = true;
+    step();
+    check(b.ui.info(second).focus == "c" && b.ui.info(b.screen).focus.empty(), "each player moves the focus of their own screen");
+    players[1].confirm = true;
+    b.ui.update(players, 2, b.view, 0.016);
+    check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "two" && b.ui.actions()[0].player == 1, "the action says whose it is");
+    check(near(b.ui.info(second).originX, 500) && near(b.ui.info(second).scale, 0.5f), "a screen is laid out in its part of the display");
+}
+
 int main() {
+    testTyping();
+    testScrolling();
+    testGestures();
+    testPlayers();
     testPrompts();
     testSafeArea();
     testAtLines();

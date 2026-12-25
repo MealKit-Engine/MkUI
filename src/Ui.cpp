@@ -21,6 +21,10 @@ constexpr f64 kReloadSeconds = 0.25;
 constexpr f32 kScrollStep = 60.0f;   // one wheel notch (logical units)
 constexpr f32 kDragStart = 10.0f;    // a finger moving this far (logical units) along a scroll area starts scrolling it
 constexpr f32 kTouchHold = 0.35f;    // a finger resting this long (seconds) on a "drag" node inside a scroll area picks it up
+constexpr f32 kLongPress = 0.5f;     // seconds a press is held still for "gesture long"
+constexpr f32 kSwipe = 60.0f;        // logical units a quick stroke goes at least for a swipe
+constexpr f64 kDoublePress = 0.35;   // seconds between the presses of a double one
+constexpr f32 kRefreshPull = 70.0f;  // logical units past the start of an area a "refresh" needs
 constexpr f32 kTipDelay = 0.4f;      // pointing at a node this long shows its tooltip
 constexpr f32 kDegToRad = 0.01745329252f;
 
@@ -86,6 +90,88 @@ u32 gradientAt(const std::vector<GradientStop>& g, f32 p) {
     return g.back().color;
 }
 
+// ---------------------------------------------------------------- Text being edited (UTF-8, byte offsets)
+
+bool continues(char c) { return (static_cast<u8>(c) & 0xC0) == 0x80; }
+size_t onCharacter(const std::string& s, size_t at) {
+    at = std::min(at, s.size());
+    while (at > 0 && at < s.size() && continues(s[at])) --at;
+    return at;
+}
+u32 characterAt(const std::string& s, size_t at) {
+    const auto byte = [&](size_t i) { return i < s.size() ? static_cast<u32>(static_cast<u8>(s[i])) & 0x3Fu : 0u; };
+    if (at >= s.size()) return 0;
+    const u32 c = static_cast<u8>(s[at]);
+    if (c < 0x80) return c;
+    if ((c >> 5) == 0x6) return ((c & 0x1Fu) << 6) | byte(at + 1);
+    if ((c >> 4) == 0xE) return ((c & 0x0Fu) << 12) | (byte(at + 1) << 6) | byte(at + 2);
+    return ((c & 0x07u) << 18) | (byte(at + 1) << 12) | (byte(at + 2) << 6) | byte(at + 3);
+}
+// Belongs to the letter before it: combining marks, variation selectors, the emoji joiner
+bool joins(u32 cp) { return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0x200D || (cp >= 0x3099 && cp <= 0x309A); }
+size_t nextCharacter(const std::string& s, size_t at) {
+    if (at >= s.size()) return s.size();
+    do {
+        ++at;
+        while (at < s.size() && continues(s[at])) ++at;
+    } while (at < s.size() && joins(characterAt(s, at)));
+    return at;
+}
+size_t previousCharacter(const std::string& s, size_t at) {
+    if (at == 0) return 0;
+    do {
+        --at;
+        while (at > 0 && continues(s[at])) --at;
+    } while (at > 0 && joins(characterAt(s, at)));
+    return at;
+}
+int wordClass(u32 cp) { // 0 space, 1 punctuation, 2 letters
+    if (cp == ' ' || cp == '\t' || cp == '\n' || cp == 0x3000) return 0;
+    const bool letter = cp >= 0x80 || (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || cp == '_';
+    return letter ? 2 : 1;
+}
+size_t wordStart(const std::string& s, size_t at, bool overSpaces) {
+    while (overSpaces && at > 0 && wordClass(characterAt(s, previousCharacter(s, at))) == 0) at = previousCharacter(s, at);
+    if (at == 0) return 0;
+    const int kind = wordClass(characterAt(s, previousCharacter(s, at)));
+    while (at > 0 && wordClass(characterAt(s, previousCharacter(s, at))) == kind) at = previousCharacter(s, at);
+    return at;
+}
+size_t wordEnd(const std::string& s, size_t at, bool overSpaces) {
+    while (overSpaces && at < s.size() && wordClass(characterAt(s, at)) == 0) at = nextCharacter(s, at);
+    if (at >= s.size()) return s.size();
+    const int kind = wordClass(characterAt(s, at));
+    while (at < s.size() && wordClass(characterAt(s, at)) == kind) at = nextCharacter(s, at);
+    return at;
+}
+u32 countCharacters(const char* text, size_t bytes) {
+    u32 n = 0;
+    for (size_t i = 0; i < bytes; ++i) n += continues(text[i]) ? 0u : 1u;
+    return n;
+}
+size_t byteOf(const std::string& s, u32 character) {
+    size_t at = 0;
+    for (; character > 0 && at < s.size(); --character) {
+        ++at;
+        while (at < s.size() && continues(s[at])) ++at;
+    }
+    return at;
+}
+
+// A typed number that is whole and finite
+bool readNumber(const std::string& text, f64& out) {
+    char* end = nullptr;
+    out = std::strtod(text.c_str(), &end);
+    return !text.empty() && *end == '\0' && std::isfinite(out);
+}
+// The text may be submitted
+bool allowedText(const std::string& text, const Node& d, InputType type) {
+    if (utf8Length(text) < d.minLength) return false;
+    if (text.empty() || (type != InputType::Integer && type != InputType::Number)) return true;
+    f64 number = 0;
+    return readNumber(text, number) && number >= d.inputMin && number <= d.inputMax;
+}
+
 // ---------------------------------------------------------------- Screens
 
 struct RNode {
@@ -110,6 +196,8 @@ struct RNode {
     std::string shapedText;
     f32 shapedSize = 0.0f; // font size from fontSizeField when shaped (0 = the node's)
     f32 scroll = 0.0f, contentExtent = 0.0f;
+    f32 scrollTarget = 0.0f, scrollSpeed = 0.0f; // where it glides to (gliding); units per second after a finger let go
+    bool gliding = false, settling = false;      // settling: still has to come to rest (scrollSnap)
     bool draggable = false; // "drag" and its field holds
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
@@ -164,6 +252,9 @@ struct Screen {
     std::vector<std::string> bindingErrors;
     i32 focus = -1, hover = -1, pressed = -1;
     i32 editing = -1; // text input node being typed into
+    i32 player = -1;  // whose navigation it takes (-1: everyone's)
+    bool hasPart = false;
+    Viewport part;    // the part of the display it is laid out in
     f32 rootW = 1920, rootH = 1080, scale = 1, originX = 0, originY = 0;
 };
 
@@ -496,7 +587,49 @@ struct System::Impl {
         i32 node = -1;
         f32 start = 0.0f, startScroll = 0.0f;
         bool active = false;
+        f32 last = 0.0f, speed = 0.0f; // of the finger; the speed of the scrolling
     } drag;
+    struct BarDrag { // the thumb of a scroll bar
+        NodeKey thumb;
+        f32 grab = 0.0f; // from the thumb's start to the pointer
+    } bar;
+    struct Edit { // the text input being typed in (Screen::editing)
+        struct Step {
+            std::string text;
+            size_t caret = 0, anchor = 0;
+        };
+        NodeKey at;
+        size_t caret = 0, anchor = 0; // bytes; the selection is between them
+        std::string buffer;           // of a number field: what is typed, also while it is no number
+        std::string compose;          // what the input method is composing, at the caret
+        u32 composeCaret = 0;
+        std::vector<Step> undo, redo;
+        bool typing = false;    // the last step was typing: the next letter belongs to it
+        bool selecting = false; // the pointer drags the caret
+        f64 touched = 0.0;      // the caret blinks from here
+        f32 wantX = -1.0f;      // the column up and down keep to
+        f32 scrollX = 0.0f, scrollY = 0.0f;
+        // In glyphs of the shown text
+        u32 caretGlyph = 0, selectFrom = 0, selectTo = 0, composeFrom = 0, composeTo = 0;
+    } edit;
+    struct Press { // for gestures
+        NodeKey node;
+        f32 x = 0, y = 0, held = 0;
+        bool done = false;
+    } gesture;
+    NodeKey tapped; // the node pressed last and when: a double press
+    f64 tappedAt = -1.0;
+    f64 clickAt = -1.0; // for text inputs: a word at the second click, everything at the third
+    f32 clickX = 0, clickY = 0;
+    i32 clicks = 0;
+    f32 pressHeld = 0.0f, repeatAt = 0.0f; // "repeat" buttons
+    u32 repeats = 0;
+    struct Hold { // a direction held by a player
+        i32 dir = -1;
+        f32 time = 0.0f;
+    };
+    std::vector<Hold> holds;
+    i32 actingPlayer = 0;
     struct Carry { // drag and drop
         NodeKey from;           // the pressed or carried "drag" node (none: nothing)
         std::string group;
@@ -528,7 +661,7 @@ struct System::Impl {
     // Buffers kept between frames
     std::vector<Scratch> scratch; // per tree depth
     std::vector<Screen*> order;
-    std::string textBuf, pathBuf, mapKey, promptBuf, inputsBuf, actionBuf;
+    std::string textBuf, pathBuf, mapKey, promptBuf, inputsBuf, actionBuf, fieldBuf, clipBuf;
 
     Impl(Host& h, const Binder& b) : host(h), binder(b) { atlas.setHost(&host); }
 
@@ -770,14 +903,14 @@ struct System::Impl {
         const Node& d = s.doc.nodes[n.src];
         if (d.widget == WidgetKind::TextInput) { // the field value as is (placeholder text if empty)
             n.placeholder = false;
-            Value v;
-            if (resolve(s, n, d.field, v) && v.kind == ValueKind::String) {
-                const std::string& value = *static_cast<const std::string*>(v.data);
-                if (!value.empty() || s.editing == index) {
-                    out += value;
-                    return;
-                }
-            } else if (s.vm) {
+            const bool editing = s.editing == index;
+            if (editing) startEdit(s);
+            const std::string* value = inputText(s, n, d, editing);
+            if (value && (editing || !value->empty())) {
+                showInput(d, *value, editing, out);
+                return;
+            }
+            if (!value && s.vm) {
                 bindingError(s, "text input '" + d.field + "' is not a string field in " + binder.typeName(s.vm));
             }
             n.placeholder = true;
@@ -786,6 +919,150 @@ struct System::Impl {
         }
         expandText(s, index, !d.textKey.empty() ? host.text(d.textKey) : d.textContent, out);
         if (out.find("<action:") != std::string::npos) expandPrompts(s, d, out);
+    }
+
+    // ---- Text inputs
+
+    static bool isNumber(const Value& v) {
+        return (v.kind == ValueKind::Int || v.kind == ValueKind::UInt || v.kind == ValueKind::Float) && (!v.enumNames || v.enumNames->empty());
+    }
+
+    // The text an input edits: its string field, or what is typed for a number field. nullptr: neither
+    std::string* inputText(Screen& s, const RNode& n, const Node& d, bool editing) {
+        Value v;
+        if (!resolve(s, n, d.field, v)) return nullptr;
+        if (v.kind == ValueKind::String) return static_cast<std::string*>(v.data);
+        if (!isNumber(v)) return nullptr;
+        if (editing) return &edit.buffer;
+        fieldBuf.clear();
+        appendValue(fieldBuf, v, {}, binder);
+        return &fieldBuf;
+    }
+    InputType inputTypeOf(Screen& s, const RNode& n, const Node& d) {
+        Value v;
+        if (d.inputType != InputType::Text || !resolve(s, n, d.field, v) || !isNumber(v)) return d.inputType;
+        return v.kind == ValueKind::Float ? InputType::Number : InputType::Integer;
+    }
+
+    // Makes `edit` the state of the input the screen types in now (nothing when it is already)
+    void startEdit(Screen& s) {
+        const NodeKey key = keyOf(s, s.editing);
+        if (edit.at == key) return;
+        edit = {};
+        edit.at = key;
+        edit.touched = time;
+        const RNode& n = s.nodes[static_cast<size_t>(s.editing)];
+        const Node& d = s.doc.nodes[n.src];
+        Value v;
+        if (resolve(s, n, d.field, v) && isNumber(v)) appendValue(edit.buffer, v, {}, binder);
+        if (const std::string* text = inputText(s, n, d, true)) edit.caret = edit.anchor = text->size();
+    }
+
+    // What an input shows: dots for a password, and the letters being composed at the caret
+    void showInput(const Node& d, const std::string& text, bool editing, std::string& out) {
+        const auto add = [&](const char* from, size_t bytes) {
+            if (d.inputType != InputType::Password) out.append(from, bytes);
+            else
+                for (u32 left = countCharacters(from, bytes); left > 0; --left) out += "\xE2\x80\xA2";
+        };
+        if (!editing) return add(text.data(), text.size());
+        const size_t caret = onCharacter(text, edit.caret), anchor = onCharacter(text, edit.anchor);
+        add(text.data(), caret);
+        add(edit.compose.data(), edit.compose.size());
+        add(text.data() + caret, text.size() - caret);
+        const u32 at = countCharacters(text.data(), caret), other = countCharacters(text.data(), anchor);
+        const u32 composed = countCharacters(edit.compose.data(), edit.compose.size());
+        edit.composeFrom = at, edit.composeTo = at + composed;
+        edit.caretGlyph = at + std::min(edit.composeCaret, composed);
+        edit.selectFrom = composed ? 0 : std::min(at, other), edit.selectTo = composed ? 0 : std::max(at, other);
+    }
+
+    // Top of the first line and left of a line, without the scrolling of a text input
+    static f32 textTop(const RNode& n, const Node& d) {
+        const f32 room = n.rect.h - n.shaped.height;
+        if (d.hMode == SizeMode::Hug || (n.shaped.plain && room < 0.0f)) return n.rect.y;
+        return n.rect.y + (d.verticalAlign == VerticalAlign::Center ? room * 0.5f : d.verticalAlign == VerticalAlign::Bottom ? room : 0.0f);
+    }
+    static f32 lineLeft(const RNode& n, const Node& d, f32 width) {
+        const f32 room = n.rect.w - width;
+        if (n.shaped.plain && room < 0.0f) return n.rect.x;
+        return n.rect.x + (d.textAlign == TextAlign::Center ? room * 0.5f : d.textAlign == TextAlign::Right ? room : 0.0f);
+    }
+    // Where the caret stands before a glyph
+    static void caretPoint(const RNode& n, const Node& d, u32 glyph, f32& x, f32& y, f32& h) {
+        x = n.rect.x, y = textTop(n, d), h = d.text.size * d.lineHeight;
+        const std::vector<ShapedLine>& lines = n.shaped.lines;
+        if (lines.empty()) return;
+        size_t at = 0;
+        while (at + 1 < lines.size() && lines[at + 1].begin <= glyph) y += lines[at++].height;
+        const ShapedLine& line = lines[at];
+        x = lineLeft(n, d, line.width), h = line.height;
+        for (u32 i = line.begin; i < std::min(glyph, line.end) && i < n.shaped.glyphs.size(); ++i) x += n.shaped.glyphs[i].advance;
+    }
+    // The last place for the caret that still shows on the line
+    static u32 lineLast(const Shaped& sh, size_t line) {
+        const ShapedLine& l = sh.lines[line];
+        const bool more = line + 1 < sh.lines.size();
+        const u32 last = l.end > l.begin && l.end - 1 < sh.glyphs.size() ? sh.glyphs[l.end - 1].cp : 0u;
+        return last == '\n' || (more && last == ' ') ? l.end - 1 : l.end;
+    }
+    static u32 glyphAt(const RNode& n, const Node& d, f32 x, f32 y) {
+        const Shaped& sh = n.shaped;
+        if (sh.lines.empty()) return 0;
+        size_t at = 0;
+        for (f32 bottom = textTop(n, d) + sh.lines[0].height; at + 1 < sh.lines.size() && y >= bottom;) bottom += sh.lines[++at].height;
+        const ShapedLine& line = sh.lines[at];
+        f32 left = lineLeft(n, d, line.width);
+        const u32 last = lineLast(sh, at);
+        for (u32 i = line.begin; i < last; ++i) {
+            const f32 advance = sh.glyphs[i].advance;
+            if (x < left + advance * 0.5f) return i;
+            left += advance;
+        }
+        return last;
+    }
+
+    // Keeps the caret of the edited input inside its box
+    void followCaret(const RNode& n, const Node& d) {
+        f32 x = 0, y = 0, h = 0;
+        caretPoint(n, d, edit.caretGlyph, x, y, h);
+        const auto follow = [](f32& scroll, f32 from, f32 to, f32 view, f32 content) {
+            content = std::max(content, to);
+            if (content <= view) scroll = 0.0f;
+            else {
+                if (to - scroll > view) scroll = to - view;
+                if (from < scroll) scroll = from;
+                scroll = std::clamp(scroll, 0.0f, content - view);
+            }
+        };
+        follow(edit.scrollX, x - n.rect.x, x - n.rect.x + 2.0f, n.rect.w, n.shaped.width + 2.0f);
+        follow(edit.scrollY, y - n.rect.y, y - n.rect.y + h, std::max(n.rect.h, h), n.shaped.height);
+    }
+
+    // The pointer puts the caret in an input. clicks: 2 selects the word there, 3 all
+    void pointText(Screen& s, i32 index, f32 lx, f32 ly, bool extend, i32 times) {
+        s.editing = s.focus = index;
+        startEdit(s);
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        const std::string* text = inputText(s, n, d, true);
+        if (!text) return;
+        u32 glyph = n.placeholder ? 0 : glyphAt(n, d, lx + edit.scrollX, ly + edit.scrollY);
+        if (!edit.compose.empty() && glyph > edit.composeFrom) glyph = glyph <= edit.composeTo ? edit.composeFrom : glyph - (edit.composeTo - edit.composeFrom);
+        const size_t at = byteOf(*text, glyph);
+        if (times >= 3) edit.anchor = 0, edit.caret = text->size();
+        else if (times == 2 && d.inputType == InputType::Password) edit.anchor = 0, edit.caret = text->size();
+        else if (times == 2) {
+            edit.caret = wordEnd(*text, at, false);
+            edit.anchor = wordStart(*text, edit.caret, false);
+        } else {
+            edit.caret = at;
+            if (!extend) edit.anchor = at;
+        }
+        edit.selecting = times == 1;
+        edit.typing = false;
+        edit.wantX = -1.0f;
+        edit.touched = time;
     }
 
     // The {field}s of a text
@@ -980,6 +1257,10 @@ struct System::Impl {
             for (const RNode& o : old)
                 if (o.src == s.nodes[i].src && o.listIndex == s.nodes[i].listIndex) {
                     s.nodes[i].scroll = o.scroll;
+                    s.nodes[i].scrollTarget = o.scrollTarget;
+                    s.nodes[i].scrollSpeed = o.scrollSpeed;
+                    s.nodes[i].gliding = o.gliding;
+                    s.nodes[i].settling = o.settling;
                     std::memcpy(s.nodes[i].mix, o.mix, sizeof(o.mix));
                     s.nodes[i].propMix = o.propMix;
                     s.nodes[i].playing = o.playing;
@@ -1049,9 +1330,10 @@ struct System::Impl {
             if (resolve(s, n, d.fontSizeField, v)) size = std::max(0.0f, static_cast<f32>(numberOf(v)));
             else missingField(s, d.fontSizeField);
         }
-        if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size) return;
-        shapeGlyphs(d, n.text, atlas, n.shaped, size);
-        breakLines(d, n.shaped, wrapWidth, maxHeight, atlas);
+        const bool plain = d.widget == WidgetKind::TextInput && !n.placeholder;
+        if (n.shapedWidth == wrapWidth && n.shapedText == n.text && n.shapedSize == size && n.shaped.plain == plain) return;
+        shapeGlyphs(d, n.text, atlas, n.shaped, size, plain);
+        breakLines(d, n.shaped, plain && !d.multiline ? -1.0f : wrapWidth, maxHeight, atlas);
         n.shapedWidth = wrapWidth;
         n.shapedText = n.text;
         n.shapedSize = size;
@@ -1296,6 +1578,7 @@ struct System::Impl {
         if (d.kind == NodeKind::Text) {
             const f32 wrap = d.wMode == SizeMode::Hug ? -1.0f : r.w;
             shapeText(s, index, wrap, d.hMode == SizeMode::Fixed || d.hMode == SizeMode::Fill ? r.h : -1.0f);
+            if (s.editing == index && n.shaped.plain) followCaret(n, d);
         }
         layoutChildren(s, index);
     }
@@ -1870,14 +2153,42 @@ struct System::Impl {
         Shaped& sh = n.shaped;
         const f32 k = s.scale;
         if (n.placeholder) opacity *= 0.45f;
-        f32 y = n.rect.y;
-        f32 caretX = d.textAlign == TextAlign::Center ? n.rect.x + n.rect.w * 0.5f
-                     : d.textAlign == TextAlign::Right ? n.rect.x + n.rect.w
-                                                        : n.rect.x;
-        f32 caretY = y, caretH = d.text.size * d.lineHeight;
-        if (d.hMode != SizeMode::Hug) {
-            if (d.verticalAlign == VerticalAlign::Center) y += (n.rect.h - sh.height) * 0.5f;
-            else if (d.verticalAlign == VerticalAlign::Bottom) y += n.rect.h - sh.height;
+        const bool edited = s.editing >= 0 && &n == &s.nodes[static_cast<size_t>(s.editing)];
+        const f32 scrollX = edited && sh.plain ? edit.scrollX : 0.0f, scrollY = edited && sh.plain ? edit.scrollY : 0.0f;
+        f32 y = textTop(n, d) - scrollY;
+        f32 boxClip[4];
+        if (sh.plain && (sh.width > n.rect.w || sh.height > n.rect.h)) { // a text input longer than its box scrolls in it
+            const bool wide = sh.width > n.rect.w, tall = sh.height > n.rect.h && d.multiline;
+            boxClip[0] = wide ? std::max(clip[0], s.originX + n.rect.x * k) : clip[0], boxClip[1] = tall ? std::max(clip[1], s.originY + n.rect.y * k) : clip[1];
+            boxClip[2] = wide ? std::min(clip[2], s.originX + (n.rect.x + n.rect.w) * k) : clip[2];
+            boxClip[3] = tall ? std::min(clip[3], s.originY + (n.rect.y + n.rect.h) * k) : clip[3];
+            clip = boxClip;
+        }
+        // A box behind or under the glyphs from..to of an edited text
+        const auto range = [&](u32 from, u32 to, u32 color, bool under) {
+            f32 top = textTop(n, d) - scrollY;
+            for (const ShapedLine& line : sh.lines) {
+                if (from < line.end && to > line.begin) {
+                    f32 x0 = lineLeft(n, d, line.width) - scrollX, x1 = x0;
+                    for (u32 i = line.begin; i < std::min(to, line.end); ++i) {
+                        const f32 advance = sh.glyphs[i].cp == '\n' ? sh.runs[sh.glyphs[i].run].size * 0.3f : sh.glyphs[i].advance;
+                        if (i < from) x0 += advance;
+                        x1 += advance;
+                    }
+                    Quad q;
+                    q.rect[0] = s.originX + x0 * k, q.rect[2] = (x1 - x0) * k;
+                    q.rect[1] = s.originY + (under ? top + line.height * 0.92f : top) * k, q.rect[3] = under ? std::max(1.0f, line.height * 0.05f * k) : line.height * k;
+                    std::memcpy(q.clip, clip, sizeof(q.clip));
+                    q.color0 = color;
+                    q.flags = kQuadShape;
+                    quads.push_back(q);
+                }
+                top += line.height;
+            }
+        };
+        if (edited && sh.plain) {
+            if (edit.selectTo > edit.selectFrom) range(edit.selectFrom, edit.selectTo, withAlpha(theme.color({0, "selection"}, rgba(70, 130, 255, 120)), opacity), false);
+            if (edit.composeTo > edit.composeFrom) range(edit.composeFrom, edit.composeTo, withAlpha(v.textColor, opacity), true);
         }
         const f32 sdfUnits = atlas.sdfUnitsPerPixel();
         // Outline: width (logical units, capped by the atlas padding) and colour (none: each glyph's own colour)
@@ -1917,8 +2228,9 @@ struct System::Impl {
             f32 x = n.rect.x;
             // squeeze: a line still wider than the box fills it; every x is taken toward the line's start by sx
             const f32 narrowed = line.width * narrow;
-            const f32 sx = d.squeeze && narrowed > n.rect.w && line.width > 0.0f ? n.rect.w / line.width : narrow;
-            if (d.textAlign == TextAlign::Center) x += (n.rect.w - line.width * sx) * 0.5f;
+            const f32 sx = sh.plain ? 1.0f : d.squeeze && narrowed > n.rect.w && line.width > 0.0f ? n.rect.w / line.width : narrow;
+            if (sh.plain) x = lineLeft(n, d, line.width) - scrollX;
+            else if (d.textAlign == TextAlign::Center) x += (n.rect.w - line.width * sx) * 0.5f;
             else if (d.textAlign == TextAlign::Right) x += n.rect.w - line.width * sx;
             const f32 lineX = x;
             auto sq = [&](f32 at) { return lineX + (at - lineX) * sx; };
@@ -1929,9 +2241,6 @@ struct System::Impl {
                 q.rect[0] -= shear * (q.rect[1] + q.rect[3] * 0.5f - baselinePx);
                 q.flags |= shearBits;
             };
-            caretX = x + line.width * sx;
-            caretY = y;
-            caretH = line.height;
             for (u32 i = line.begin; i < line.end; ++i) {
                 ShapedGlyph& g = sh.glyphs[i];
                 if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.cp); // not drawn for long: its region was given away
@@ -2028,7 +2337,10 @@ struct System::Impl {
             }
             y += line.height;
         }
-        if (caret && !n.placeholder) { // typing in a text input: a blinking vertical bar at the end
+        if (caret && !n.placeholder) { // typing in a text input: a blinking vertical bar
+            f32 caretX = 0, caretY = 0, caretH = 0;
+            caretPoint(n, d, edit.caretGlyph, caretX, caretY, caretH);
+            caretX -= scrollX, caretY -= scrollY;
             Quad q;
             q.rect[0] = s.originX + caretX * k;
             q.rect[1] = s.originY + (caretY + caretH * 0.1f) * k;
@@ -2244,7 +2556,7 @@ struct System::Impl {
                 }
             }
         }
-        if (d.kind == NodeKind::Text) emitText(s, n, d, v, opacity, clip, index == s.editing && std::fmod(time, 1.0) < 0.6);
+        if (d.kind == NodeKind::Text) emitText(s, n, d, v, opacity, clip, index == s.editing && std::fmod(std::max(0.0, time - edit.touched), 1.0) < 0.6);
         // Its own quads through the mask around it, and through a sweep that leaves part of a turn
         if (const f32 share = std::clamp(v.sweep, 0.0f, 1.0f); share <= 0.0f) quads.resize(firstQuad);
         else if (mask || share < 1.0f) {
@@ -2334,7 +2646,16 @@ struct System::Impl {
         }
     }
 
-    void prepare(Screen& s, f32 viewportW, f32 viewportH) {
+    // Where the screen's part of the display starts
+    void placeOrigin(Screen& s) const {
+        s.originX = s.hasPart ? s.part.x : viewX;
+        s.originY = s.hasPart ? s.part.y : viewY;
+    }
+
+    void prepare(Screen& s) {
+        placeOrigin(s);
+        const f32 viewportW = s.hasPart ? std::max(1.0f, s.part.width) : viewW, viewportH = s.hasPart ? std::max(1.0f, s.part.height) : viewH;
+        const f32* covered = s.hasPart ? s.part.safe : viewSafe;
         applyShape(s, viewportW / std::max(1.0f, viewportH));
         if (s.rebuild || listsChanged(s)) rebuild(s);
         const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);
@@ -2342,7 +2663,7 @@ struct System::Impl {
         if (s.scale <= 0.0f) s.scale = 1.0f;
         s.rootW = viewportW / s.scale;
         s.rootH = viewportH / s.scale;
-        for (int i = 0; i < 4; ++i) s.safe[i] = std::max(viewSafe[i], safeMargin * (i % 2 ? viewportW : viewportH)) / s.scale;
+        for (int i = 0; i < 4; ++i) s.safe[i] = std::max(covered[i], safeMargin * (i % 2 ? viewportW : viewportH)) / s.scale;
         arrange(s);
     }
 
@@ -2418,6 +2739,7 @@ struct System::Impl {
         a.node = s.doc.nodes[n.src].name;
         a.field = field;
         a.listIndex = n.listIndex;
+        a.player = actingPlayer;
         actions.push_back(std::move(a));
     }
 
@@ -2476,7 +2798,7 @@ struct System::Impl {
 
     // Nearest widget in a direction (0 up, 1 down, 2 left, 3 right)
     // Scroll every scroll area holding the node so it's in view (keyboard/gamepad focus; the wheel scrolls directly)
-    void scrollIntoView(Screen& s, i32 index) {
+    void scrollIntoView(Screen& s, i32 index, bool smooth = false) {
         if (index < 0) return;
         const Rect target = s.nodes[static_cast<size_t>(index)].rect;
         for (i32 p = s.nodes[static_cast<size_t>(index)].parent; p >= 0; p = s.nodes[static_cast<size_t>(p)].parent) {
@@ -2488,8 +2810,163 @@ struct System::Impl {
             f32 next = a.scroll;
             if (start < 0.0f) next += start;
             else if (start + size > view) next += std::min(start + size - view, start);
-            a.scroll = std::clamp(next, 0.0f, std::max(0.0f, a.contentExtent - view));
+            next = std::clamp(next, 0.0f, std::max(0.0f, a.contentExtent - view));
+            a.scrollSpeed = 0.0f;
+            a.gliding = smooth || d.scrollSmooth > 0.0f;
+            if (a.gliding) a.scrollTarget = next;
+            else a.scroll = next;
         }
+    }
+
+    static f32 viewOf(const RNode& n, const Node& d) { return d.scrollHorizontal ? n.rect.w : n.rect.h; }
+    static f32 mostScroll(const RNode& n, const Node& d) { return std::max(0.0f, n.contentExtent - viewOf(n, d)); }
+
+    // Where a "scrollSnap" area rests near a scroll position (dir 0), or the next place before (-1) or after (1) it
+    f32 snapPoint(const Screen& s, i32 index, f32 from, int dir) const {
+        const RNode& n = s.nodes[static_cast<size_t>(index)];
+        const Node& d = s.doc.nodes[n.src];
+        const f32 most = mostScroll(n, d);
+        const auto every = [&](f32 step, f32 start) {
+            const f32 at = (from - start) / std::max(step, 1.0f);
+            const f32 line = dir == 0 ? std::round(at) : dir > 0 ? std::floor(at + 0.01f) + 1.0f : std::ceil(at - 0.01f) - 1.0f;
+            return std::clamp(start + line * std::max(step, 1.0f), 0.0f, most);
+        };
+        if (d.scrollSnap == ScrollSnap::Pages) return every(viewOf(n, d), 0.0f);
+        if (d.scrollSnap == ScrollSnap::Size) return every(d.snapSize, 0.0f);
+        // Items: the children of the area, or of the one frame or list that holds them
+        i32 holder = index;
+        const auto only = [&](i32 at) {
+            i32 found = -1;
+            for (i32 c = at + 1; c < static_cast<i32>(s.nodes[static_cast<size_t>(at)].end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
+                if (!s.nodes[static_cast<size_t>(c)].visible) continue;
+                if (found >= 0) return -1;
+                found = c;
+            }
+            return found;
+        };
+        if (const i32 inner = only(index); inner >= 0 && static_cast<i32>(s.nodes[static_cast<size_t>(inner)].end) > inner + 1) {
+            const Node& id = s.doc.nodes[s.nodes[static_cast<size_t>(inner)].src];
+            if (id.widget == WidgetKind::List || id.layout != LayoutKind::None) holder = inner;
+        }
+        const RNode& hn = s.nodes[static_cast<size_t>(holder)];
+        const Node& hd = s.doc.nodes[hn.src];
+        const f32 lead = d.scrollHorizontal ? d.padding[3] : d.padding[0];
+        const f32 origin = d.scrollHorizontal ? n.rect.x : n.rect.y;
+        if (s.isVirtual[hn.src]) {
+            const Rows r = rowsOf(s, holder, hn.rect.w - hd.padding[1] - hd.padding[3]);
+            const f32 start = d.scrollHorizontal ? hn.rect.x + hd.padding[3] - origin : hn.rect.y + hd.padding[0] - origin;
+            return every(d.scrollHorizontal ? r.stepX : r.stepY, start + n.scroll - lead);
+        }
+        f32 best = dir > 0 ? most : 0.0f, bestAway = 1e30f;
+        for (i32 c = holder + 1; c < static_cast<i32>(hn.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end)) {
+            const RNode& cn = s.nodes[static_cast<size_t>(c)];
+            if (!cn.visible) continue;
+            const f32 at = std::clamp((d.scrollHorizontal ? cn.rect.x : cn.rect.y) - origin + n.scroll - lead, 0.0f, most);
+            const f32 away = dir == 0 ? std::fabs(at - from) : (at - from) * static_cast<f32>(dir);
+            if ((dir != 0 && away < 1.0f) || away >= bestAway) continue;
+            best = at, bestAway = away;
+        }
+        return best;
+    }
+
+    // Moves the scroll areas that glide, were flung or were pulled past an end
+    void glide(Screen& s, f32 dt) {
+        for (size_t i = 0; i < s.nodes.size(); ++i) {
+            RNode& n = s.nodes[i];
+            const Node& d = s.doc.nodes[n.src];
+            if (d.widget != WidgetKind::Scroll || !n.visible) continue;
+            if (drag.active && drag.screen == s.id && drag.node == static_cast<i32>(i)) continue;
+            const f32 most = mostScroll(n, d);
+            if (n.gliding) {
+                n.scrollTarget = std::clamp(n.scrollTarget, 0.0f, most);
+                n.scroll += (n.scrollTarget - n.scroll) * (1.0f - std::exp(-dt * 4.0f / std::max(d.scrollSmooth > 0.0f ? d.scrollSmooth : 0.25f, 0.01f)));
+                if (std::fabs(n.scrollTarget - n.scroll) < 0.5f) n.scroll = n.scrollTarget, n.gliding = false;
+                continue;
+            }
+            const bool outside = n.scroll < 0.0f || n.scroll > most;
+            if (n.scrollSpeed != 0.0f) {
+                n.scroll += n.scrollSpeed * dt;
+                n.scrollSpeed *= std::exp(-dt * (outside ? 18.0f : 3.0f));
+                if (std::fabs(n.scrollSpeed) < 30.0f) n.scrollSpeed = 0.0f;
+                if (!d.scrollBounce && (n.scroll < 0.0f || n.scroll > most)) n.scroll = std::clamp(n.scroll, 0.0f, most), n.scrollSpeed = 0.0f;
+            }
+            if (d.scrollBounce && (n.scroll < 0.0f || n.scroll > most)) {
+                const f32 end = std::clamp(n.scroll, 0.0f, most);
+                n.scroll += (end - n.scroll) * (1.0f - std::exp(-dt * 14.0f));
+                if (std::fabs(end - n.scroll) < 0.5f) n.scroll = end;
+                continue;
+            }
+            if (n.settling && n.scrollSpeed == 0.0f) {
+                n.settling = false;
+                if (d.scrollSnap == ScrollSnap::None) continue;
+                n.scrollTarget = snapPoint(s, static_cast<i32>(i), n.scroll, 0);
+                n.gliding = n.scrollTarget != n.scroll;
+            }
+        }
+    }
+
+    // The wheel over a point: the innermost scroll area there, or the one around it when it is at its end
+    bool wheelScroll(Screen& s, f32 lx, f32 ly, f32 wheel) {
+        for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
+            const RNode& under = s.nodes[static_cast<size_t>(i)];
+            if (s.doc.nodes[under.src].widget != WidgetKind::Scroll || !under.visible || !under.rect.contains(lx, ly)) continue;
+            for (i32 a = i; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) {
+                RNode& n = s.nodes[static_cast<size_t>(a)];
+                const Node& d = s.doc.nodes[n.src];
+                if (d.widget != WidgetKind::Scroll) continue;
+                const f32 from = n.gliding ? n.scrollTarget : n.scroll;
+                const f32 to = d.scrollSnap != ScrollSnap::None ? snapPoint(s, a, from, wheel > 0.0f ? -1 : 1) : std::clamp(from - wheel * kScrollStep, 0.0f, mostScroll(n, d));
+                if (to == from) continue;
+                n.scrollSpeed = 0.0f;
+                n.gliding = d.scrollSmooth > 0.0f || d.scrollSnap != ScrollSnap::None;
+                if (n.gliding) n.scrollTarget = to;
+                else n.scroll = to;
+                break;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // A press on the thumb of a scroll bar, or beside it on the bar (a page further). Gives the thumb it holds from now, -1: none
+    i32 pressBar(Screen& s, f32 lx, f32 ly) {
+        for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i > 0; --i) {
+            const RNode& n = s.nodes[static_cast<size_t>(i)];
+            if (!s.doc.nodes[n.src].thumb || !n.visible || n.thumbTarget < 0 || n.parent < 0) continue;
+            RNode& area = s.nodes[static_cast<size_t>(n.thumbTarget)];
+            const Node& ad = s.doc.nodes[area.src];
+            if (ad.widget != WidgetKind::Scroll) continue;
+            constexpr f32 kReach = 4.0f; // thin bars are hard to hit
+            const Rect grown{n.rect.x - kReach, n.rect.y - kReach, n.rect.w + kReach * 2.0f, n.rect.h + kReach * 2.0f};
+            const f32 at = ad.scrollHorizontal ? lx : ly, start = ad.scrollHorizontal ? n.rect.x : n.rect.y;
+            if (grown.contains(lx, ly)) {
+                bar = {keyOf(s, i), at - start};
+                area.gliding = false, area.scrollSpeed = 0.0f;
+                return i;
+            }
+            bool around = false; // the thumb lies on the area itself: there is no bar to press
+            for (i32 a = n.thumbTarget; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) around |= a == n.parent;
+            if (around || !s.nodes[static_cast<size_t>(n.parent)].rect.contains(lx, ly)) continue;
+            const f32 from = area.gliding ? area.scrollTarget : area.scroll, page = viewOf(area, ad) * 0.9f;
+            area.scrollTarget = std::clamp(from + (at < start ? -page : page), 0.0f, mostScroll(area, ad));
+            area.gliding = true, area.scrollSpeed = 0.0f;
+            return i;
+        }
+        return -1;
+    }
+    void dragBar(Screen& s, f32 lx, f32 ly) {
+        const i32 i = indexOf(s, bar.thumb);
+        if (i < 0) return;
+        const RNode& n = s.nodes[static_cast<size_t>(i)];
+        if (n.thumbTarget < 0 || n.parent < 0) return;
+        RNode& area = s.nodes[static_cast<size_t>(n.thumbTarget)];
+        const Node& ad = s.doc.nodes[area.src];
+        const RNode& pn = s.nodes[static_cast<size_t>(n.parent)];
+        const Node& pd = s.doc.nodes[pn.src];
+        const bool across = ad.scrollHorizontal;
+        const f32 start = across ? pn.rect.x + pd.padding[3] : pn.rect.y + pd.padding[0];
+        const f32 length = across ? pn.rect.w - pd.padding[1] - pd.padding[3] - n.rect.w : pn.rect.h - pd.padding[0] - pd.padding[2] - n.rect.h;
+        area.scroll = std::clamp(((across ? lx : ly) - bar.grab - start) / std::max(length, 1.0f), 0.0f, 1.0f) * mostScroll(area, ad);
     }
 
     i32 neighbor(Screen& s, i32 from, int dir) {
@@ -2521,20 +2998,30 @@ struct System::Impl {
 
     // A finger on a scroll area: past kDragStart it scrolls the area and the press it started (a button under the finger) is
     // dropped, so a drag never clicks. Sliders keep their drag
-    void touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken) {
+    void touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken, f32 dt) {
         if (clicked && mouseHere && hitNode >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget == WidgetKind::Slider) return;
         if (clicked && mouseHere) {
             drag = {};
             for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) { // the innermost scroll area under the finger
-                const RNode& n = s.nodes[static_cast<size_t>(i)];
+                RNode& n = s.nodes[static_cast<size_t>(i)];
                 const Node& d = s.doc.nodes[n.src];
                 if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly)) continue;
-                drag = {s.id, i, d.scrollHorizontal ? lx : ly, n.scroll, false};
+                const f32 at = d.scrollHorizontal ? lx : ly;
+                drag = {s.id, i, at, n.scroll, false, at, 0.0f};
+                n.scrollSpeed = 0.0f; // a finger stops what it touches
+                n.gliding = false;
                 break;
             }
         }
         if (drag.screen != s.id) return;
         if (!down || drag.node < 0 || static_cast<size_t>(drag.node) >= s.nodes.size()) {
+            if (drag.node >= 0 && static_cast<size_t>(drag.node) < s.nodes.size()) { // let go: it goes on by itself
+                RNode& n = s.nodes[static_cast<size_t>(drag.node)];
+                const Node& d = s.doc.nodes[n.src];
+                if (drag.active && std::fabs(drag.speed) > 60.0f) n.scrollSpeed = std::clamp(drag.speed, -8000.0f, 8000.0f);
+                n.settling = d.scrollSnap != ScrollSnap::None;
+                if (drag.active && !d.refreshAction.empty() && n.scroll <= -kRefreshPull) emit(s, drag.node, d.refreshAction);
+            }
             drag = {};
             return;
         }
@@ -2544,14 +3031,16 @@ struct System::Impl {
             drag = {};
             return;
         }
-        const f32 moved = (d.scrollHorizontal ? lx : ly) - drag.start;
+        const f32 at = d.scrollHorizontal ? lx : ly, moved = at - drag.start;
+        if (dt > 0.0f) drag.speed += ((drag.last - at) / dt - drag.speed) * std::min(1.0f, dt / 0.05f);
+        drag.last = at;
         if (!drag.active && std::fabs(moved) >= kDragStart) {
             drag.active = true;
             s.pressed = -1;
         }
         if (!drag.active) return;
-        const f32 view = d.scrollHorizontal ? n.rect.w : n.rect.h;
-        n.scroll = std::clamp(drag.startScroll - moved, 0.0f, std::max(0.0f, n.contentExtent - view));
+        const f32 to = drag.startScroll - moved, end = std::clamp(to, 0.0f, mostScroll(n, d));
+        n.scroll = d.scrollBounce ? end + (to - end) * 0.5f : end;
         mouseTaken = true;
     }
 
@@ -2560,13 +3049,92 @@ struct System::Impl {
             if (s.editing < 0 || static_cast<size_t>(s.editing) >= s.nodes.size()) continue;
             RNode& n = s.nodes[static_cast<size_t>(s.editing)];
             const Node& d = s.doc.nodes[n.src];
-            Value v;
-            if (d.widget != WidgetKind::TextInput || !resolve(s, n, d.field, v) || v.kind != ValueKind::String) continue;
-            out = *static_cast<std::string*>(v.data);
+            if (d.widget != WidgetKind::TextInput) continue;
+            startEdit(s);
+            const std::string* text = inputText(s, n, d, true);
+            if (!text) continue;
+            out = *text;
             maxLength = d.maxLength;
             return true;
         }
         return false;
+    }
+
+    // ---- Gestures
+
+    static const std::string* gestureOf(const Node& d, Gesture kind) {
+        for (const auto& [gesture, action] : d.gestures)
+            if (gesture == kind) return &action;
+        return nullptr;
+    }
+    // The node with a gesture line at the pointer
+    NodeKey gestureAt(const FrameInput& in, const Gesture* kind) const {
+        for (const Screen* sp : order) {
+            const Screen& s = *sp;
+            bool covered = false;
+            const i32 i = nodeAt(s, (in.mouseX - s.originX) / s.scale, (in.mouseY - s.originY) / s.scale, covered, [&](i32 k) {
+                const RNode& n = s.nodes[static_cast<size_t>(k)];
+                const Node& d = s.doc.nodes[n.src];
+                return !n.disabled && (kind ? gestureOf(d, *kind) != nullptr : !d.gestures.empty());
+            });
+            if (i >= 0) return keyOf(s, i);
+            if (covered) break;
+        }
+        return {};
+    }
+    bool fire(const NodeKey& at, Gesture kind) {
+        Screen* s = find(at.screen);
+        const i32 i = s ? indexOf(*s, at) : -1;
+        const std::string* action = i < 0 ? nullptr : gestureOf(s->doc.nodes[at.src], kind);
+        if (!action) return false;
+        emit(*s, i, *action);
+        return true;
+    }
+    // The press became a gesture: it clicks nothing when it ends
+    void dropPress() {
+        for (Screen& s : screens) s.pressed = -1;
+    }
+
+    void gestures(const FrameInput& in, bool clicked, bool down, f32 dt) {
+        if (!in.mouse) return gesture = {}, void();
+        if (in.altPressed) {
+            const Gesture alt = Gesture::Alt;
+            fire(gestureAt(in, &alt), alt);
+        }
+        if (in.pinch != 1.0f && in.pinch > 0.0f) {
+            const Gesture pinch = Gesture::Pinch;
+            if (fire(gestureAt(in, &pinch), pinch)) actions.back().value = in.pinch;
+            gesture.done = true;
+        }
+        if (clicked) {
+            gesture = {gestureAt(in, nullptr), in.mouseX, in.mouseY, 0.0f, false};
+            if (gesture.node && gesture.node == tapped && time - tappedAt <= kDoublePress) {
+                gesture.done = fire(gesture.node, Gesture::Double);
+                tapped = {};
+            } else {
+                tapped = gesture.node;
+                tappedAt = time;
+            }
+        }
+        if (!gesture.node || gesture.done) return;
+        const Screen* s = find(gesture.node.screen);
+        if (!s) return gesture = {}, void();
+        const f32 k = std::max(s->scale, 1e-4f), dx = (in.mouseX - gesture.x) / k, dy = (in.mouseY - gesture.y) / k;
+        if (down) {
+            gesture.held += dt;
+            if (gesture.held < kLongPress || std::max(std::fabs(dx), std::fabs(dy)) >= kDragStart) return;
+            gesture.done = true;
+            if (!fire(gesture.node, Gesture::Long)) return;
+            dropPress();
+            tapped = {};
+            return;
+        }
+        const f32 far = std::max(std::fabs(dx), std::fabs(dy)), near = std::min(std::fabs(dx), std::fabs(dy));
+        if (far >= kSwipe && far >= near * 2.0f && gesture.held < kLongPress) {
+            const Gesture kind = std::fabs(dx) > std::fabs(dy) ? (dx < 0.0f ? Gesture::SwipeLeft : Gesture::SwipeRight) : (dy < 0.0f ? Gesture::SwipeUp : Gesture::SwipeDown);
+            if (fire(gesture.node, kind)) dropPress();
+        }
+        gesture = {};
     }
 
     // ---- Drag and drop
@@ -2696,7 +3264,83 @@ struct System::Impl {
         }
     }
 
-    void update(const FrameInput& in, f64 dt) {
+    void navigate(const FrameInput& in, i32 player, f32 dt) {
+        actingPlayer = player;
+        // A held direction goes on after a moment
+        bool dirs[4] = {in.up, in.down, in.left, in.right};
+        const bool held[4] = {in.holdUp, in.holdDown, in.holdLeft, in.holdRight};
+        Hold& hold = holds[static_cast<size_t>(player)];
+        for (int dir = 0; dir < 4; ++dir)
+            if (dirs[dir]) hold = {dir, 0.0f};
+        if (hold.dir >= 0 && !dirs[hold.dir]) {
+            constexpr f32 kFirst = 0.4f, kNext = 0.1f;
+            if (!held[hold.dir]) hold = {};
+            else if ((hold.time += dt) >= kFirst) dirs[hold.dir] = true, hold.time -= kNext;
+        }
+        for (Screen* sp : order) {
+            Screen& s = *sp;
+            if (s.player >= 0 && s.player != player) continue;
+            if (s.fresh) break; // if the top is a just-opened screen, don't pass to screens below this time either
+            bool any = false;
+            for (size_t i = 0; i < s.nodes.size() && !any && s.doc.navigation; ++i) any = focusable(s, static_cast<i32>(i));
+            if (in.back && carry.active) { // puts it back
+                carry = {};
+                break;
+            }
+            if (in.back && !s.doc.backAction.empty()) {
+                Action back;
+                back.name = s.doc.backAction;
+                back.screen = s.id;
+                back.player = player;
+                actions.push_back(back);
+                break;
+            }
+            if (!any) continue;
+            for (int dir = 0; dir < 4; ++dir)
+                if (dirs[dir]) stepFocus(s, dir);
+            if (in.tab) tabFocus(s, in.tab);
+            if ((in.confirm || in.pick) && s.focus >= 0 && focusable(s, s.focus)) {
+                focusVisible = true;
+                const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
+                if (carry.active && carry.pad) { // on a place it can go, or on where it came from
+                    if (accepts(s, s.focus)) dropHere(s, s.focus);
+                    carry = {};
+                } else if (n.draggable && (in.pick || s.doc.nodes[n.src].widget == WidgetKind::None)) {
+                    pickUp(s, s.focus, true);
+                } else if (in.confirm) {
+                    activate(s, s.focus);
+                }
+            }
+            if (carry.active && carry.pad) carry.over = s.focus >= 0 && accepts(s, s.focus) ? keyOf(s, s.focus) : NodeKey{};
+            wantsKeyboard |= s.focus >= 0 && focusVisible;
+            break;
+        }
+    }
+
+    // Tab: the next widget in the order of the file, around at the end. A text input is typed in at once, all of it selected
+    void tabFocus(Screen& s, i32 dir) {
+        const i32 count = static_cast<i32>(s.nodes.size());
+        i32 at = s.focus;
+        for (i32 tried = 0; tried < count; ++tried) {
+            at = at < 0 ? (dir > 0 ? 0 : count - 1) : ((at + (dir > 0 ? 1 : -1)) % count + count) % count;
+            if (!focusable(s, at)) continue;
+            s.focus = at;
+            focusVisible = true;
+            scrollIntoView(s, at);
+            const Node& d = s.doc.nodes[s.nodes[static_cast<size_t>(at)].src];
+            s.editing = d.widget == WidgetKind::TextInput ? at : -1;
+            if (s.editing >= 0) {
+                startEdit(s);
+                edit.anchor = 0;
+            }
+            return;
+        }
+    }
+
+    void update(const FrameInput* players, u32 count, f64 dt) {
+        const FrameInput& in = players[0];
+        const f32 step = static_cast<f32>(dt);
+        actingPlayer = 0;
         actions.clear();
         wantsMouse = wantsKeyboard = false;
         time += dt;
@@ -2715,6 +3359,17 @@ struct System::Impl {
         const bool clicked = mouse && in.mousePressed;
         if (mouse && in.mouseMoved) focusVisible = false;
 
+        if (clicked) {
+            const bool again = time - clickAt <= kDoublePress && std::fabs(mx - clickX) + std::fabs(my - clickY) < 8.0f;
+            clicks = again && clicks < 3 ? clicks + 1 : 1;
+            clickAt = time, clickX = mx, clickY = my;
+        }
+        if (!down) bar = {};
+        bool anyEditing = false;
+        for (const Screen& s : screens) anyEditing |= s.editing >= 0;
+        if (!anyEditing) edit.at = {};
+        gestures(in, clicked, down, step);
+
         bool mouseTaken = false;
         for (Screen* sp : order) {
             Screen& s = *sp;
@@ -2722,15 +3377,25 @@ struct System::Impl {
             const f32 lx = (mx - s.originX) / s.scale, ly = (my - s.originY) / s.scale;
             bool blocks = false;
             const bool mouseHere = !mouseTaken; // no screen above took the mouse (this screen's own panels set mouseTaken below)
-            const i32 h = mouseTaken ? -1 : hit(s, lx, ly, blocks);
+            i32 h = mouseTaken ? -1 : hit(s, lx, ly, blocks);
+            if (clicked && mouseHere)
+                if (const i32 thumb = pressBar(s, lx, ly); thumb >= 0) h = thumb, blocks = true;
+            if (bar.thumb.screen == s.id) {
+                dragBar(s, lx, ly);
+                blocks = true;
+                h = indexOf(s, bar.thumb);
+            }
             if (blocks) mouseTaken = true;
             s.hover = h;
             if (clicked && s.editing >= 0 && h != s.editing) s.editing = -1; // clicking elsewhere stops typing
             if (clicked && h >= 0) {
                 s.pressed = h;
                 if (focusable(s, h)) s.focus = h;
+                const Node& hd = s.doc.nodes[s.nodes[static_cast<size_t>(h)].src];
+                pressHeld = 0.0f, repeatAt = hd.repeatDelay, repeats = 0;
+                if (hd.widget == WidgetKind::TextInput && !in.touch) pointText(s, h, lx, ly, in.shift, clicks); // a finger may be scrolling: at its end
             }
-            if (in.touch && mouse) touchScroll(s, lx, ly, mouseHere, clicked, down, h, mouseTaken);
+            if (in.touch && mouse && !bar.thumb) touchScroll(s, lx, ly, mouseHere, clicked, down, h, mouseTaken, step);
             if (s.pressed >= 0) {
                 const Node& pd = s.doc.nodes[s.nodes[static_cast<size_t>(s.pressed)].src];
                 if (pd.widget == WidgetKind::Slider && down) {
@@ -2738,24 +3403,29 @@ struct System::Impl {
                     const f64 t = std::clamp((lx - r.x) / std::max(r.w, 1.0f), 0.0f, 1.0f);
                     if (setSlider(s, s.pressed, pd.sliderMin + t * (pd.sliderMax - pd.sliderMin))) actions.back().dragging = true;
                 }
+                if (pd.widget == WidgetKind::TextInput && down && edit.selecting && s.editing == s.pressed && !clicked) {
+                    const f64 touched = edit.touched;
+                    const size_t was = edit.caret;
+                    pointText(s, s.pressed, lx, ly, true, 1);
+                    if (edit.caret == was) edit.touched = touched;
+                }
+                if (pd.widget == WidgetKind::Button && pd.repeat && down && s.pressed == h) {
+                    pressHeld += step;
+                    for (; pressHeld >= repeatAt && repeats < 100000; ++repeats) {
+                        emit(s, h, pd.action);
+                        repeatAt += std::max(pd.repeatEvery, 0.01f);
+                        if (pressHeld >= repeatAt + 0.25f) repeatAt = pressHeld + pd.repeatEvery; // after a hitch: not all at once
+                    }
+                }
                 if (!down) {
                     if (pd.widget == WidgetKind::Slider) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
-                    else if (s.pressed == h) activate(s, h);
+                    else if (s.pressed == h && pd.widget == WidgetKind::TextInput && in.touch) pointText(s, h, lx, ly, false, clicks);
+                    else if (s.pressed == h && !(pd.repeat && repeats > 0)) activate(s, h);
+                    edit.selecting = false;
                     s.pressed = -1;
                 }
             }
-            if (mouse && in.wheel != 0.0f && mouseHere) {
-                // Scrolling: the innermost scroll area under the mouse
-                for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
-                    RNode& n = s.nodes[static_cast<size_t>(i)];
-                    const Node& d = s.doc.nodes[n.src];
-                    if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly)) continue;
-                    const f32 view = d.scrollHorizontal ? n.rect.w : n.rect.h;
-                    n.scroll = std::clamp(n.scroll - in.wheel * kScrollStep, 0.0f, std::max(0.0f, n.contentExtent - view));
-                    mouseTaken = true;
-                    break;
-                }
-            }
+            if (mouse && in.wheel != 0.0f && mouseHere && wheelScroll(s, lx, ly, in.wheel)) mouseTaken = true;
             if (s.hover >= 0 || s.pressed >= 0) mouseTaken = true;
         }
         if (carryPointer(in, clicked, down, static_cast<f32>(dt))) mouseTaken = true;
@@ -2772,47 +3442,14 @@ struct System::Impl {
             if (in.typing) editText(*typing, in);
             wantsKeyboard = true;
         }
-        // Keyboard/gamepad: the topmost screen with a focusable widget
-        else if (in.navigation) {
-            for (Screen* sp : order) {
-                Screen& s = *sp;
-                if (s.fresh) break; // if the top is a just-opened screen, don't pass to screens below this time either
-                bool any = false;
-                for (size_t i = 0; i < s.nodes.size() && !any && s.doc.navigation; ++i) any = focusable(s, static_cast<i32>(i));
-                if (in.back && carry.active) { // puts it back
-                    carry = {};
-                    break;
-                }
-                if (in.back && !s.doc.backAction.empty()) {
-                    Action back;
-                    back.name = s.doc.backAction;
-                    back.screen = s.id;
-                    actions.push_back(back);
-                    break;
-                }
-                if (!any) continue;
-                const bool dirs[4] = {in.up, in.down, in.left, in.right};
-                for (int dir = 0; dir < 4; ++dir)
-                    if (dirs[dir]) stepFocus(s, dir);
-                if ((in.confirm || in.pick) && s.focus >= 0 && focusable(s, s.focus)) {
-                    focusVisible = true;
-                    const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
-                    if (carry.active && carry.pad) { // on a place it can go, or on where it came from
-                        if (accepts(s, s.focus)) dropHere(s, s.focus);
-                        carry = {};
-                    } else if (n.draggable && (in.pick || s.doc.nodes[n.src].widget == WidgetKind::None)) {
-                        pickUp(s, s.focus, true);
-                    } else if (in.confirm) {
-                        activate(s, s.focus);
-                    }
-                }
-                if (carry.active && carry.pad) carry.over = s.focus >= 0 && accepts(s, s.focus) ? keyOf(s, s.focus) : NodeKey{};
-                wantsKeyboard = s.focus >= 0 && focusVisible;
-                break;
-            }
-        }
+        // Keyboard/gamepad: the topmost screen with a focusable widget that listens to the player
+        holds.resize(std::max<size_t>(holds.size(), count));
+        for (u32 p = 0; p < count; ++p)
+            if (players[p].navigation && !(p == 0 && typing)) navigate(players[p], static_cast<i32>(p), step);
+        actingPlayer = 0;
         for (Screen& s : screens) s.fresh = false;
-        updateTip(in, clicked, static_cast<f32>(dt));
+        updateTip(in, clicked, step);
+        for (Screen& s : screens) glide(s, step);
 
         // State blending (hover/pressed/focus/disabled/on)
         for (Screen& s : screens)
@@ -2842,6 +3479,9 @@ struct System::Impl {
                     s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || s.closing,
                     carry.active && carry.from == keyOf(s, static_cast<i32>(i)), carry.active && carry.over == keyOf(s, static_cast<i32>(i))};
                 for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
+                if (d.widget == WidgetKind::TextInput)
+                    if (const std::string* typed = inputText(s, n, d, s.editing == static_cast<i32>(i) && edit.at == keyOf(s, s.editing)))
+                        target[static_cast<int>(State::Invalid)] = !typed->empty() && !allowedText(*typed, d, inputTypeOf(s, n, d));
                 if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
                 if (d.hasPlay || d.playInStates) { // the animation of the last state holding a play line, else the node's own
                     const std::string* name = d.hasPlay ? &d.play : nullptr;
@@ -2892,6 +3532,7 @@ struct System::Impl {
             const f32 at = static_cast<f32>(static_cast<u32>(key.listIndex) / r.perLine) * (vertical ? r.stepY : r.stepX);
             const f32 start = vertical ? n.rect.y + d.padding[0] - area.rect.y + area.scroll : n.rect.x + d.padding[3] - area.rect.x + area.scroll;
             const f32 view = vertical ? area.rect.h : area.rect.w;
+            area.gliding = false, area.scrollSpeed = 0.0f;
             area.scroll = std::clamp(start + at - view * 0.5f, 0.0f, std::max(0.0f, area.contentExtent - view));
             arrange(s);
             return indexOf(s, key);
@@ -2920,38 +3561,198 @@ struct System::Impl {
         }
     }
 
+    // ---- Typing
+
+    void remember(const std::string& text, bool typing) { // before a change: what undo goes back to
+        constexpr size_t kMostSteps = 100;
+        if (typing && edit.typing && !edit.undo.empty() && time - edit.touched < 1.0) return; // one step with the letters before it
+        if (edit.undo.size() >= kMostSteps) edit.undo.erase(edit.undo.begin());
+        edit.undo.push_back({text, edit.caret, edit.anchor});
+        edit.redo.clear();
+        edit.typing = typing;
+    }
+    bool stepBack(std::string& text, std::vector<Edit::Step>& from, std::vector<Edit::Step>& to) {
+        if (from.empty()) return false;
+        to.push_back({text, edit.caret, edit.anchor});
+        text = std::move(from.back().text);
+        edit.caret = from.back().caret, edit.anchor = from.back().anchor;
+        from.pop_back();
+        edit.typing = false;
+        return true;
+    }
+
+    // Takes the selection out
+    bool eraseSelection(std::string& text) {
+        const size_t from = std::min(edit.caret, edit.anchor), to = std::max(edit.caret, edit.anchor);
+        if (from == to) return false;
+        text.erase(from, to - from);
+        edit.caret = edit.anchor = from;
+        return true;
+    }
+
+    // Puts what the input takes of `added` in at the caret
+    bool insertText(std::string& text, const std::string& added, const Node& d, InputType type, bool typing) {
+        bool changed = false;
+        const auto step = [&] {
+            if (!std::exchange(changed, true)) remember(text, typing && edit.caret == edit.anchor);
+        };
+        if (added.empty()) return false;
+        u32 count = utf8Length(text);
+        for (size_t at = 0; at < added.size();) {
+            size_t len = 1;
+            while (at + len < added.size() && continues(added[at + len])) ++len;
+            const u32 cp = characterAt(added, at);
+            const size_t from = at;
+            at += len;
+            bool takes = cp >= 0x20 && cp != 0x7F;
+            bool space = false;
+            if (cp == '\n' && d.multiline) takes = true;
+            else if (cp == '\n' || cp == '\t') takes = space = true; // a pasted line break becomes a space
+            if (type == InputType::Integer || type == InputType::Number) {
+                const size_t start = std::min(edit.caret, edit.anchor), end = std::max(edit.caret, edit.anchor);
+                const size_t dot = text.find('.');
+                const bool hasDot = dot != std::string::npos && !(dot >= start && dot < end);
+                takes = (cp >= '0' && cp <= '9') || (cp == '-' && start == 0 && d.inputMin < 0.0f && (text.empty() || text[0] != '-' || end > 0)) ||
+                        (cp == '.' && type == InputType::Number && !hasDot);
+                space = false;
+            }
+            if (!takes) continue;
+            const u32 selected = countCharacters(text.data() + std::min(edit.caret, edit.anchor), edit.caret > edit.anchor ? edit.caret - edit.anchor : edit.anchor - edit.caret);
+            if (count - selected >= d.maxLength) break;
+            step();
+            eraseSelection(text);
+            count = count - selected + 1;
+            if (space) text.insert(edit.caret, 1, ' ');
+            else text.insert(edit.caret, added, from, len);
+            edit.caret += space ? 1 : len;
+            edit.anchor = edit.caret;
+        }
+        return changed;
+    }
+
+    // Up and down in a multiline input: the caret keeps its column
+    size_t lineStep(const RNode& n, const Node& d, const std::string& text, int dir) {
+        if (!d.multiline) return dir < 0 ? 0 : text.size();
+        f32 x = 0, y = 0, h = 0;
+        caretPoint(n, d, countCharacters(text.data(), edit.caret), x, y, h);
+        if (edit.wantX < 0.0f) edit.wantX = x;
+        const f32 top = textTop(n, d);
+        if (dir < 0 && y <= top + 0.5f) return 0;
+        if (dir > 0 && y + h >= top + n.shaped.height - 0.5f) return text.size();
+        return byteOf(text, glyphAt(n, d, edit.wantX, dir < 0 ? y - h * 0.25f : y + h * 1.25f));
+    }
+    size_t lineEdge(const RNode& n, const Node& d, const std::string& text, bool end) {
+        const Shaped& sh = n.shaped;
+        if (!d.multiline || sh.lines.empty()) return end ? text.size() : 0;
+        const u32 glyph = countCharacters(text.data(), edit.caret);
+        size_t at = 0;
+        while (at + 1 < sh.lines.size() && sh.lines[at + 1].begin <= glyph) ++at;
+        return byteOf(text, end ? lineLast(sh, at) : sh.lines[at].begin);
+    }
+
+    bool pressTextKey(const RNode& n, const Node& d, InputType type, std::string& text, const TextKey& key) {
+        using Kind = TextKey::Kind;
+        const size_t from = std::min(edit.caret, edit.anchor), to = std::max(edit.caret, edit.anchor);
+        const bool selected = from != to, secret = type == InputType::Password;
+        const auto move = [&](size_t at, bool keepColumn = false) {
+            edit.caret = at;
+            if (!key.select) edit.anchor = at;
+            edit.typing = false;
+            if (!keepColumn) edit.wantX = -1.0f;
+            return false;
+        };
+        const auto cut = [&](size_t a, size_t b) {
+            if (a == b) return false;
+            remember(text, false);
+            edit.anchor = a, edit.caret = b;
+            return eraseSelection(text);
+        };
+        switch (key.kind) {
+        case Kind::Left: return move(selected && !key.select ? from : key.word && !secret ? wordStart(text, edit.caret, true) : key.word ? 0 : previousCharacter(text, edit.caret));
+        case Kind::Right: return move(selected && !key.select ? to : key.word && !secret ? wordEnd(text, edit.caret, true) : key.word ? text.size() : nextCharacter(text, edit.caret));
+        case Kind::Up: return move(lineStep(n, d, text, -1), true);
+        case Kind::Down: return move(lineStep(n, d, text, 1), true);
+        case Kind::Home: return move(key.word ? 0 : lineEdge(n, d, text, false));
+        case Kind::End: return move(key.word ? text.size() : lineEdge(n, d, text, true));
+        case Kind::Backspace: return selected ? cut(from, to) : cut(key.word ? (secret ? 0 : wordStart(text, edit.caret, true)) : previousCharacter(text, edit.caret), edit.caret);
+        case Kind::Delete: return selected ? cut(from, to) : cut(edit.caret, key.word ? (secret ? text.size() : wordEnd(text, edit.caret, true)) : nextCharacter(text, edit.caret));
+        case Kind::SelectAll:
+            edit.anchor = 0, edit.caret = text.size();
+            edit.typing = false;
+            return false;
+        case Kind::Copy:
+        case Kind::Cut:
+            if (!selected || secret) return false;
+            clipBuf.assign(text, from, to - from);
+            host.setClipboard(clipBuf);
+            return key.kind == Kind::Cut && cut(from, to);
+        case Kind::Paste:
+            clipBuf.clear();
+            if (!host.clipboard(clipBuf)) return false;
+            clipBuf.erase(std::remove(clipBuf.begin(), clipBuf.end(), '\r'), clipBuf.end());
+            return insertText(text, clipBuf, d, type, false);
+        case Kind::Undo: return stepBack(text, edit.undo, edit.redo);
+        case Kind::Redo: return stepBack(text, edit.redo, edit.undo);
+        }
+        return false;
+    }
+
     void editText(Screen& s, const FrameInput& in) {
-        RNode& n = s.nodes[static_cast<size_t>(s.editing)];
+        const i32 index = s.editing;
+        RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
-        Value v;
-        if (!n.visible || n.disabled || d.widget != WidgetKind::TextInput || !resolve(s, n, d.field, v) ||
-            v.kind != ValueKind::String) {
+        std::string* value = nullptr;
+        if (n.visible && !n.disabled && d.widget == WidgetKind::TextInput) {
+            startEdit(s);
+            value = inputText(s, n, d, true);
+        }
+        if (!value) {
             s.editing = -1;
             return;
         }
-        std::string& value = *static_cast<std::string*>(v.data);
-        for (u32 i = 0; i < in.backspaces && !value.empty(); ++i) { // the last character (including UTF-8 continuation bytes)
-            size_t end = value.size() - 1;
-            while (end > 0 && (static_cast<u8>(value[end]) & 0xC0) == 0x80) --end;
-            value.resize(end);
-        }
-        u32 count = utf8Length(value);
+        std::string& text = *value;
+        const InputType type = inputTypeOf(s, n, d);
+        edit.caret = onCharacter(text, edit.caret), edit.anchor = onCharacter(text, edit.anchor); // the game may have changed it
+        bool changed = false, touched = false;
         static const std::string kNoText;
-        const std::string& text = in.text ? *in.text : kNoText;
-        for (size_t at = 0; at < text.size();) { // appends UTF-8 as is up to the max character count
-            size_t len = 1;
-            while (at + len < text.size() && (static_cast<u8>(text[at + len]) & 0xC0) == 0x80) ++len;
-            if (count < d.maxLength) {
-                value.append(text, at, len);
-                ++count;
-            }
-            at += len;
+        const std::string& compose = in.composition ? *in.composition : kNoText;
+        if (!compose.empty() && edit.compose.empty() && edit.caret != edit.anchor) {
+            remember(text, false);
+            changed |= eraseSelection(text);
         }
-        if (in.enter) {
-            emit(s, s.editing, d.action.empty() ? "submit" : d.action, d.field);
+        touched |= compose != edit.compose || (!compose.empty() && in.compositionCaret != edit.composeCaret);
+        if (compose != edit.compose) edit.compose.assign(compose);
+        edit.composeCaret = in.compositionCaret;
+        for (u32 i = 0; i < in.backspaces; ++i) changed |= pressTextKey(n, d, type, text, {TextKey::Kind::Backspace, false, false});
+        if (in.text && !in.text->empty()) {
+            clipBuf.clear();
+            for (const char c : *in.text) // Enter comes on its own
+                if (c != '\n' && c != '\r' && c != '\t') clipBuf += c;
+            changed |= insertText(text, clipBuf, d, type, true);
+        }
+        for (u32 i = 0; i < in.textKeyCount && in.textKeys; ++i) {
+            changed |= pressTextKey(n, d, type, text, in.textKeys[i]);
+            touched = true;
+        }
+        const bool breaks = in.enter && d.multiline && (!d.enterSubmits || in.shift);
+        if (breaks) changed |= insertText(text, "\n", d, type, false);
+        if (changed) edit.wantX = -1.0f;
+        if (changed || touched) edit.touched = time;
+        if (changed) {
+            Value v;
+            f64 number = 0;
+            if (resolve(s, n, d.field, v) && isNumber(v) && readNumber(text, number) && allowedText(text, d, type)) writeNumber(v, number);
+            if (!d.inputAction.empty()) emit(s, index, d.inputAction, d.field);
+        }
+        if (in.enter && !breaks) {
+            if (!allowedText(text, d, type)) return; // "on invalid" shows why
+            emit(s, index, d.action.empty() ? "submit" : d.action, d.field);
             s.editing = -1;
         } else if (in.escape) {
             s.editing = -1;
+        } else if (in.tab) {
+            s.focus = index;
+            tabFocus(s, in.tab);
         }
     }
 
@@ -3075,17 +3876,26 @@ void System::setSafeMargin(f32 share) { m->safeMargin = std::clamp(share, 0.0f, 
 void System::setScale(f32 uiScale) { m->uiScale = std::clamp(uiScale, 0.25f, 4.0f); }
 f32 System::scale() const { return m->uiScale; }
 
-void System::update(const FrameInput& in, const Viewport& viewport, f64 dt) {
+void System::update(const FrameInput& in, const Viewport& viewport, f64 dt) { update(&in, 1, viewport, dt); }
+
+void System::setPlayer(ScreenId screen, i32 player, const Viewport* part) {
+    Screen* s = m->find(screen);
+    if (!s) return;
+    s->player = player;
+    s->hasPart = part != nullptr;
+    if (part) s->part = *part;
+}
+
+void System::update(const FrameInput* players, u32 count, const Viewport& viewport, f64 dt) {
+    static const FrameInput kNothing;
+    if (!players || !count) players = &kNothing, count = 1;
     m->viewX = viewport.x;
     m->viewY = viewport.y;
     m->viewW = std::max(1.0f, viewport.width);
     m->viewH = std::max(1.0f, viewport.height);
     std::copy(viewport.safe, viewport.safe + 4, m->viewSafe);
-    for (Screen& s : m->screens) {
-        s.originX = m->viewX;
-        s.originY = m->viewY;
-    }
-    m->update(in, dt);
+    for (Screen& s : m->screens) m->placeOrigin(s);
+    m->update(players, count, dt);
     m->world.clear();
 }
 
@@ -3153,11 +3963,11 @@ const std::vector<Quad>& System::render() {
         }
         for (Screen* s : order) {
             if (s->worldTemplate || s->doc.nodes.empty()) continue;
-            s->originX = m->viewX;
-            s->originY = m->viewY;
-            m->prepare(*s, m->viewW, m->viewH);
-            if (s->nodes[0].visible) m->emitNode(*s, 0, 1.0f, noClip);
-            if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) m->emitNode(*s, s->tip, 1.0f, noClip);
+            m->prepare(*s);
+            const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
+            const f32* clip = s->hasPart ? part : noClip;
+            if (s->nodes[0].visible) m->emitNode(*s, 0, 1.0f, clip);
+            if (s->tip >= 0 && s->nodes[static_cast<size_t>(s->tip)].visible) m->emitNode(*s, s->tip, 1.0f, clip);
         }
         m->emitCarried();
         if (m->atlas.rebuilds() == rebuildsBefore) break;
@@ -3178,9 +3988,7 @@ void System::layout(const Viewport& viewport) {
     std::copy(viewport.safe, viewport.safe + 4, m->viewSafe);
     for (Screen& s : m->screens) {
         if (s.worldTemplate || s.doc.nodes.empty()) continue;
-        s.originX = m->viewX;
-        s.originY = m->viewY;
-        m->prepare(s, m->viewW, m->viewH);
+        m->prepare(s);
     }
 }
 
@@ -3254,7 +4062,7 @@ void System::setPreviewState(ScreenId screen, i32 node, State state) {
 void System::moveFocus(ScreenId screen, int direction) {
     Screen* s = m->find(screen);
     if (!s) return;
-    if (s->rebuild) m->prepare(*s, m->viewW, m->viewH);
+    if (s->rebuild) m->prepare(*s);
     m->stepFocus(*s, direction);
 }
 
@@ -3262,7 +4070,7 @@ FocusMap System::focusMap(ScreenId screen) {
     FocusMap map;
     Screen* s = m->find(screen);
     if (!s) return map;
-    if (s->rebuild) m->prepare(*s, m->viewW, m->viewH);
+    if (s->rebuild) m->prepare(*s);
     map.navigation = s->doc.navigation;
     std::vector<i32> stopOf(s->nodes.size(), -1), nodeOf;
     for (size_t i = 0; i < s->nodes.size(); ++i) {
@@ -3336,17 +4144,56 @@ std::string System::textOf(ScreenId screen, const std::string& nodeName) const {
     return {};
 }
 
+// "name#k": the k-th (from 0) node of that name, for list items that share their template's name
+static std::string_view numbered(const std::string& name, size_t& k) {
+    const size_t hash = name.rfind('#');
+    if (hash == std::string::npos || hash + 1 >= name.size()) return name;
+    k = static_cast<size_t>(std::strtoul(name.c_str() + hash + 1, nullptr, 10));
+    return std::string_view(name).substr(0, hash);
+}
+
+bool System::scrollTo(ScreenId screen, const std::string& nodeName, bool smooth) {
+    Screen* s = m->find(screen);
+    if (!s) return false;
+    if (s->rebuild) m->prepare(*s);
+    size_t k = 0;
+    const std::string_view name = numbered(nodeName, k);
+    i32 found = -1;
+    size_t skip = k;
+    for (size_t i = 0; i < s->nodes.size() && found < 0; ++i) {
+        const RNode& n = s->nodes[i];
+        if (s->doc.nodes[n.src].name != name) continue;
+        const i32 list = n.parent;
+        const bool row = list >= 0 && s->isVirtual[s->nodes[static_cast<size_t>(list)].src]; // its rows start at another number
+        if (row ? n.listIndex == static_cast<i32>(k) : skip-- == 0) found = static_cast<i32>(i);
+        else if (row) skip = k;
+    }
+    for (u32 i = 0; i < s->doc.nodes.size() && found < 0; ++i)
+        if (s->doc.nodes[i].name == name) found = m->bringBack(*s, {s->id, i, static_cast<i32>(k)});
+    if (found < 0) return false;
+    m->scrollIntoView(*s, found, smooth);
+    return true;
+}
+
+bool System::textCaret(f32 rect[4]) const {
+    for (Screen& s : m->screens) {
+        if (s.editing < 0 || static_cast<size_t>(s.editing) >= s.nodes.size() || !(m->edit.at == Impl::keyOf(s, s.editing))) continue;
+        const RNode& n = s.nodes[static_cast<size_t>(s.editing)];
+        f32 x = 0, y = 0, h = 0;
+        Impl::caretPoint(n, s.doc.nodes[n.src], m->edit.caretGlyph, x, y, h);
+        rect[0] = s.originX + (x - m->edit.scrollX) * s.scale, rect[1] = s.originY + (y - m->edit.scrollY) * s.scale;
+        rect[2] = std::max(1.0f, 2.0f * s.scale), rect[3] = h * s.scale;
+        return true;
+    }
+    return false;
+}
+
 bool System::press(ScreenId screen, const std::string& nodeName) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s, m->viewW, m->viewH);
-    // "name#k": the k-th (from 0) widget of that name, for list items that share their template's name
-    std::string_view name = nodeName;
+    if (s->rebuild) m->prepare(*s);
     size_t skip = 0;
-    if (const size_t hash = nodeName.rfind('#'); hash != std::string::npos && hash + 1 < nodeName.size()) {
-        name = std::string_view(nodeName).substr(0, hash);
-        skip = static_cast<size_t>(std::strtoul(nodeName.c_str() + hash + 1, nullptr, 10));
-    }
+    const std::string_view name = numbered(nodeName, skip);
     for (size_t i = 0; i < s->nodes.size(); ++i)
         if (s->doc.nodes[s->nodes[i].src].name == name && m->focusable(*s, static_cast<i32>(i)) && skip-- == 0) {
             m->activate(*s, static_cast<i32>(i));
@@ -3368,7 +4215,7 @@ bool System::pressAny(const std::string& nodeName) {
 bool System::focusText(ScreenId screen, const std::string& nodeName) {
     Screen* s = m->find(screen);
     if (!s) return false;
-    if (s->rebuild) m->prepare(*s, m->viewW, m->viewH);
+    if (s->rebuild) m->prepare(*s);
     for (size_t i = 0; i < s->nodes.size(); ++i) {
         const Node& d = s->doc.nodes[s->nodes[i].src];
         if (d.name != nodeName || d.widget != WidgetKind::TextInput || !m->focusable(*s, static_cast<i32>(i))) continue;

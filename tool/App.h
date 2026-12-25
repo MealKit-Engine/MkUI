@@ -58,6 +58,8 @@ public:
     DesignerHost();
     void loadBindings();
     bool actionInputs(const std::string& action, std::string& inputs) override;
+    bool clipboard(std::string& text) override;
+    void setClipboard(const std::string& text) override;
     bool readFile(const std::string& path, std::string& out) override;
     u64 fileTime(const std::string& path) override;
     std::vector<std::string> listFiles(const std::string& folder, const char* extension) override;
@@ -392,6 +394,7 @@ private:
 
     int m_resolution = 0;     // index into the presets in App.cpp
     bool m_interact = false;
+    bool m_typing = false; // the preview has SDL's text input on (a text input of the screen is typed in)
     State m_state = State::Normal; // the state m_stateNode is shown in
     int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels

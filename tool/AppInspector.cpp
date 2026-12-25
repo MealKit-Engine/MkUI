@@ -418,6 +418,49 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                 for (const std::string& s : w) out += (out.empty() ? "" : " ") + (s.empty() ? std::string("-") : s);
                 set(kinds[current].key, out);
             }
+            const auto flag = [&](const char* label, const char* name, const char* tip) {
+                bool on = get(node, name, line);
+                form::label("");
+                if (checkbox(label, &on)) {
+                    if (on) set(name, "");
+                    else unset(name);
+                }
+                ImGui::SetItemTooltip("%s", tip);
+            };
+            if (key == "textInput") {
+                static constexpr const char* kTypes[] = {"text", "integer", "number", "password"};
+                static constexpr const char* kTypeLabels[] = {trn("Any text"), trn("Whole number"), trn("Number"), trn("Password")};
+                std::string type;
+                int chosen = 0;
+                if (get(node, "inputType", type))
+                    for (int i = 0; i < 4; ++i)
+                        if (type == kTypes[i]) chosen = i;
+                form::label(tr("Takes"));
+                if (ImGui::BeginCombo("##inputtype", tr(kTypeLabels[chosen]))) {
+                    for (int i = 0; i < 4; ++i)
+                        if (ImGui::Selectable(tr(kTypeLabels[i]), i == chosen)) {
+                            if (i == 0) unset("inputType");
+                            else set("inputType", kTypes[i]);
+                        }
+                    ImGui::EndCombo();
+                }
+                flag(tr("Several lines"), "multiline", tr("Enter starts a new line. \"multiline submit\" sends on Enter and starts a line on Shift+Enter"));
+                wordsRow(tr("Allowed range"), "inputRange", {tr("Minimum"), tr("Maximum")}, tr("A number outside shows the \"on invalid\" look and Enter does nothing"));
+            }
+            if (key == "button") flag(tr("Repeats while held"), "repeat", tr("Sends the action again and again while the button is held down"));
+            if (key == "scroll") {
+                flag(tr("Smooth wheel"), "scrollSmooth", tr("The wheel glides instead of jumping"));
+                flag(tr("Bounces at the ends"), "scrollBounce", tr("A finger can pull past the ends; it springs back"));
+                std::string snap;
+                form::label(tr("Rests at"));
+                const bool has = get(node, "scrollSnap", snap);
+                if (ImGui::BeginCombo("##snap", !has ? tr("Anywhere") : snap == "items" ? tr("Items") : snap == "pages" ? tr("Pages") : snap.c_str())) {
+                    if (ImGui::Selectable(tr("Anywhere"), !has) && has) unset("scrollSnap");
+                    if (ImGui::Selectable(tr("Items"), snap == "items")) set("scrollSnap", "items");
+                    if (ImGui::Selectable(tr("Pages"), snap == "pages")) set("scrollSnap", "pages");
+                    ImGui::EndCombo();
+                }
+            }
             if (key == "list") {
                 bool lazy = get(node, "virtual", line);
                 form::label("");

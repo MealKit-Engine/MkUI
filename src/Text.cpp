@@ -95,7 +95,8 @@ void shapeCap(const u32* text, size_t count, u16 runIndex, Atlas& atlas, Shaped&
 } // namespace
 
 // Resolves tags (<1>…</1>) into styles and decides font/size/width per glyph
-void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size) {
+void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size, bool plain) {
+    out.plain = plain;
     out.runs.clear(); // clear keeps capacity: reshaping changed text allocates nothing once warm
     out.glyphs.clear();
     out.lines.clear();
@@ -115,7 +116,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
     const std::vector<u32>& cps = out.codepoints;
     for (size_t i = 0; i < cps.size(); ++i) {
         const u32 cp = cps[i];
-        if (cp == '<' && i + 5 < cps.size() && cps[i + 1] == 'i' && cps[i + 2] == 'm' && cps[i + 3] == 'g' && cps[i + 4] == ':') {
+        if (!plain && cp == '<' && i + 5 < cps.size() && cps[i + 1] == 'i' && cps[i + 2] == 'm' && cps[i + 3] == 'g' && cps[i + 4] == ':') {
             size_t j = i + 5; // <img:path>: a picture one em tall, as wide as its aspect ratio makes it
             while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
             if (j < cps.size() && cps[j] == '>' && j > i + 5) {
@@ -146,7 +147,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                 continue;
             }
         }
-        if (cp == '<' && i + 5 < cps.size() && cps[i + 1] == 'c' && cps[i + 2] == 'a' && cps[i + 3] == 'p' && cps[i + 4] == ':') {
+        if (!plain && cp == '<' && i + 5 < cps.size() && cps[i + 1] == 'c' && cps[i + 2] == 'a' && cps[i + 3] == 'p' && cps[i + 4] == ':') {
             size_t j = i + 5;
             while (j < cps.size() && cps[j] != '>' && cps[j] != '<' && cps[j] != '\n') ++j;
             if (j < cps.size() && cps[j] == '>' && j > i + 5 && j - i < 64) {
@@ -155,7 +156,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
                 continue;
             }
         }
-        if (cp == '<') { // <n> or </n>
+        if (!plain && cp == '<') { // <n> or </n>
             size_t j = i + 1;
             const bool closing = j < cps.size() && cps[j] == '/';
             if (closing) ++j;
@@ -274,6 +275,12 @@ void breakLines(const Node& d, Shaped& s, f32 wrapWidth, f32 maxHeight, Atlas& a
     }
     if (lineStart < count || s.lines.empty() || (count > 0 && s.glyphs[count - 1].cp == '\n')) pushLine(lineStart, count);
 
+    if (s.plain) { // scrolls instead
+        s.truncated = false;
+        s.width = s.height = 0.0f;
+        for (const ShapedLine& l : s.lines) s.width = std::max(s.width, l.width), s.height += l.height;
+        return;
+    }
     // Line count limit (maxLines, fixed height) → ellipsis on the last line
     u32 keep = static_cast<u32>(s.lines.size());
     if (d.maxLines > 0) keep = std::min(keep, d.maxLines);

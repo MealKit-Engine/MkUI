@@ -351,7 +351,8 @@ void App::drawStates() {
     };
     static constexpr Choice kChoices[] = {{State::Normal, trn("Normal")}, {State::Hover, trn("Hover")},       {State::Pressed, trn("Pressed")},
                                           {State::Focus, trn("Focus")},   {State::Disabled, trn("Disabled")}, {State::Checked, trn("On")},
-                                          {State::Dragged, trn("Dragged")}, {State::Drop, trn("Drop")}};
+                                          {State::Dragged, trn("Dragged")}, {State::Drop, trn("Drop")},
+                                          {State::Invalid, trn("Invalid")}};
     const int node = stateNode();
     if (node != m_stateNode) m_state = State::Normal; // another node, or its place in the file changed
     m_stateNode = node;
@@ -364,6 +365,7 @@ void App::drawStates() {
         if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle) continue;
         if (c.state == State::Dragged && (!d || d->dragGroup.empty())) continue;
         if (c.state == State::Drop && (!d || d->dropGroup.empty())) continue;
+        if (c.state == State::Invalid && (!d || d->widget != WidgetKind::TextInput)) continue;
         if (form::segment(tr(c.name), m_state == c.state)) m_state = c.state;
         const bool looks = c.state == State::Normal || !d || std::any_of(d->states.begin(), d->states.end(), [&](const StateOverride& o) { return o.state == c.state; });
         if (!looks) ImGui::SetItemTooltip("%s", tr("Nothing changes in this state: it has no \"on\" line"));
@@ -472,8 +474,51 @@ void App::drawPreview(double dt) {
         input.mousePressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         input.mouseMoved = mx != lastX || my != lastY;
         input.wheel = io.MouseWheel;
+        input.altPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.shift = io.KeyShift;
     }
     lastX = mx, lastY = my;
+    std::string typed;
+    std::vector<TextKey> keys;
+    const bool typing = m_interact && (hovered || ImGui::IsWindowFocused()) && !io.WantTextInput && m_ui->editingText();
+    if (void* sdl = window; sdl && typing != m_typing) { // ImGui only turns text input on for its own fields
+        if (typing) SDL_StartTextInput(static_cast<SDL_Window*>(sdl));
+        else SDL_StopTextInput(static_cast<SDL_Window*>(sdl));
+        m_typing = typing;
+    }
+    if (typing) {
+        input.typing = true;
+        for (const ImWchar c : io.InputQueueCharacters) {
+            char utf8[5] = {};
+            ImTextCharToUtf8(utf8, static_cast<unsigned int>(c));
+            typed += utf8;
+        }
+        const auto key = [&](ImGuiKey k, TextKey::Kind kind) {
+            if (ImGui::IsKeyPressed(k, true)) keys.push_back({kind, io.KeyShift, io.KeyCtrl});
+        };
+        key(ImGuiKey_LeftArrow, TextKey::Kind::Left);
+        key(ImGuiKey_RightArrow, TextKey::Kind::Right);
+        key(ImGuiKey_UpArrow, TextKey::Kind::Up);
+        key(ImGuiKey_DownArrow, TextKey::Kind::Down);
+        key(ImGuiKey_Home, TextKey::Kind::Home);
+        key(ImGuiKey_End, TextKey::Kind::End);
+        key(ImGuiKey_Backspace, TextKey::Kind::Backspace);
+        key(ImGuiKey_Delete, TextKey::Kind::Delete);
+        if (io.KeyCtrl) {
+            key(ImGuiKey_A, TextKey::Kind::SelectAll);
+            key(ImGuiKey_C, TextKey::Kind::Copy);
+            key(ImGuiKey_X, TextKey::Kind::Cut);
+            key(ImGuiKey_V, TextKey::Kind::Paste);
+            key(ImGuiKey_Z, io.KeyShift ? TextKey::Kind::Redo : TextKey::Kind::Undo);
+            key(ImGuiKey_Y, TextKey::Kind::Redo);
+        }
+        input.text = &typed;
+        input.textKeys = keys.data(), input.textKeyCount = static_cast<u32>(keys.size());
+        input.enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+        input.escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        input.shift = io.KeyShift;
+        input.tab = ImGui::IsKeyPressed(ImGuiKey_Tab, true) ? (io.KeyShift ? -1 : 1) : 0;
+    }
     if (m_interact && (hovered || ImGui::IsWindowFocused()) && !io.WantTextInput) {
         const auto pressed = [](ImGuiKey key, ImGuiKey pad, bool repeat) { return ImGui::IsKeyPressed(key, repeat) || ImGui::IsKeyPressed(pad, repeat); };
         input.navigation = true;

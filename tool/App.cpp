@@ -127,6 +127,13 @@ bool DesignerHost::actionInputs(const std::string& action, std::string& inputs) 
     return true;
 }
 
+bool DesignerHost::clipboard(std::string& text) {
+    const char* held = ImGui::GetClipboardText();
+    text = held ? held : "";
+    return !text.empty();
+}
+void DesignerHost::setClipboard(const std::string& text) { ImGui::SetClipboardText(text.c_str()); }
+
 bool DesignerHost::loadStrings(const std::string& language) {
     strings.clear();
     if (language.empty()) return false;

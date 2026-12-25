@@ -28,9 +28,19 @@ struct Action {
     std::string dragNode;
     i32 dragIndex = -1;
     ScreenId dragScreen = kNoScreen;
+    f32 value = 0.0f; // "gesture pinch": how the fingers' distance changed (1 = not)
+    i32 player = 0;   // whose input fired it (System::update with several players)
 };
 
 enum class State : u8; // mkui/Document.h
+
+// A key that edits text, in the order pressed
+struct TextKey {
+    enum class Kind : u8 { Left, Right, Up, Down, Home, End, Backspace, Delete, SelectAll, Copy, Cut, Paste, Undo, Redo };
+    Kind kind = Kind::Left;
+    bool select = false; // Shift: moves the caret and keeps the other end of the selection
+    bool word = false;   // Ctrl (macOS: Option): a word at a time; Home and End: the whole text
+};
 
 struct FrameInput {
     bool mouse = false; // mouse values below are valid (the game may have taken the mouse)
@@ -45,6 +55,16 @@ struct FrameInput {
     bool navigation = false; // ui.* actions below are valid (keyboard/gamepad)
     bool up = false, down = false, left = false, right = false, confirm = false, back = false;
     bool pick = false; // picks up the focused "drag" node when confirm already does something else on it (it is a button)
+    bool holdUp = false, holdDown = false, holdLeft = false, holdRight = false; // still held: the focus goes on after a moment
+    // Text inputs, with typing
+    const TextKey* textKeys = nullptr; // besides `backspaces`; done after `text`
+    u32 textKeyCount = 0;
+    const std::string* composition = nullptr; // what an input method is still composing (Hangul, Kana, Pinyin): shown underlined at the caret
+    u32 compositionCaret = 0xFFFFFFFFu;       // characters before the caret in it (more than it has: at its end)
+    bool shift = false; // a click extends the selection, Enter starts a line in a "multiline submit" input
+    i32 tab = 0;        // Tab: 1 goes to the next widget, -1 (Shift+Tab) to the one before. Also without typing
+    bool altPressed = false; // right mouse button ("gesture alt")
+    f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
 struct Viewport {
@@ -162,12 +182,19 @@ public:
     f32 scale() const;
 
     void update(const FrameInput& in, const Viewport& viewport, f64 dt);
+    // Several players on one display: each has a focus on the screens given to them (setPlayer). The first one's input also has the
+    // pointer and the keyboard's text
+    void update(const FrameInput* players, u32 count, const Viewport& viewport, f64 dt);
+    // This screen only listens to that player's navigation (-1: everyone's) and is laid out in a part of the display (nullptr: all of it)
+    void setPlayer(ScreenId screen, i32 player, const Viewport* part = nullptr);
     const std::vector<Action>& actions() const;
     bool wantsMouse() const;
     bool wantsKeyboard() const;
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited
     bool editingText(std::string& value, u32& maxLength) const;
+    // Where the caret of that text input is, in pixels (x, y, width, height): an input method opens its candidates there
+    bool textCaret(f32 rect[4]) const;
 
     // viewProj: row-major m[row][column], points are row vectors (p × M)
     void setCamera(const f32 viewProj[16]);
@@ -200,6 +227,8 @@ public:
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);
+    // Scrolls the areas around a node until it is in view ("name#k": the k-th of a list, also one a virtual list hasn't made)
+    bool scrollTo(ScreenId screen, const std::string& nodeName, bool smooth = true);
     bool editingText() const;
 
 private:

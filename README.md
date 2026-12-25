@@ -70,6 +70,31 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `blend invert` | The node's own shape, picture or text turns what is behind it to its negative: white all of it, black nothing, by its opacity. `blend normal` undoes a style's |
 | `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
 
+**Typing.** `textInput <field> [action]` has a caret, a selection (Shift, the mouse, double and triple click), clipboard
+(`Host::clipboard`), undo, and shows what an input method composes (`FrameInput::composition`; put its window at `System::textCaret`).
+The host sends editing keys as `FrameInput::textKeys`. A number field works too: it gets every value that is in range.
+
+| Lines | What they do |
+|---|---|
+| `inputType text\|integer\|number\|password` | What can be typed. A password shows dots and can't be copied |
+| `inputRange <min> <max>`, `minLength <n>` | Outside them the input is `on invalid` and Enter does nothing |
+| `multiline [submit]` | Several lines, scrolled to the caret. With `submit`, Enter sends and Shift+Enter starts a line |
+| `inputAction <action>` | Fired each time typing changes the text (the action of `textInput` comes on Enter) |
+
+**Scrolling and touch.** Let go of a moving finger and the area goes on by itself. The thumb of a scroll bar can be dragged, and
+pressing the bar beside it goes a page further. The wheel moves the area around one that is at its end. `System::scrollTo` brings a node into view.
+
+| Lines | What they do |
+|---|---|
+| `scrollSmooth [seconds]` | The wheel and the focus glide |
+| `scrollBounce`, `refresh <action>` | A finger can pull past the ends; pulling the start 70 units and letting go fires the action |
+| `scrollSnap items\|pages\|<size>` | Where it comes to rest; the wheel goes one step |
+| `gesture double\|long\|alt\|swipeLeft\|swipeRight\|swipeUp\|swipeDown\|pinch <action>` | On any node. `alt` is the right button, `pinch` has `Action::value` |
+| `repeat [<delay> <interval>]` | A held button fires again and again (0.4 s, then every 0.1 s) |
+
+**Several players.** `System::setPlayer(screen, player, part)` gives a screen to one player's input and a part of the display;
+`System::update(players, count, ...)` takes everyone's `FrameInput`, and `Action::player` says who fired it.
+
 ## Drawing
 
 Two ways (`mkui/Draw.h`):

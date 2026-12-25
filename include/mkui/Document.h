@@ -2,7 +2,9 @@
 
 #include "mkui/Types.h"
 
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 // .ui file (assets/ui/*.ui): one game screen. The same format the Penpot plugin will export later; for now written by hand (ROADMAP stage 1 "Game screen UI").
@@ -69,7 +71,8 @@ enum class TextTransform : u8 { None, Upper, Lower };
 // (the screen closes, "visible" turns off), which the node or screen keeps drawing until the blend is done
 // When0..3: the conditions of the node's "when" lines, in the order they first appear (kMaxWhen of them)
 // Dragged: a "drag" node while it is being carried. Drop: a "drop" node the carried one would go to
-enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Dragged, Drop, When0, When1, When2, When3, Count };
+// Invalid: a text input whose text isn't allowed yet (minLength, inputRange, not a number)
+enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Dragged, Drop, When0, When1, When2, When3, Invalid, Count };
 inline constexpr u32 kMaxWhen = 4;
 
 // "when {field} [== != < <= > >=] <value> <property line>": the line applies while the view model field holds. A field alone asks
@@ -173,6 +176,17 @@ struct FieldRange {
     bool set = false;
     f64 apply(f64 v) const { return set ? std::min(std::max((v - min) / (max - min), 0.0), 1.0) : v; }
 };
+
+// What a text input takes. Number and Integer also work on number fields (the field gets every value that is in range)
+enum class InputType : u8 { Text, Integer, Number, Password };
+
+// "gesture <kind> <action>": besides a press. Double: two presses; Long: held still; Alt: the right button; the swipes: a quick stroke
+// over the node; Pinch: two fingers (Action::value is the change of their distance, 1 = none)
+enum class Gesture : u8 { Double, Long, Alt, SwipeLeft, SwipeRight, SwipeUp, SwipeDown, Pinch };
+inline constexpr const char* kGestureNames[] = {"double", "long", "alt", "swipeLeft", "swipeRight", "swipeUp", "swipeDown", "pinch"};
+
+// "scrollSnap items|pages|<size>": where a scroll area comes to rest
+enum class ScrollSnap : u8 { None, Items, Pages, Size };
 
 struct StateOverride {
     State state = State::Hover;
@@ -328,6 +342,19 @@ struct Node {
     std::vector<std::string> options; // select boxes: string table keys
     std::string placeholderKey;       // text input: string table key shown dimmed when empty
     u32 maxLength = 64;               // text input: max character count
+    InputType inputType = InputType::Text; // "inputType text|integer|number|password"
+    bool multiline = false, enterSubmits = false; // "multiline [submit]": Enter starts a line (submit: Shift+Enter does, Enter submits)
+    u32 minLength = 0;                // text input: fewer characters are "on invalid", and Enter does nothing
+    f32 inputMin = -1e9f, inputMax = 1e9f; // "inputRange <min> <max>": the same for a number outside
+    std::string inputAction;          // "inputAction <action>": fired each time typing changes the text
+    std::vector<std::pair<Gesture, std::string>> gestures; // gesture -> action
+    bool repeat = false;              // "repeat [<delay> <interval>]": a held button fires again and again
+    f32 repeatDelay = 0.4f, repeatEvery = 0.1f;
+    f32 scrollSmooth = 0.0f;          // "scrollSmooth [seconds]": the wheel glides to where it scrolls
+    bool scrollBounce = false;        // "scrollBounce": a finger can pull past the ends, it springs back
+    ScrollSnap scrollSnap = ScrollSnap::None;
+    f32 snapSize = 0.0f;
+    std::string refreshAction;        // "refresh <action>": pulling the start of a scrollBounce area far and letting go
     bool scrollHorizontal = false;
     bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
     std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused
