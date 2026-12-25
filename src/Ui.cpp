@@ -996,7 +996,6 @@ struct System::Impl {
     bool assists = false;  // System::setColorVision
     bool reader = false;   // System::setScreenReader
     std::vector<Announcement> announcements;
-    std::vector<AccessNode> accessBuf;
     NodeKey saidAt;        // the focused node that was said last, and what for
     std::string saidValue;
     Locale locale;     // System::setLocale
@@ -1764,7 +1763,7 @@ struct System::Impl {
                     Value v;
                     if (resolve(s, n, name, v)) {
                         if (spec.size() > 4 && spec.compare(0, 4, "map ") == 0) appendMapped(s, out, v, spec.substr(4));
-                        else if (d.countTime > 0.0f && !inTip && isNumber(v)) appendCounting(out, n, d, counted++, v, spec);
+                        else if (d.countTime > 0.0f && !inTip && isNumber(v)) appendCounting(out, n, counted++, v, spec);
                         else appendValue(out, v, spec, binder, locale);
                         i = close;
                         continue;
@@ -1782,14 +1781,13 @@ struct System::Impl {
     }
 
     // A number on its way to its new value ("countUp")
-    void appendCounting(std::string& out, RNode& n, const Node& d, size_t which, const Value& v, std::string_view spec) {
+    void appendCounting(std::string& out, RNode& n, size_t which, const Value& v, std::string_view spec) {
         const f64 now = numberOf(v);
         std::vector<RNode::Motion::Count>& counts = n.motion.counts;
         if (which >= counts.size()) counts.resize(which + 1, {now, now, now, 1.0f}); // the first value is simply there
         RNode::Motion::Count& c = counts[which];
         if (c.to != now) c.from = c.shown, c.to = now, c.age = 0.0f;
         c.shown = c.age >= 1.0f ? c.to : c.from + (c.to - c.from) * static_cast<f64>(easeCurve(Ease::EaseOut, c.age));
-        (void)d;
         Value shown = v;
         f32 real = static_cast<f32>(c.shown);
         i64 whole = static_cast<i64>(std::llround(c.shown));
@@ -1841,7 +1839,7 @@ struct System::Impl {
         std::string_view label = inputLabel(input);
         if (const size_t arrow = label.find('\xE2'); arrow != std::string_view::npos) { // no font has arrows: the input's plain name
             i32 font = atlas.font(d.text.font);
-            if (!atlas.glyph(font, 0x2190u + (static_cast<u8>(label[arrow + 2]) & 0x3Fu) - 0x10u).valid) label = input.substr(input.find('.') + 1);
+            if (!atlas.has(font, 0x2190u + (static_cast<u8>(label[arrow + 2]) & 0x3Fu) - 0x10u)) label = input.substr(input.find('.') + 1);
         }
         promptBuf += "<cap:";
         promptBuf += label;

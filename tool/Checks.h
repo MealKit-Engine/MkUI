@@ -27,8 +27,8 @@ std::string screenStem(const std::string& uiFile); // "ui/hud.ui" -> "hud", "ui/
 
 // ---------------------------------------------------------------- Rules: art/ui/checks.txt
 
-enum class Issue : u8 { Error, Cut, Edge, Small, Contrast };
-inline constexpr const char* kIssueNames[] = {"error", "cut", "edge", "small", "contrast"}; // in checks.txt
+enum class Issue : u8 { Error, Cut, Edge, Small, Contrast, Label };
+inline constexpr const char* kIssueNames[] = {"error", "cut", "edge", "small", "contrast", "label"}; // in checks.txt
 
 struct CheckRules {
     struct Allowed { // "allow ui/hud.ui score small": meant to be like that
@@ -59,7 +59,7 @@ struct CheckIssue {
 };
 struct CheckResult {
     std::vector<CheckIssue> issues; // without the allowed ones
-    std::vector<CheckIssue> notes;  // texts whose contrast depends on the game behind them
+    std::vector<CheckIssue> notes;  // texts whose contrast depends on the game behind them, widgets a screen reader has no name for
     std::vector<NodeBox> boxes;
     ScreenInfo info;
 };

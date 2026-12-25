@@ -151,6 +151,13 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
         if (f.low) add(out.issues, Issue::Contrast);
         if (f.overGame) add(out.notes, Issue::Contrast);
     }
+    if (measure)
+        for (const AccessNode& a : m_ui.accessTree(screen)) {
+            if (!a.focusable || !a.label.empty() || rules.allows(view.file, a.name, Issue::Label)) continue;
+            const auto box = std::find_if(out.boxes.begin(), out.boxes.end(), [&](const NodeBox& b) { return b.name == a.name; });
+            if (box != out.boxes.end() && std::none_of(out.notes.begin(), out.notes.end(), [&](const CheckIssue& i) { return i.issue == Issue::Label && i.docNode == box->node; }))
+                out.notes.push_back({Issue::Label, a.name, box->node, {}, {}});
+        }
     if (measure) flatten(m_picture, kGameColor);
     m_ui.bind(screen, Model{}); // model goes away here
     return out;
@@ -274,6 +281,7 @@ void print(const std::vector<Seen>& seen, const CheckRules& rules, bool notes) {
             if (notes) std::printf("contrast %.1f to %.1f depending on the game behind it, %g needed", static_cast<double>(f.contrast), static_cast<double>(f.best), static_cast<double>(f.needed));
             else std::printf("contrast %.1f, %g needed (%s on %s)", static_cast<double>(f.best), static_cast<double>(f.needed), hexOf(f.color).c_str(), hexOf(f.behind).c_str());
             break;
+        case Issue::Label: std::printf("a screen reader has no name for it (\"label\")"); break;
         }
         std::printf(" [%s%s]\n", s.first.c_str(), s.views > 1 ? (" and " + std::to_string(s.views - 1) + " more").c_str() : "");
     }

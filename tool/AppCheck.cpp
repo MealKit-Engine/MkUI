@@ -400,6 +400,7 @@ std::string issueText(const CheckIssue& i, const TextRules& rules, bool note) {
     case Issue::Edge: return tr("runs over the edge of the screen");
     case Issue::Small: return trf("%.0f px, under %.0f", static_cast<double>(f.size), static_cast<double>(rules.minSize));
     case Issue::Contrast: return note ? trf("contrast %.1f to %.1f depending on the game behind it, %.1f needed", contrast, best, needed) : trf("contrast %.1f, %.1f needed", best, needed);
+    case Issue::Label: return tr("a screen reader has no name for it: add a label");
     default: return i.text;
     }
 }

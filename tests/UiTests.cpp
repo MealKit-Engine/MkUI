@@ -2424,8 +2424,11 @@ void testChoices() {
     b.ui.press(b.screen, "word");
     mkui::Value v;
     check(mkui::valueBinder().resolve(b.vm.model(), "name", v) && *static_cast<std::string*>(v.data) == "b", "a radio writes a word");
+    const auto count = [&] { return mkui::valueBinder().resolve(b.vm.model(), "count", v) ? *static_cast<const mkui::i32*>(v.data) : -1; };
     b.ui.press(b.screen, "more");
+    check(count() == 10, "a stepper adds");
     b.ui.press(b.screen, "more");
+    check(count() == 0, "and starts again after the last value");
     b.frame();
     check(b.ui.actions().empty(), "actions are of one frame");
 }
@@ -2457,8 +2460,8 @@ void testPopups() {
     check(b.ui.openedPopup(b.screen).empty(), "a press outside closes it");
     b.mouse(700, 400, false);
     b.in.mouse = false, b.in.navigation = true;
+    const size_t plain = b.frame().size();
     b.ui.openPopup(b.screen, "ask");
-    const size_t plain = 0;
     check(b.frame().size() > plain && near(b.box("ask").x, 350) && near(b.box("ask").y, 200), "a dialog is in the middle");
     b.mouse(10, 10, true, true);
     b.mouse(10, 10, false);

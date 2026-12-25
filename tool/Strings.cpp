@@ -651,6 +651,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Follow the flow map", "흐름도 따라가기"},
     {"Before and after", "전후 비교"},
     {"The saved file on the left of a line you can drag, the screen as it is now on the right", "끌 수 있는 선 왼쪽은 저장된 파일, 오른쪽은 지금 화면이에요"},
+    {"a screen reader has no name for it: add a label", "화면 낭독기가 읽을 이름이 없어요. label을 넣어 주세요"},
 };
 
 } // namespace

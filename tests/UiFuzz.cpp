@@ -83,7 +83,18 @@ const char* const kScreens[] = {
     "  frame grid\n    pos 500 100\n    size 600 400\n    layout grid\n    columns 100 1fr auto 25%\n    rows 40 auto 1fr\n    gap 4 8\n    alignContent stretch\n"
     "    frame on\n      cell 1 1 2 2\n      size fill 30\n      toggle on\n      on checked fill #00FF00\n    end\n    frame vol\n      size 100 20\n      slider hp 0 1 0.1 vol.set\n      frame knob\n        size 10 20\n        thumb\n      end\n    end\n"
     "    frame pick\n      size 120 30\n      select choice One Two Three\n      text value\n        content {option}\n      end\n    end\n    text entry\n      size 200 30\n      textInput name entry.done\n      placeholder Type\n      maxLength 12\n    end\n  end\n"
-    "  frame ring\n    pos 1100 600\n    size 80 80\n    constraints right bottom\n    fill radial 0.5 0.5 0.5 0.5 #FFFFFF #000000\n    radius 40\n    stroke 2 #FF00FF\n    sweepField hp\n    sweepFrom 90 back\n    widthRatio hp range 0 1\n    opacityField hp\n    offsetField hp hp\n    scaleField hp\n    rotation 20\n    blend invert\n    play pulse\n  end\nend\n"};
+    "  frame ring\n    pos 1100 600\n    size 80 80\n    constraints right bottom\n    fill radial 0.5 0.5 0.5 0.5 #FFFFFF #000000\n    radius 40\n    stroke 2 #FF00FF\n    sweepField hp\n    sweepFrom 90 back\n    widthRatio hp range 0 1\n    opacityField hp\n    offsetField hp hp\n    scaleField hp\n    rotation 20\n    blend invert\n    play pulse\n  end\nend\n",
+    "@format ui 1\nlocal tab 0\nlocal page 0\nlocal find\nmachine door\n  state shut\n  state open door.opened\n  go shut open on door.knock\n  go open shut after 0.05\n  go any shut when {hp} < 0.1\nend\nanimate fly\n  path 0 0 40 20 80 0 turn\n  duration 0.1\n  event 0.05 fly.half\n  onEnd fly.done\n  loop loop 2\nend\nboard c 1280 720\n  navigation\n"
+    "  frame tabs\n    pos 0 0\n    size 300 40\n    layout row\n    frame t0\n      size fill 40\n      radio tab 0\n      label First\n      gesture double door.knock\n    end\n    frame t1\n      size fill 40\n      radio tab 1 turned\n      live\n    end\n  end\n"
+    "  frame one\n    pos 0 50\n    size 300 300\n    visible {tab} == 0\n    clip\n    scroll\n    scrollSmooth\n    scrollBounce\n    scrollSnap items\n    refresh c.more\n    pageField page\n    frame rows\n      size fill hug\n      layout column\n      list rows\n      sort score descending name\n      filter {score} > 2000\n      search find name\n      group rank\n      rowKey name\n"
+    "      frame head\n        rowFor header\n        size fill 20\n      end\n      frame none\n        rowFor empty\n        size fill 20\n      end\n      frame row\n        size fill 30\n        moveTransition 0.1\n        leave 0.05 10 0\n        opens menu right\n        gesture swipeLeft row.gone\n        text what\n          content {name} {score:short} {score:date} {score:plural one=#;other=# s}\n          countUp 0.1\n        end\n      end\n    end\n  end\n"
+    "  frame menu\n    size 100 60\n    modal #00000080\n    layout radial 40 0 180\n    radialPick\n    frame yes\n      size 20 20\n      closes\n    end\n    frame no\n      size 20 20\n      closes all\n    end\n  end\n"
+    "  frame art\n    pos 320 50\n    size 100 100\n    shape path 10 10 M0 0C0 10 10 10 10 0A3 3 0 0 1 4 4Z\n    fill conic 0.5 0.5 90 #FF0000 #00FF00 0.3 #0000FF\n    stroke 3 #FFFFFF\n    strokeAlign center\n    strokeJoin round\n    dash 4 2 10\n    innerShadow 0 2 4 0 #000000\n    glow 6 #FFAA00\n    turn 20\n    zoom 1.2 0.8\n    tilt 10 30\n    skew 5\n    play fly\n  end\n"
+    "  frame star\n    pos 440 50\n    size 60 60\n    shape star 5 0.4 0.1\n    backdropBlur 4\n    blend add\n    mirror picture\n  end\n"
+    "  frame pad\n    pos 520 50\n    size 80 80\n    pad hp vol\n    padRange 0 1 0 1\n    frame knob\n      size 10 10\n      thumb\n    end\n  end\n  frame more\n    pos 620 50\n    size 40 40\n    step hp 0.1 0 1 wrap\n    repeat\n    fillHsv hp 0.5 1\n  end\n"
+    "  text story\n    pos 700 50\n    size 300 200\n    content <wave>Hello</wave> <link:more>more</link> <ruby:kan>\xE6\xBC\xA2</ruby> \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 123 \xF0\x9F\x98\x80\n    typewriter 60\n    typedAction story.done\n    linkAction story.link\n    textFill linear 0 0 1 0 #FF0000 #0000FF\n    textAlign justify\n    direction auto\n  end\n"
+    "  text entry\n    pos 700 300\n    size 300 80\n    textInput name\n    multiline submit\n    inputAction c.typed\n    minLength 2\n  end\n  text secret\n    pos 700 400\n    size 300 30\n    textInput find\n    inputType password\n  end\n  text number\n    pos 700 440\n    size 300 30\n    textInput vol\n    inputType number\n    inputRange 0 5\n  end\n"
+    "  frame keys\n    pos 0 600\n    size 200 40\n    layout row\n    frame ka\n      size 40 40\n      typeKey a A\n      text kt\n        content {typeKey}\n      end\n    end\n    frame kb\n      size 40 40\n      typeKey backspace\n    end\n  end\nend\n"};
 
 std::vector<std::string> linesOf(const std::string& text) {
     std::vector<std::string> out;
@@ -166,14 +177,21 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
     mkui::themeRefs(text, false);
 
     mkui::ValueModel vm;
-    vm.set("name", "Some name"), vm.set("hp", 0.2f), vm.set("rank", 1), vm.set("on", true), vm.set("choice", 1);
+    vm.set("name", "Some name"), vm.set("hp", 0.2f), vm.set("rank", 1), vm.set("on", true), vm.set("choice", 1), vm.set("vol", 0.5f);
     auto& rows = vm.list("rows");
     rows.resize(random.below(60));
     for (size_t i = 0; i < rows.size(); ++i) rows[i].set("name", "Row " + std::to_string(i)), rows[i].set("score", static_cast<i32>(i) * 1000);
     mkui::System ui(host, mkui::valueBinder());
     const mkui::ScreenId screen = ui.open("ui/self.ui");
     ui.bind(screen, vm.model());
-    std::string typed;
+    std::string typed, composed;
+    if (random.chance(30)) ui.setMirrored(true);
+    if (random.chance(30)) ui.setTextScale(0.5f + static_cast<f32>(random.below(30)) * 0.1f);
+    if (random.chance(30)) ui.setScreenReader(true);
+    if (random.chance(20)) ui.setReducedMotion(true);
+    if (random.chance(20)) ui.setColorVision(static_cast<mkui::ColorVision>(random.below(4)), random.chance(50));
+    if (random.chance(20)) ui.setHighContrast(true);
+    const bool onPanel = random.chance(20);
     for (int f = 0; f < 8; ++f) {
         const mkui::Viewport view{0, 0, random.chance(20) ? 500.0f : 1280.0f, 720.0f};
         mkui::FrameInput in;
@@ -188,7 +206,21 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
         in.typing = random.chance(50);
         typed = random.chance(50) ? "a가" : "";
         in.text = &typed;
-        in.backspaces = random.below(3), in.enter = random.chance(10);
+        in.backspaces = random.below(3), in.enter = random.chance(10), in.escape = random.chance(5);
+        composed = random.chance(20) ? "\xED\x95" : random.chance(20) ? "\xED\x95\x9C" : "";
+        if (!composed.empty()) in.composition = &composed, in.compositionCaret = random.below(4);
+        in.shift = random.chance(30), in.tab = static_cast<i32>(random.below(3)) - 1, in.altPressed = random.chance(10);
+        in.stickX = static_cast<f32>(random.below(21)) * 0.1f - 1.0f, in.stickY = static_cast<f32>(random.below(21)) * 0.1f - 1.0f;
+        in.holdDown = random.chance(20), in.pinch = random.chance(10) ? 0.0f : 1.0f;
+        if (onPanel) {
+            const f32 camera[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0}; // looks along z
+            ui.setCamera(camera);
+            mkui::Panel panel;
+            panel.center[2] = static_cast<f32>(random.below(5)) - 1.0f; // also behind the eye
+            panel.curve = static_cast<f32>(random.below(200));
+            ui.drawPanel(screen, panel);
+            in.ray = random.chance(50);
+        }
         ui.update(in, view, random.chance(10) ? 1.0 : 1.0 / 60.0);
         for (const mkui::Quad& q : ui.render()) {
             if (mkui::quadMask(q.flags) <= ui.quadCount()) continue;
@@ -200,6 +232,9 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
     ui.boxes(screen);
     ui.info(screen);
     ui.focusMap(screen);
+    for (const mkui::AccessNode& a : ui.accessTree(screen)) ui.perform(screen, a.id, static_cast<mkui::AccessAction>(random.below(4)));
+    ui.inspect(screen, 0);
+    ui.stats();
     return true;
 }
 
