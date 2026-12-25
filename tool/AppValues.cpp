@@ -678,7 +678,7 @@ std::string takeBackdropFrom(const mkcontract::live::Instance& in, const std::st
     using mkcontract::live::request;
     if (in.kind != "game") return tr("Only a game that runs in a window of its own can give its picture");
     if (request(in, "POST", "ui/hide", "frames=60", 1000).status != 200) return tr("This game's engine is too old to give its picture");
-    const std::string name = "mkui_" + std::to_string(std::filesystem::file_time_type::clock::now().time_since_epoch().count());
+    const std::string name = "mkui_" + std::to_string(static_cast<long long>(std::filesystem::file_time_type::clock::now().time_since_epoch().count()));
     const mkcontract::live::HttpResult r = request(in, "POST", "agent/capture", "name=" + name, 1000);
     mkcontract::Json json;
     if (r.status != 200 || !mkcontract::Json::parse(r.body, json)) return tr("The game gave no picture");

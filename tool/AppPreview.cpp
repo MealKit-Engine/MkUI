@@ -66,7 +66,7 @@ void App::loadBackdrop() {
     const std::filesystem::path path = backdropPath(m_project, m_file, m_everythingOn ? std::string() : m_valueSet);
     std::error_code ec;
     const auto time = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
-    const std::string key = path.empty() ? std::string() : utf8Of(path) + " " + std::to_string(time.time_since_epoch().count());
+    const std::string key = path.empty() ? std::string() : utf8Of(path) + " " + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
     if (key == m_backdrop.key) return;
     m_backdrop.key = key;
     if (m_backdrop.texture) SDL_DestroyTexture(m_backdrop.texture), m_backdrop.texture = nullptr;
