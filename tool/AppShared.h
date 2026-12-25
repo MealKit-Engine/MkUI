@@ -132,6 +132,9 @@ inline bool inputLine(const char* label, std::string& s, ImGuiInputTextFlags fla
     return ImGui::InputText(label, s.data(), s.capacity() + 1, flags | ImGuiInputTextFlags_CallbackResize, stringCallback, &s);
 }
 
+// A curve to drag, a dot that shows it and the easing as text (tool/AppRuntime.cpp). true when it changed the easing
+bool curveEditor(std::string& easing);
+
 inline void folderPicked(void* user, const char* const* list, int) {
     if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
 }

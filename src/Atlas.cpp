@@ -65,6 +65,13 @@ std::vector<u8> extrudeEdges(const std::vector<u8>& rgba, u32 w, u32 h) {
 // row for the next one that fits, and rows that are empty join with the empty rows beside them
 class Shelves {
 public:
+    f32 used() const {
+        u64 pixels = 0;
+        for (const Shelf& s : shelves)
+            for (const Span& span : s.spans)
+                if (span.used) pixels += static_cast<u64>(span.w) * s.height;
+        return static_cast<f32>(static_cast<f64>(pixels) / (static_cast<f64>(kSize) * kSize));
+    }
     void clear() {
         shelves.clear();
         top = 0;
@@ -763,5 +770,6 @@ void Atlas::reloadChanged() {
 
 u32 Atlas::glyphCount() const { return static_cast<u32>(m->glyphs.size()); }
 u32 Atlas::rebuilds() const { return m->rebuilds; }
+f32 Atlas::used(AtlasKind atlas) const { return (atlas == AtlasKind::Glyphs ? m->glyphShelves : m->imageShelves).used(); }
 
 } // namespace mkui

@@ -347,6 +347,13 @@ files the game reads as they are.
 - **Timeline** (beside Problems) edits `animate` blocks of the screen: a track per property, keys that are dragged, added with a double
   click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
   play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
+  The easing lists end in a **curve** with two handles to drag, which writes `bezier(...)`, and a dot that shows how it feels.
+- **Machines** (beside Timeline) shows a `machine` as a picture: its states, the steps between them and the state the preview is in.
+  Dragging from one state to another adds a step; the lists beside it hold the names, the actions and what each step waits for, and the
+  play button of a step sends its action.
+- **Runtime** tells what the runtime makes of the selected node (`System::inspect`): why it is hidden, which layout places it, the states
+  that are blended in, every field it reads and what that reads now. **Speed** has the time of the last 240 frames, what they were made of
+  (`System::stats`) and what is needlessly made again, and **Show overdraw** paints how often each place is drawn over.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
   area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the

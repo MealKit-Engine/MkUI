@@ -536,6 +536,8 @@ void App::frame(double dt) {
         drawProblems();
         drawValues();
         drawTimeline(dt);
+        drawMachines();
+        drawRuntime();
         drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
@@ -573,6 +575,8 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Source", rightBottom);
     ImGui::DockBuilderDockWindow("###Problems", bottom);
     ImGui::DockBuilderDockWindow("###Timeline", bottom);
+    ImGui::DockBuilderDockWindow("###Machines", bottom);
+    ImGui::DockBuilderDockWindow("###Runtime", bottom);
     ImGui::DockBuilderDockWindow("###Preview", center);
     ImGui::DockBuilderDockWindow("###Checks", center);
     ImGui::DockBuilderFinish(dockspace);
@@ -662,6 +666,8 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Preview")),
         window(trn("Checks")),
         window(trn("Timeline")),
+        window(trn("Machines")),
+        window(trn("Runtime")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
@@ -752,7 +758,7 @@ void App::drawMenu() {
         drawSpaceMenu();
         drawEyesMenu();
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");

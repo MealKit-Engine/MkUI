@@ -104,6 +104,19 @@ void App::renderPreview(int width, int height) {
         }
     }
     SDL_SetRenderClipRect(m_renderer, nullptr);
+    if (m_overdraw) { // every quad's box a little brighter than what is there
+        SDL_SetRenderDrawColor(m_renderer, 20, 20, 26, 255);
+        SDL_RenderClear(m_renderer);
+        SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_ADD);
+        SDL_SetRenderDrawColor(m_renderer, 255, 120, 40, 36);
+        for (const Quad& q : quads) {
+            if ((q.flags & kQuadKinds) == kQuadMask) continue;
+            const float x0 = std::max(q.rect[0], q.clip[0]), y0 = std::max(q.rect[1], q.clip[1]);
+            const SDL_FRect box{x0, y0, std::min(q.rect[0] + q.rect[2], q.clip[2]) - x0, std::min(q.rect[1] + q.rect[3], q.clip[3]) - y0};
+            if (box.w > 0.0f && box.h > 0.0f) SDL_RenderFillRect(m_renderer, &box);
+        }
+        SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+    }
     SDL_SetRenderTarget(m_renderer, nullptr);
 }
 
@@ -596,6 +609,7 @@ void App::drawPreview(double dt) {
         if (m_actions.size() > 50) m_actions.erase(m_actions.begin());
     }
     m_ui->render(); // timed here; renderPreview takes the same quads again
+    noteFrame();
     m_uiMs += (static_cast<float>(SDL_GetTicksNS() - begin) * 1e-6f - m_uiMs) * (m_uiMs == 0.0f ? 1.0f : 0.05f);
     renderPreview(res.w, res.h);
     m_focusMap = m_ui->focusMap(m_screen);

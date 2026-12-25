@@ -243,10 +243,12 @@ bool App::timelineKey(AnimationBlock& block) {
     } else changed |= inputLine("##value", k.value) && words(k.value).size() == 1; // a $number
     ImGui::SameLine();
     ImGui::SetNextItemWidth(field * 1.5f);
-    if (ImGui::BeginCombo("##easing", k.easing.empty() ? tr("As the animation") : easingLabel(k.easing))) {
+    if (ImGui::BeginCombo("##easing", k.easing.empty() ? tr("As the animation") : easingLabel(k.easing), ImGuiComboFlags_HeightLargest)) {
         if (ImGui::Selectable(tr("As the animation"), k.easing.empty())) k.easing.clear(), changed = true;
         for (const auto& [e, label] : kEasingChoices)
             if (ImGui::Selectable(tr(label), k.easing == e)) k.easing = e, changed = true;
+        ImGui::SeparatorText(tr("Curve"));
+        changed |= curveEditor(k.easing);
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("How the value gets to this key from the one before"));
@@ -366,9 +368,11 @@ void App::drawTimeline(double dt) {
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(150.0f * d);
-    if (ImGui::BeginCombo("##ease", easingLabel(block.easing))) {
+    if (ImGui::BeginCombo("##ease", easingLabel(block.easing), ImGuiComboFlags_HeightLargest)) {
         for (const auto& [e, label] : kEasingChoices)
             if (ImGui::Selectable(tr(label), block.easing == e || (block.easing.empty() && &label == &kEasingChoices[0].label))) block.easing = e, changed = true;
+        ImGui::SeparatorText(tr("Curve"));
+        changed |= curveEditor(block.easing);
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("For the keys that have none of their own"));

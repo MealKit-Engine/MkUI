@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -349,6 +350,9 @@ struct Screen {
     Viewport part;    // the part of the display it is laid out in
     f32 rootW = 1920, rootH = 1080, scale = 1, originX = 0, originY = 0;
 };
+
+using Clock = std::chrono::steady_clock;
+f32 milliseconds(Clock::time_point from) { return std::chrono::duration<f32, std::milli>(Clock::now() - from).count(); }
 
 struct WorldDraw {
     ScreenId screen;
@@ -1019,6 +1023,8 @@ struct System::Impl {
     f32 viewX = 0, viewY = 0, viewW = 1, viewH = 1;
     f32 viewProj[4][4] = {};
     std::vector<WorldDraw> world;
+    FrameStats stats;
+    u32 rebuildsNow = 0, shapedNow = 0; // counted since the last render ended
     std::vector<PanelCall> panelCalls;
     std::vector<PanelDraw> panels;
     ScreenId panelFocus = kNoScreen;
@@ -2121,6 +2127,7 @@ struct System::Impl {
 
     // dataChanged: the lists are others now (the screen's file and view model are the same): rows that went away may "leave"
     void rebuild(Screen& s, bool dataChanged = false) {
+        ++rebuildsNow;
         const RNode* focused = s.focus >= 0 ? &s.nodes[static_cast<size_t>(s.focus)] : nullptr;
         const NodeKey dragged = drag.screen == s.id && drag.node >= 0 && static_cast<size_t>(drag.node) < s.nodes.size() ? keyOf(s, drag.node) : NodeKey{};
         const NodeKey held = s.pressed >= 0 && static_cast<size_t>(s.pressed) < s.nodes.size() ? keyOf(s, s.pressed) : NodeKey{};
@@ -2230,6 +2237,7 @@ struct System::Impl {
 
     // wrapWidth, maxHeight: along the lines and across them (vertical writing: height and width)
     void shapeText(Screen& s, i32 index, f32 wrapWidth, f32 maxHeight) {
+        ++shapedNow;
         RNode& n = s.nodes[static_cast<size_t>(index)];
         const Node& d = s.doc.nodes[n.src];
         f32 size = 0.0f;
@@ -6332,6 +6340,7 @@ void System::setPlayer(ScreenId screen, i32 player, const Viewport* part) {
 }
 
 void System::update(const FrameInput* players, u32 count, const Viewport& viewport, f64 dt) {
+    const Clock::time_point began = Clock::now();
     static const FrameInput kNothing;
     if (!players || !count) players = &kNothing, count = 1;
     m->viewX = viewport.x;
@@ -6355,6 +6364,7 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
         if (!s.worldTemplate) s.panel = false;
     m->announcements.clear();
     if (m->reader) m->announce();
+    m->stats.updateMs = milliseconds(began);
 }
 
 const std::vector<Action>& System::actions() const { return m->actions; }
@@ -6388,6 +6398,7 @@ bool System::pixelRay(f32 x, f32 y, f32 origin[3], f32 direction[3]) const { ret
 void System::setPanelFocus(ScreenId screen) { m->panelFocus = screen; }
 
 const std::vector<Quad>& System::render() {
+    const Clock::time_point began = Clock::now();
     std::vector<Screen*>& order = m->order;
     order.clear();
     for (Screen& s : m->screens) order.push_back(&s);
@@ -6527,6 +6538,19 @@ const std::vector<Quad>& System::render() {
     }
     m->quadsWhole = m->vision == ColorVision::Normal; // a row that leaves is drawn from them
     m->lastQuadCount = static_cast<u32>(m->quads.size());
+    FrameStats& t = m->stats;
+    t.screens = t.nodes = t.visibleNodes = 0;
+    for (const Screen* s : order) {
+        if (s->worldTemplate && !s->panel) continue;
+        ++t.screens, t.nodes += static_cast<u32>(s->nodes.size());
+        for (const RNode& n : s->nodes) t.visibleNodes += n.visible;
+    }
+    t.quads = m->lastQuadCount, t.masks = static_cast<u32>(m->masks.size()), t.panels = static_cast<u32>(m->panels.size());
+    for (const PanelDraw& p : m->panels) t.quads += static_cast<u32>(p.quads.size());
+    t.rebuilds = std::exchange(m->rebuildsNow, 0u), t.textsShaped = std::exchange(m->shapedNow, 0u);
+    t.atlasRestarts = m->atlas.rebuilds();
+    t.glyphAtlas = m->atlas.used(AtlasKind::Glyphs), t.imageAtlas = m->atlas.used(AtlasKind::Images);
+    t.renderMs = milliseconds(began);
     return m->quads;
 }
 
@@ -6583,6 +6607,90 @@ std::vector<NodeBox> System::boxes(ScreenId screen) const {
             b.disabled = n.disabled || (n.parent >= 0 && out[static_cast<size_t>(n.parent)].disabled); // parents come first
             out.push_back(std::move(b));
         }
+    return out;
+}
+
+const FrameStats& System::stats() const { return m->stats; }
+
+std::vector<std::pair<std::string, std::string>> System::inspect(ScreenId screen, u32 box) const {
+    std::vector<std::pair<std::string, std::string>> out;
+    Screen* s = m->find(screen);
+    if (!s || box >= s->nodes.size()) return out;
+    const RNode& n = s->nodes[box];
+    const Node& d = s->doc.nodes[n.src];
+    const auto written = [](f32 v) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%g", std::round(static_cast<f64>(v) * 100.0) / 100.0);
+        return std::string(text);
+    };
+    const auto add = [&](std::string what, std::string value) { out.emplace_back(std::move(what), std::move(value)); };
+    const auto nameOf = [&](i32 i) { return s->doc.nodes[s->nodes[static_cast<size_t>(i)].src].name; };
+
+    if (!n.visible) { // the outermost one that isn't there takes the others along
+        i32 top = static_cast<i32>(box);
+        for (i32 p = n.parent; p >= 0; p = s->nodes[static_cast<size_t>(p)].parent)
+            if (!s->nodes[static_cast<size_t>(p)].visible) top = p;
+        const RNode& tn = s->nodes[static_cast<size_t>(top)];
+        const Node& td = s->doc.nodes[tn.src];
+        std::string why = td.hidden                            ? "hidden"
+                          : s->isTip[tn.src]                   ? (td.popup ? "a popup that isn't open" : "only shown as a tooltip or popup")
+                          : !td.visibleField.empty()           ? "visible " + td.visibleField
+                          : td.hasVisibleWhen                  ? "visible {" + td.visibleWhen.field + "} ..."
+                                                               : "nothing shows it";
+        add("hidden", top == static_cast<i32>(box) ? why : nameOf(top) + ": " + why);
+    }
+    static constexpr const char* kModes[] = {"", "hug ", "fill "};
+    add("size", kModes[static_cast<size_t>(d.wMode)] + written(n.rect.w) + " x " + kModes[static_cast<size_t>(d.hMode)] + written(n.rect.h));
+    add("place", written(n.rect.x) + ", " + written(n.rect.y) + (n.parent >= 0 && s->doc.nodes[s->nodes[static_cast<size_t>(n.parent)].src].layout != LayoutKind::None && !d.absolute ? " by the layout of " + nameOf(n.parent) : std::string()));
+    if (n.listIndex >= 0) add("row", std::to_string(n.listIndex));
+    std::string states;
+    static constexpr const char* kStates[] = {"", "hover", "pressed", "focus", "disabled", "checked", "show", "hide", "dragged", "drop", "when 1", "when 2", "when 3", "when 4", "invalid"};
+    static_assert(std::size(kStates) == static_cast<size_t>(State::Count));
+    if (s->stateIndex[n.src] >= 0)
+        for (size_t i = 1; i < static_cast<size_t>(State::Count); ++i)
+            if (n.mix[i] > 0.0f) states += (states.empty() ? "" : ", ") + std::string(kStates[i]) + (n.mix[i] < 1.0f ? " " + written(n.mix[i] * 100.0f) + "%" : "");
+    if (!states.empty()) add("state", states);
+    if (n.disabled) add("disabled", d.disabledField.empty() ? "yes" : d.disabledField);
+    if (s->focus == static_cast<i32>(box)) add("focus", "yes");
+    if (!n.playing.empty()) add("animation", n.playing + " at " + written(n.animTime) + " s");
+    if (d.widget == WidgetKind::Scroll) add("scroll", written(n.scroll) + " of " + written(std::max(0.0f, n.contentExtent - (d.scrollHorizontal ? n.rect.w : n.rect.h))));
+    if (d.kind == NodeKind::Text) {
+        add("text", n.text);
+        if (n.shaped.truncated) add("cut", "not all of the text fits");
+        std::string sizes;
+        for (const TextRun& r : n.shaped.runs)
+            if (const std::string size = written(r.size); sizes.find(size) == std::string::npos) sizes += (sizes.empty() ? "" : ", ") + size;
+        if (!sizes.empty()) add("letters", sizes);
+    }
+    // Every field it reads
+    std::vector<std::string> fields;
+    const auto field = [&](std::string path) {
+        if (!path.empty() && path[0] == '!') path.erase(0, 1);
+        if (!path.empty() && std::find(fields.begin(), fields.end(), path) == fields.end()) fields.push_back(std::move(path));
+    };
+    for (const std::string* f : {&d.visibleField, &d.disabledField, &d.widthRatioField, &d.colorField, &d.scaleField, &d.offsetXField, &d.offsetYField, &d.opacityField, &d.brightnessField,
+                                 &d.gradientField, &d.fontSizeField, &d.outlineField, &d.outlineColorField, &d.squeezeField, &d.skewField, &d.turnField, &d.sweepField, &d.imageField,
+                                 &d.field, &d.fieldY, &d.pageField, &d.indentField, &d.dragField, &d.view.sortField, &d.view.sortDownField, &d.view.sameField, &d.view.searchField})
+        field(*f);
+    if (d.hasVisibleWhen) field(d.visibleWhen.field);
+    for (const WhenRule& w : d.whens) field(w.field);
+    field(d.pick.field);
+    const std::string& content = d.textKey.empty() ? d.textContent : m->host.text(d.textKey);
+    for (size_t at = content.find('{'); at != std::string::npos; at = content.find('{', at + 1)) {
+        const size_t end = content.find_first_of("}:|", at);
+        if (end == std::string::npos) break;
+        field(content.substr(at + 1, end - at - 1));
+    }
+    for (const std::string& path : fields) {
+        Value v;
+        std::string value = "not there";
+        if (m->resolve(*s, n, path, v)) {
+            value.clear();
+            if (v.kind == ValueKind::Array) value = std::to_string(v.count) + " places";
+            else appendValue(value, v, {}, m->binder, m->locale);
+        }
+        add("field " + path, value);
+    }
     return out;
 }
 

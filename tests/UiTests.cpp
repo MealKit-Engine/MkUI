@@ -3151,7 +3151,53 @@ void testTags() {
 }
 
 
+void testMachineSource() {
+    std::string text = "@format ui 1\nmachine door\n  # how it opens\n  state closed\n  state open opened\n  go closed open on use\n  go open closed after 2\nend\n# the hall\nboard t 100 100\nend\n";
+    std::vector<mkui::MachineBlock> all = mkui::machineBlocks(text);
+    check(all.size() == 1 && all[0].name == "door" && all[0].line == 2 && all[0].plain, "a machine is read");
+    check(all[0].states.size() == 2 && all[0].states[1].action == "opened" && all[0].steps.size() == 2 && all[0].steps[1].how == "after" && all[0].steps[1].what == "2", "with its states and steps");
+    mkui::renameState(all[0], 1, "wide");
+    all[0].steps.push_back({"any", "closed", "when", "{hp} < 1"});
+    check(mkui::setMachine(text, all[0]) == 2 && text.find("  # how it opens\n") != std::string::npos && text.find("  go closed wide on use\n  go wide closed after 2\n  go any closed when {hp} < 1\nend\n") != std::string::npos, "written back, its comment kept");
+    mkui::MachineBlock fresh;
+    fresh.name = "lamp";
+    fresh.states = {{"off", ""}, {"on", ""}};
+    check(mkui::setMachine(text, fresh) == 10 && text.find("end\nmachine lamp\n  state off\n  state on\nend\n# the hall\nboard") != std::string::npos, "a new one goes above the board and its comment");
+    check(mkui::machineBlocks(text).size() == 2 && mkui::removeMachine(text, 2) && mkui::machineBlocks(text).size() == 1 && !mkui::removeMachine(text, 1), "removed");
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument(text, "ui/t.ui", doc, host, nullptr);
+    check(doc.errors.empty() && doc.machines.size() == 1, "what is written can be read");
+}
+
+void testInspect() {
+    Bench b;
+    b.vm.set("hp", 7), b.vm.set("shown", false);
+    b.open("@format ui 1\nboard t 1000 500\n  frame side\n    size 100 100\n    visible shown\n    text inside\n      content x\n    end\n  end\n  frame row\n    layout row\n    size hug 40\n    text life\n      content {hp} of {most}\n      fontSize 20\n    end\n  end\nend\n");
+    b.frame();
+    const std::vector<mkui::NodeBox> boxes = b.ui.boxes(b.screen);
+    const auto of = [&](const char* node, const char* what) {
+        for (size_t i = 0; i < boxes.size(); ++i)
+            if (boxes[i].name == node)
+                for (const auto& [name, value] : b.ui.inspect(b.screen, static_cast<mkui::u32>(i)))
+                    if (name == what) return value;
+        return std::string("-");
+    };
+    check(of("side", "hidden") == "visible shown" && of("inside", "hidden") == "side: visible shown", "why a node isn't there");
+    check(of("life", "field hp") == "7" && of("life", "field most") == "not there", "what it reads");
+    check(of("life", "place").find("by the layout of row") != std::string::npos && of("row", "size").rfind("hug ", 0) == 0, "who places it");
+    check(b.ui.inspect(b.screen, 999).empty(), "no such box");
+    const mkui::FrameStats& s = b.ui.stats();
+    check(s.screens == 1 && s.nodes == 5 && s.visibleNodes == 3 && s.rebuilds == 0 && s.textsShaped == 0, "a steady frame makes nothing");
+    b.vm.set("hp", 8);
+    b.frame();
+    check(s.textsShaped == 1, "a changed text is laid out once");
+}
+
+
 int main() {
+    testMachineSource();
+    testInspect();
     testPanels();
     testTags();
     testAccessTree();

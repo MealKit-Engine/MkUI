@@ -17,6 +17,7 @@
 namespace mkui {
 
 class Host;
+enum class AtlasKind : u8; // Host.h
 
 // For keys of pictures the runtime draws itself (Atlas::made)
 inline u64 hashBytes(const void* data, size_t size, u64 seed = 14695981039346656037ull) {
@@ -96,6 +97,7 @@ public:
     u32 glyphCount() const;
     // Counts atlas restarts (image atlas cleared, glyphs rebaked). Atlas coordinates handed out before a change are stale.
     u32 rebuilds() const;
+    f32 used(AtlasKind atlas) const; // the share of it that holds something
 
 private:
     struct Impl;

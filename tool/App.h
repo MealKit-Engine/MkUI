@@ -219,6 +219,26 @@ private:
         bool picked = false, dragging = false;
         char fresh[48] = {};
     } m_timeline;
+    // Runtime and Machines panels (tool/AppRuntime.cpp)
+    static constexpr int kCostFrames = 240;
+    struct {
+        float update[kCostFrames] = {}, render[kCostFrames] = {}; // milliseconds, a ring
+        int next = 0, count = 0;
+        int rebuildRun = 0, shapeRun = 0; // frames in a row
+        int row = 0;                      // of the selected node, in a list
+        bool shown = false;               // Speed instead of Node
+    } m_costs;
+    bool m_overdraw = false;
+    void noteFrame();
+    void drawRuntime();
+    void drawCosts();
+    struct {
+        std::string name, state; // the one shown, the picked state
+    } m_machine;
+    void drawMachines();
+    bool machineGraph(MachineBlock& block, const std::string& now); // now: the state the preview is in
+    bool machineLines(MachineBlock& block);
+    void machineWrite(const MachineBlock& block);
     mkkit::Shell m_shell;
     bool m_treeFocused = false, m_previewHovered = false; // where Delete and F act
     const char* m_treeCommand = nullptr; // picked in a tree row's right-click menu

@@ -23,7 +23,7 @@ set(MKKIT_IMGUI_TARGET mkui_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkUI WIN32 main.cpp App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp Checks.h Checks.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
+add_executable(MkUI WIN32 main.cpp App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp Checks.h Checks.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
 target_link_libraries(MkUI PRIVATE mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
     target_link_libraries(MkUI PRIVATE ws2_32) # Penpot plugin server sockets

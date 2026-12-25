@@ -160,6 +160,17 @@ struct NodeBox {
     bool disabled = false; // it or a node around it is a disabled widget
 };
 
+// What the last update and render did, for a profiler
+struct FrameStats {
+    f32 updateMs = 0, renderMs = 0; // render lays out too
+    u32 screens = 0, nodes = 0, visibleNodes = 0;
+    u32 quads = 0, masks = 0, panels = 0;
+    u32 rebuilds = 0;     // screens whose nodes were made anew: a list got rows or lost some, a file changed
+    u32 textsShaped = 0;  // texts that were broken into lines again
+    u32 atlasRestarts = 0; // since the start: one frame needed more than an atlas holds
+    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1
+};
+
 // Where keyboard/gamepad focus can go on a screen, for an editor and tests
 struct FocusStop {
     std::string name;
@@ -308,6 +319,10 @@ public:
     std::vector<ScreenId> screens() const; // open screens (editor: the game's screens while playing), world templates included
     Model model(ScreenId screen) const;    // the bound view model (empty if none)
     std::vector<NodeBox> boxes(ScreenId screen) const;
+    // Tools: what the runtime knows about a box (index in boxes()), as rows of a name and a value: "hidden" why, "state" what is blended in,
+    // "size", "field hp" and what it reads now, "animation" ...
+    std::vector<std::pair<std::string, std::string>> inspect(ScreenId screen, u32 box) const;
+    const FrameStats& stats() const;
     // Editor: show this .ui text instead of the screen's file (unsaved edits); nullptr goes back to the file
     void setDraft(ScreenId screen, const std::string* text);
     // Editor preview: this Document node shows this state as if it were real (node < 0: none)
