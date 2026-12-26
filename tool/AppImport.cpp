@@ -1,5 +1,7 @@
 #include "AppShared.h"
 
+#include <mkcontract/Files.h>
+
 #include "mkui/Import.h"
 
 #include <SDL3/SDL.h>
@@ -47,10 +49,7 @@ std::string App::writeImported(const ImportedNode& frame, const std::string& wan
     for (int i = 2; std::filesystem::exists(m_host.assets / pathOf("ui/" + name + ".ui"), ec); ++i) name = base + std::to_string(i);
     const std::string asset = "ui/" + name + ".ui";
     std::filesystem::create_directories(m_host.assets / "ui", ec);
-    std::ofstream out(m_host.assets / pathOf(asset), std::ios::binary);
-    out << screenText(frame, name);
-    out.close();
-    if (!out) {
+    if (!mkcontract::writeFile(mkcontract::utf8Of(m_host.assets / pathOf(asset)), screenText(frame, name))) {
         notify(trf("Cannot write %s", asset.c_str()), true);
         return {};
     }

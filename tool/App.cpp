@@ -1,6 +1,8 @@
 // MkUI window: designer host, setup, files, undo, commands, menus, Files and Tree panels.
 #include "AppShared.h"
 
+#include <mkcontract/Files.h>
+
 namespace mkui::tool {
 
 // ---------------------------------------------------------------- Host
@@ -331,8 +333,9 @@ void App::startPenpot() {
         const std::string url = m_penpot.pluginUrl();
         const size_t a = url.find('/', 8) + 1;
         lines.push_back(url.substr(a, url.find('/', a) - a) + " " + m_project);
-        std::ofstream out(tokens, std::ios::binary);
-        for (const std::string& l : lines) out << l << '\n';
+        std::string text;
+        for (const std::string& l : lines) text += l + '\n';
+        mkcontract::writeFile(mkcontract::utf8Of(tokens), text);
     }
 }
 
@@ -392,13 +395,9 @@ bool App::save() {
 
 bool App::saveScreen() {
     if (m_file.empty()) return false;
-    {
-        std::ofstream out(m_host.assets / pathOf(m_file), std::ios::binary);
-        out << m_text;
-        if (!out) {
-            notify(trf("Cannot write %s", m_file.c_str()), true);
-            return false;
-        }
+    if (!mkcontract::writeFile(mkcontract::utf8Of(m_host.assets / pathOf(m_file)), m_text)) {
+        notify(trf("Cannot write %s", m_file.c_str()), true);
+        return false;
     }
     m_savedText = m_text;
     std::error_code ec;
@@ -523,7 +522,7 @@ void App::frame(double dt) {
         m_filesTime = m_time;
         if (screenFiles() != m_files) scanFiles();
     }
-    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
 
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 

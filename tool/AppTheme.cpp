@@ -1,6 +1,8 @@
 // MkUI window: the Theme panel (assets/ui/theme.ui: colors, numbers, shadows, styles, and where each is used) and --theme-check.
 #include "AppShared.h"
 
+#include <mkcontract/Files.h>
+
 #include <set>
 
 namespace mkui::tool {
@@ -66,13 +68,9 @@ bool App::saveTheme() {
     const std::filesystem::path path = m_host.assets / pathOf(kThemeFile);
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    {
-        std::ofstream out(path, std::ios::binary);
-        out << m_themeText;
-        if (!out) {
-            notify(trf("Cannot write %s", kThemeFile), true);
-            return false;
-        }
+    if (!mkcontract::writeFile(mkcontract::utf8Of(path), m_themeText)) {
+        notify(trf("Cannot write %s", kThemeFile), true);
+        return false;
     }
     m_themeSaved = m_themeText;
     m_themeTime = std::filesystem::last_write_time(path, ec);
@@ -239,10 +237,7 @@ bool App::renameTheme(ThemeKind kind, const std::string& from, const std::string
         files.push_back(std::move(f));
     }
     const auto writeText = [this](const std::string& name, const std::string& text) {
-        std::ofstream out(m_host.assets / pathOf(name), std::ios::binary);
-        out << text;
-        out.close();
-        return !out.fail();
+        return mkcontract::writeFile(mkcontract::utf8Of(m_host.assets / pathOf(name)), text);
     };
     for (size_t i = 0; i < files.size(); ++i) {
         if (writeText(files[i].name, files[i].after)) continue;

@@ -1,6 +1,8 @@
 // Checks of a project's screens without a window: cut texts, text size and contrast, approved pictures.
 #include "Checks.h"
 
+#include <mkcontract/Files.h>
+
 #include "AppShared.h"
 
 namespace mkui::tool {
@@ -47,13 +49,12 @@ bool writeRules(const std::string& project, const CheckRules& rules) {
     const std::filesystem::path p = rulesPath(project);
     std::error_code ec;
     std::filesystem::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary);
+    std::ostringstream out;
     out << "# What MkUI's checks ask of the screens (sizes in pixels on a 1920 x 1080 screen, contrast as WCAG counts it), not shipped\n";
     out << "minSize " << num(rules.text.minSize) << "\ncontrast " << num(rules.text.contrast) << "\nlargeSize " << num(rules.text.largeSize)
         << "\nlargeContrast " << num(rules.text.largeContrast) << "\n";
     for (const CheckRules::Allowed& a : rules.allowed) out << "allow " << a.file << " " << a.node << " " << kIssueNames[static_cast<size_t>(a.issue)] << "\n";
-    out.close();
-    return static_cast<bool>(out);
+    return mkcontract::writeFile(mkcontract::utf8Of(p), out.str());
 }
 
 // ---------------------------------------------------------------- One view

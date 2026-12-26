@@ -3,6 +3,8 @@
 #include "AppShared.h"
 #include "Checks.h"
 
+#include <mkcontract/Files.h>
+
 #include <atomic>
 #include <set>
 #include <thread>
@@ -102,10 +104,7 @@ void App::saveFlow() {
     const std::filesystem::path path = pathOf(m_project) / "art" / "ui" / "flow.txt";
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary);
-    out << writeFlow(m_flow);
-    out.close();
-    if (!out) notify(trf("Cannot write %s", "art/ui/flow.txt"), true);
+    if (!mkcontract::writeFile(mkcontract::utf8Of(path), writeFlow(m_flow))) notify(trf("Cannot write %s", "art/ui/flow.txt"), true);
     m_flowStamp = timeOf(path);
 }
 

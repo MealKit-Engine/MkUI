@@ -2,6 +2,8 @@
 #include "AppShared.h"
 #include "Checks.h"
 
+#include <mkcontract/Files.h>
+
 #include <utility>
 
 namespace mkui::tool {
@@ -265,7 +267,7 @@ Values readValues(const std::filesystem::path& path) {
     std::string text;
     if (!readText(path, text)) return values;
     std::istringstream in(text);
-    bool pairs = false; // "path value" lines, as the MealKit editor wrote them before MkUI
+    bool pairs = false; // "path value" lines, as MkEditor wrote them before MkUI
     for (std::string line; std::getline(in, line);) {
         line = trim(line);
         if (line.rfind("@format uivalues", 0) == 0) pairs = true;
@@ -284,7 +286,7 @@ Values readValues(const std::filesystem::path& path) {
 bool writeValues(const std::filesystem::path& path, const std::string& uiFile, const Values& values) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary);
+    std::ostringstream out;
     out << "# Preview values for MkUI Designer (" << uiFile << "), not shipped\n";
     for (const auto& [key, v] : values) {
         out << key << " = ";
@@ -293,8 +295,7 @@ bool writeValues(const std::filesystem::path& path, const std::string& uiFile, c
             else if (c != '\r') out << c;
         out << "\n";
     }
-    out.close();
-    return static_cast<bool>(out);
+    return mkcontract::writeFile(mkcontract::utf8Of(path), out.str());
 }
 
 int focusCheck(const std::string& project, const std::string& only) {
