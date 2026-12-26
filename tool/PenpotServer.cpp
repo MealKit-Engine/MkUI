@@ -444,7 +444,7 @@ PenpotServer::Response PenpotServer::importFiles(const std::string& body) {
         std::istringstream hs(header);
         for (std::string w; hs >> w;) words.push_back(w);
         const unsigned long long size = words.size() >= 3 ? std::strtoull(words[2].c_str(), nullptr, 10) : 0;
-        if (words.size() < 3 || pos + size > body.size()) {
+        if (words.size() < 3 || size > body.size() - pos) {
             errors.push_back("bad entry: " + header);
             break;
         }
