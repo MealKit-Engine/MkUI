@@ -1,6 +1,8 @@
 // MkUI window: widget Library, components and screens.
 #include "AppShared.h"
 
+#include <mkcontract/Files.h>
+
 namespace mkui::tool {
 namespace {
 
@@ -127,15 +129,12 @@ bool App::makeComponent(const std::string& name) {
         return false;
     }
     std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream out(file, std::ios::binary);
-    out << writeSource(component);
-    if (!out) {
+    if (!mkcontract::writeFile(mkcontract::utf8Of(file), writeSource(component))) {
         notify(trf("Cannot write %s", asset.c_str()), true);
         m_text = before;
         textChanged();
         return false;
     }
-    out.close();
     pushUndo(before);
     sourceEdited();
     scanFiles();
@@ -155,13 +154,10 @@ bool App::newScreen(const std::string& name) {
         notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
-    std::ofstream out(file, std::ios::binary);
-    out << "# MkUI screen: " << name << "\n@format ui 1\nboard " << name << " 1920 1080\n";
-    if (!out) {
+    if (!mkcontract::writeFile(mkcontract::utf8Of(file), "# MkUI screen: " + name + "\n@format ui 1\nboard " + name + " 1920 1080\n")) {
         notify(trf("Cannot write %s", asset.c_str()), true);
         return false;
     }
-    out.close();
     scanFiles();
     return openFile(asset);
 }

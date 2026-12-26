@@ -195,7 +195,7 @@ MkUI --image-check --approve --project <project folder>   # what the screens loo
 picture is listed and doesn't fail.
 
 The preview is close to the engine's SDF look but not the same (linear shadow falloff, image brightness not applied, a
-fixed glyph edge). The MealKit editor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
+fixed glyph edge). MkEditor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
 `build/<os>/bin`) are in `%LOCALAPPDATA%\MealKit\tools\ui\`, or with `--tool-path build/<os>/bin`. `-DMKUI_BUILD_TOOL=OFF` skips it.
 
 

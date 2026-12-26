@@ -2,6 +2,8 @@
 #include "AppShared.h"
 #include "Checks.h"
 
+#include <mkcontract/Files.h>
+
 #include <utility>
 
 namespace mkui::tool {
@@ -173,7 +175,7 @@ Values readValues(const std::filesystem::path& path) {
     std::string text;
     if (!readText(path, text)) return values;
     std::istringstream in(text);
-    bool pairs = false; // "path value" lines, as the MealKit editor wrote them before MkUI
+    bool pairs = false; // "path value" lines, as MkEditor wrote them before MkUI
     for (std::string line; std::getline(in, line);) {
         line = trim(line);
         if (line.rfind("@format uivalues", 0) == 0) pairs = true;
@@ -317,11 +319,9 @@ void App::saveValues() {
     const std::filesystem::path p = valuesPath(m_project, m_file, m_valueSet);
     std::error_code ec;
     std::filesystem::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary);
-    out << "# Preview values for MkUI Designer (" << m_file << "), not shipped\n";
-    for (const auto& [key, v] : m_values) out << key << " = " << v << "\n";
-    out.close();
-    if (!out) notify(trf("Cannot write %s", utf8Of(p).c_str()), true);
+    std::string text = "# Preview values for MkUI Designer (" + m_file + "), not shipped\n";
+    for (const auto& [key, v] : m_values) text += key + " = " + v + "\n";
+    if (!mkcontract::writeFile(mkcontract::utf8Of(p), text)) notify(trf("Cannot write %s", utf8Of(p).c_str()), true);
     m_valueSets = valueSetsOf(m_project, m_file);
 }
 

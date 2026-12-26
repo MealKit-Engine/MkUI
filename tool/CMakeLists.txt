@@ -1,6 +1,6 @@
 # MkUI Designer (exe MkUI): SDL3 window + Dear ImGui (docking) + the mkui runtime, drawn with mkui::tessellate on SDL_Renderer.
 # Build output goes to <build folder>/bin/ with the executable and the manifest mealkit-tool.txt together → put that folder in
-# %LOCALAPPDATA%\MealKit\tools\ui\, or open the MealKit editor with --tool-path <build folder>/bin and it appears in the [Tools] menu.
+# %LOCALAPPDATA%\MealKit\tools\ui\, or open MkEditor with --tool-path <build folder>/bin and it appears in the [Tools] menu.
 
 # SDL3 (static, without tests/examples)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)

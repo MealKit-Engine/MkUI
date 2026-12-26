@@ -154,7 +154,7 @@ struct Widget {
     const char* text; // the node as .ui lines
 };
 
-// Same widgets as the MealKit editor's library. Plain colors (not $tokens) so any theme takes them; field and action names are
+// Same widgets as MkEditor's library. Plain colors (not $tokens) so any theme takes them; field and action names are
 // placeholders (a missing field shows under Problems once a view model is bound)
 inline const Widget kWidgets[] = {
     {trn("Panel"), trn("A box that lines its children up in a column (padding, gap, rounded corners)"),

@@ -1,5 +1,7 @@
 #include "PenpotServer.h"
 
+#include <mkcontract/Files.h>
+
 #include <mkcontract/Json.h>
 
 #include <algorithm>
@@ -66,9 +68,7 @@ bool readFile(const fs::path& p, std::string& out) {
 bool writeFile(const fs::path& p, const std::string& data) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary);
-    out << data;
-    return static_cast<bool>(out);
+    return mkcontract::writeFile(mkcontract::utf8Of(p), data);
 }
 
 std::vector<std::string> listFiles(const fs::path& dir, const char* ext) {
