@@ -1,5 +1,6 @@
 // MkUI window: Inspector, Properties, Source text, Problems, unsaved dialog.
 #include "AppShared.h"
+#include <mkcontract/Files.h>
 #include <mkkit/Style.h>
 
 namespace mkui::tool {
@@ -643,6 +644,41 @@ void App::drawProblems() {
 }
 
 // Before a quit, another file or another project: nothing is saved or dropped without the answer
+void App::keepUnsaved() {
+    const bool ok = m_recovery.update(m_time, [this] {
+        std::vector<mkkit::RecoveryFile> files;
+        if (!m_file.empty() && m_text != m_savedText) files.push_back({"assets/" + m_file, m_text});
+        if (themeDirty()) files.push_back({std::string("assets/") + kThemeFile, m_themeText});
+        return files;
+    });
+    if (!ok) m_notices.warn(mkkit::recoveryWriteProblem());
+    if (mkkit::recoveryDialog(m_recovery, iconFont) != mkkit::RecoveryAnswer::Recover) return;
+    const std::string assets = "assets/", theme = assets + kThemeFile;
+    const std::vector<mkkit::RecoveryFile> files = m_recovery.take();
+    for (const mkkit::RecoveryFile& f : files) { // the screen first: opening it starts a new undo history
+        if (f.path == theme || f.path.rfind(assets, 0) != 0) continue;
+        const std::string file = f.path.substr(assets.size());
+        std::string onDisk;
+        if (!m_host.readFile(file, onDisk)) { // the screen is gone: the recovered text is all there is
+            if (!mkcontract::writeFile(mkcontract::utf8Of(m_host.assets / pathOf(file)), f.text)) {
+                notify(trf("Cannot write %s", file.c_str()), true);
+                continue;
+            }
+            scanFiles();
+        }
+        if (!openFile(file)) continue;
+        snapshot();
+        m_text = m_lastSnapshot = f.text;
+        textChanged();
+    }
+    for (const mkkit::RecoveryFile& f : files) {
+        if (f.path != theme) continue;
+        snapshot();
+        m_themeText = f.text;
+        themeEdited();
+    }
+}
+
 void App::drawUnsavedDialog() {
     if (m_pendingAction == 0) return;
     const auto proceed = [this] {

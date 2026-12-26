@@ -15,6 +15,7 @@
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
+#include <mkkit/Recovery.h>
 #include <mkkit/UndoStack.h>
 
 #include <mkcontract/Client.h>
@@ -259,6 +260,7 @@ private:
     void valueSetCombo(const char* id);
     std::vector<std::string> otherWarnings() const; // log lines Problems doesn't show in another form
     void drawUnsavedDialog();
+    void keepUnsaved(); // for a crash, and the question about what one left (mkkit/Recovery.h)
     void layoutDocks(unsigned dockspace);
 
     void renderPreview(int width, int height);
@@ -315,6 +317,8 @@ private:
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
     mkkit::ProjectIcons m_icons;
+    mkkit::Recovery m_recovery;
+    std::string m_userDir;
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     std::vector<std::string> m_files; // "ui/menu.ui", "ui/components/x.ui"
     std::vector<std::string> m_languages;

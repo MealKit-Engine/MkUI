@@ -168,6 +168,7 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_renderer = renderer;
     m_remember = !userDir.empty();
+    m_userDir = userDir;
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
     m_picker.iconFont = iconFont;
@@ -191,6 +192,7 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
 }
 
 void App::shutdown() {
+    m_recovery.close();
     closeChecks();
     m_icons.clear();
     m_penpot.stop();
@@ -269,6 +271,7 @@ bool App::openProject(const std::string& dir) {
     m_ui = std::make_unique<System>(m_host, valueBinder());
     scanFiles();
     startPenpot();
+    m_recovery.open(m_userDir, m_project);
     return true;
 }
 
@@ -528,6 +531,7 @@ void App::frame(double dt) {
         drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
+    if (!m_project.empty()) keepUnsaved();
     drawUnsavedDialog();
     drawNameDialog();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
