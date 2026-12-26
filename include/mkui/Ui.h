@@ -1,6 +1,8 @@
 #pragma once
 
+#include "mkui/Access.h"
 #include "mkui/Host.h"
+#include "mkui/Locale.h"
 #include "mkui/Types.h"
 
 #include <string>
@@ -28,9 +30,19 @@ struct Action {
     std::string dragNode;
     i32 dragIndex = -1;
     ScreenId dragScreen = kNoScreen;
+    f32 value = 0.0f; // "gesture pinch": how the fingers' distance changed (1 = not)
+    i32 player = 0;   // whose input fired it (System::update with several players)
 };
 
 enum class State : u8; // mkui/Document.h
+
+// A key that edits text, in the order pressed
+struct TextKey {
+    enum class Kind : u8 { Left, Right, Up, Down, Home, End, Backspace, Delete, SelectAll, Copy, Cut, Paste, Undo, Redo };
+    Kind kind = Kind::Left;
+    bool select = false; // Shift: moves the caret and keeps the other end of the selection
+    bool word = false;   // Ctrl (macOS: Option): a word at a time; Home and End: the whole text
+};
 
 struct FrameInput {
     bool mouse = false; // mouse values below are valid (the game may have taken the mouse)
@@ -45,6 +57,21 @@ struct FrameInput {
     bool navigation = false; // ui.* actions below are valid (keyboard/gamepad)
     bool up = false, down = false, left = false, right = false, confirm = false, back = false;
     bool pick = false; // picks up the focused "drag" node when confirm already does something else on it (it is a button)
+    bool holdUp = false, holdDown = false, holdLeft = false, holdRight = false; // still held: the focus goes on after a moment
+    // Text inputs, with typing
+    const TextKey* textKeys = nullptr; // besides `backspaces`; done after `text`
+    u32 textKeyCount = 0;
+    const std::string* composition = nullptr; // what an input method is still composing (Hangul, Kana, Pinyin): shown underlined at the caret
+    u32 compositionCaret = 0xFFFFFFFFu;       // characters before the caret in it (more than it has: at its end)
+    bool shift = false; // a click extends the selection, Enter starts a line in a "multiline submit" input
+    i32 tab = 0;        // Tab: 1 goes to the next widget, -1 (Shift+Tab) to the one before. Also without typing
+    bool altPressed = false; // right mouse button ("gesture alt")
+    f32 stickX = 0.0f, stickY = 0.0f; // with navigation: a stick, -1 to 1 (right, down), for "radialPick" frames
+    // A pointer in the world (a motion controller, the middle of the screen in first person) for panels drawn with drawPanel. mouseDown,
+    // mousePressed and wheel are its button too. Without it the mouse points at panels where no screen is in front (setCamera)
+    bool ray = false;
+    f32 rayOrigin[3] = {}, rayDirection[3] = {0.0f, 0.0f, 1.0f};
+    f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
 struct Viewport {
@@ -62,7 +89,8 @@ struct Quad {
     u32 color0 = 0;                           // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
     // shapes: border colour; glyphs: outline colour (with strokeWidth: screen px outside the edge); images with kQuadLinear:
-    // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness)
+    // the gradient's end colour (the texel is multiplied by color0 → strokeColor along `gradient`; color1 stays brightness).
+    // Glyphs with kQuadLinear go from color0 to color1 along `gradient`, over their own box
     u32 strokeColor = 0;
     u32 flags = 0; // kQuadShape/Image/Glyph/Shadow | kQuadInvert | kQuadLinear/kQuadRadial | mask (kQuadMaskShift)
     f32 strokeWidth = 0.0f;
@@ -76,6 +104,17 @@ inline constexpr u32 kQuadKinds = 0x7; // the bits of flags that say which
 // "blend invert": the quad turns what is behind it to its negative instead of covering it. Same shader output, another blend:
 // source factor 1 - destination color, destination factor 1 - source color (alpha as always). A renderer that doesn't know it covers
 inline constexpr u32 kQuadInvert = 1u << 3;
+// flags bits 16-17, the other "blend" modes, on the shader's output as it is (color times alpha). Color factors for source and destination,
+// alpha as always; a renderer that doesn't know them covers:
+//   add (one, one), multiply (destination color, 1 - source alpha), screen (1 - destination color, one)
+inline constexpr u32 kQuadBlendShift = 16, kQuadAdd = 1u << 16, kQuadMultiply = 2u << 16, kQuadScreen = 3u << 16;
+inline BlendMode quadBlend(u32 flags) {
+    return flags & kQuadInvert ? BlendMode::Invert : static_cast<BlendMode>(((flags >> kQuadBlendShift) & 3u) ? ((flags >> kQuadBlendShift) & 3u) + 1u : 0u);
+}
+inline u32 quadBlendBits(BlendMode m) { return m == BlendMode::Normal ? 0u : m == BlendMode::Invert ? kQuadInvert : (static_cast<u32>(m) - 1u) << kQuadBlendShift; }
+// "backdropBlur": what is drawn so far, blurred by softness (pixels), shows in the rounded box instead; color1's alpha says how much of it.
+// The shader draws nothing for it (color0 is empty): a renderer that can read its target copies the area, blurs it and draws it here
+inline constexpr u32 kQuadBackdrop = 5;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 // flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
 // of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):
@@ -87,15 +126,16 @@ inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 inline constexpr u32 kQuadMask = 4, kMaskSweep = 1u << 4, kMaskPicture = 2u << 4;
 inline constexpr u32 kQuadMaskShift = 6, kMaxMasks = 1023, kMaxMaskDepth = 4;
 inline u32 quadMask(u32 flags) { return (flags >> kQuadMaskShift) & kMaxMasks; }
-// flags bits 16-31: horizontal shear as a signed 16-bit count of 1/10000 (italic text): before rotation, a point at y
-// pixels below the box centre moves x by -shear * y. 0 = none
-inline constexpr f32 kQuadShearUnit = 10000.0f;
+// flags bits 18-31: horizontal shear as a signed 14-bit count of 1/2500 (italic text, "skew", "turn" of a stretched box): before rotation,
+// a point at y pixels below the box centre moves x by -shear * y. 0 = none
+inline constexpr f32 kQuadShearUnit = 2500.0f;
+inline constexpr u32 kQuadShearShift = 18, kQuadShearMask = 0xFFFC0000u;
 inline u32 quadShearBits(f32 shear) {
     const f32 v = shear * kQuadShearUnit;
-    const i32 q = static_cast<i32>(v < 0.0f ? v - 0.5f : v + 0.5f);
-    return static_cast<u32>(static_cast<u16>(static_cast<i16>(q < -32767 ? -32767 : q > 32767 ? 32767 : q))) << 16;
+    const i32 q = static_cast<i32>(v < -8191.0f ? -8191.0f : v > 8191.0f ? 8191.0f : v < 0.0f ? v - 0.5f : v + 0.5f);
+    return static_cast<u32>(q) << kQuadShearShift;
 }
-inline f32 quadShear(u32 flags) { return static_cast<f32>(static_cast<i16>(static_cast<u16>(flags >> 16))) / kQuadShearUnit; }
+inline f32 quadShear(u32 flags) { return static_cast<f32>(static_cast<i32>(flags) >> kQuadShearShift) / kQuadShearUnit; }
 
 struct ScreenInfo {
     std::string path;
@@ -120,6 +160,17 @@ struct NodeBox {
     bool disabled = false; // it or a node around it is a disabled widget
 };
 
+// What the last update and render did, for a profiler
+struct FrameStats {
+    f32 updateMs = 0, renderMs = 0; // render lays out too
+    u32 screens = 0, nodes = 0, visibleNodes = 0;
+    u32 quads = 0, masks = 0, panels = 0;
+    u32 rebuilds = 0;     // screens whose nodes were made anew: a list got rows or lost some, a file changed
+    u32 textsShaped = 0;  // texts that were broken into lines again
+    u32 atlasRestarts = 0; // since the start: one frame needed more than an atlas holds
+    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1
+};
+
 // Where keyboard/gamepad focus can go on a screen, for an editor and tests
 struct FocusStop {
     std::string name;
@@ -136,6 +187,49 @@ struct FocusMap {
     i32 first = -1;          // the stop the first press goes to
     std::vector<FocusStop> stops;
     std::vector<std::string> problems; // only with navigation: stops out of reach or without a way back, names that don't exist
+};
+
+// For "fillHsv" and pickers: hue 0 to 360, saturation and value 0 to 1
+u32 hsvToRgba(f32 hue, f32 saturation, f32 value, f32 alpha = 1.0f);
+void rgbaToHsv(u32 color, f32& hue, f32& saturation, f32& value);
+
+// How a name tag stands out: all of it is optional
+struct TagOptions {
+    bool clampToEdges = false; // stays at the edge of the screen when its point is outside
+    f32 fullSizeAt = 0.0f;     // > 0: as large as in the file at this distance, smaller behind it and larger before it ...
+    f32 minScale = 0.5f, maxScale = 1.0f; // ... between these
+    f32 fadeFrom = 0.0f, fadeTo = 0.0f; // fadeTo > 0: fades out between these distances
+    f32 opacity = 1.0f; // the game's own (0 while a wall is in front)
+};
+
+// A screen on a plane in the world. right and up are directions, unit the world length of a logical unit
+struct Panel {
+    f32 center[3] = {};
+    f32 right[3] = {1.0f, 0.0f, 0.0f}, up[3] = {0.0f, 1.0f, 0.0f};
+    f32 unit = 0.001f;
+    f32 curve = 0.0f;      // > 0: bent around someone standing this far in front of its middle (world length)
+    f32 opacity = 1.0f;
+    bool twoSided = false; // else nothing is drawn, and nothing can be pressed, from behind
+    bool depthTest = true; // for the renderer: things in front of it hide it
+    bool input = true;     // the ray or the mouse can point at it
+};
+// One panel of the last render(), for shaders/mkui_quad.hlsl's VSPanel or tessellatePanel (Draw.h). They come from far to near
+struct PanelDraw {
+    ScreenId screen = kNoScreen;
+    Panel panel;
+    std::vector<Quad> quads;  // in panel pixels: x to the right and y down from its top left corner; masks first, as in render()
+    f32 transform[16] = {};   // row-major, for row vectors: (x, y, z, 1) in panel pixels to clip space. z is towards the viewer
+    f32 width = 0, height = 0; // panel pixels
+    f32 density = 1.0f;       // panel pixels in a logical unit: about as many as the panel covers on the screen
+    f32 curve = 0.0f;         // Panel::curve in panel pixels
+    f32 distance = 0.0f;      // clip w of its middle
+    f32 boardW = 0, boardH = 0;
+    f32 normal[3] = {};       // towards the viewer, length 1
+};
+struct PanelHit {
+    ScreenId screen = kNoScreen;
+    f32 x = 0, y = 0;     // logical units on it
+    f32 distance = 0;     // along the ray, in lengths of its direction
 };
 
 class System {
@@ -159,19 +253,63 @@ public:
     void bind(ScreenId screen, Model viewModel); // must live while the screen is open
     void setSafeMargin(f32 share); // a TV cuts the edges: "safeArea" nodes keep this share of the width and height free on each side (0 to 0.2)
     void setScale(f32 uiScale);
+    // How numbers, dates and plurals are written: setLocale(localeOf("ko")). English until then
+    void setLocale(const Locale& locale);
+    // Letters this much larger (0.5 to 3). Boxes that hug their text grow, "autoSize" keeps inside its box; "textScale off" on a text keeps it
+    void setTextScale(f32 scale);
+    f32 textScale() const;
+    // Looks and places change at once and animations only fade and color; "keepMotion" on a node lets it move
+    void setReducedMotion(bool on);
+    bool reducedMotion() const;
+    // For languages from right to left: every screen shows as in a mirror. Letters, pictures ("mirror picture" turns one) and what has "mirror off" stay
+    void setMirrored(bool on);
+    bool mirrored() const;
+    // The "variant <name> ..." lines of the theme that count ("dark"), and "contrast" with setHighContrast
+    void setThemeVariants(const std::vector<std::string>& names);
+    void setHighContrast(bool on);
+    bool highContrast() const;
+    // How color-blind eyes see the screens (to try them), or with assist colors such eyes can tell apart. Pictures keep their own colors
+    void setColorVision(ColorVision vision, bool assist = false);
+
+    // A screen reader: with setScreenReader update() fills announcements() with what to say (the focus, new values, "live" nodes), for a speech
+    // engine. accessTree is the whole screen, for a platform's accessibility interface; perform does what it asks for
+    void setScreenReader(bool on);
+    const std::vector<Announcement>& announcements() const;
+    std::vector<AccessNode> accessTree(ScreenId screen);
+    std::string spoken(const AccessNode& node) const; // "Sound, switch, on"
+    bool perform(ScreenId screen, u32 accessId, AccessAction action, const std::string& text = {});
+    const Locale& locale() const;
     f32 scale() const;
 
     void update(const FrameInput& in, const Viewport& viewport, f64 dt);
+    // Several players on one display: each has a focus on the screens given to them (setPlayer). The first one's input also has the
+    // pointer and the keyboard's text
+    void update(const FrameInput* players, u32 count, const Viewport& viewport, f64 dt);
+    // This screen only listens to that player's navigation (-1: everyone's) and is laid out in a part of the display (nullptr: all of it)
+    void setPlayer(ScreenId screen, i32 player, const Viewport* part = nullptr);
     const std::vector<Action>& actions() const;
     bool wantsMouse() const;
     bool wantsKeyboard() const;
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited
     bool editingText(std::string& value, u32& maxLength) const;
+    // Where the caret of that text input is, in pixels (x, y, width, height): an input method opens its candidates there
+    bool textCaret(f32 rect[4]) const;
 
     // viewProj: row-major m[row][column], points are row vectors (p × M)
     void setCamera(const f32 viewProj[16]);
     void drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, bool clampToEdges = false);
+    // Tags are drawn from far to near. One that has "local distance 0", "local onEdge false" or "local edgeAngle 0" above its board gets the
+    // distance, whether it was clamped, and the way to its point then (degrees clockwise from up) in them
+    void drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, const TagOptions& options);
+    // A screen on a panel, this frame (between update and render). One of openWorld shows nowhere else, one of open is an ordinary screen again
+    // in the frames without this call. Each panel needs a screen of its own. An empty model: the bound one
+    void drawPanel(ScreenId screen, const Panel& panel, Model viewModel = {});
+    const std::vector<PanelDraw>& panels() const; // of the last render(): draw them before its quads
+    bool castRay(const f32 origin[3], const f32 direction[3], PanelHit& hit) const; // the nearest panel it meets
+    // The ray through a pixel, by setCamera's matrix. false when that can't be inverted
+    bool pixelRay(f32 x, f32 y, f32 origin[3], f32 direction[3]) const;
+    void setPanelFocus(ScreenId screen); // this panel takes the keyboard and gamepad, before the screens (kNoScreen: none does)
 
     // Lays out and returns this frame's quads (valid until the next call)
     const std::vector<Quad>& render();
@@ -181,10 +319,16 @@ public:
     std::vector<ScreenId> screens() const; // open screens (editor: the game's screens while playing), world templates included
     Model model(ScreenId screen) const;    // the bound view model (empty if none)
     std::vector<NodeBox> boxes(ScreenId screen) const;
+    // Tools: what the runtime knows about a box (index in boxes()), as rows of a name and a value: "hidden" why, "state" what is blended in,
+    // "size", "field hp" and what it reads now, "animation" ...
+    std::vector<std::pair<std::string, std::string>> inspect(ScreenId screen, u32 box) const;
+    const FrameStats& stats() const;
     // Editor: show this .ui text instead of the screen's file (unsaved edits); nullptr goes back to the file
     void setDraft(ScreenId screen, const std::string* text);
     // Editor preview: this Document node shows this state as if it were real (node < 0: none)
     void setPreviewState(ScreenId screen, i32 node, State state);
+    // Editor preview: holds the popup around this Document node open, as its "opens" line would show it (node < 0: none)
+    void setPreviewPopup(ScreenId screen, i32 node);
     // Editor timeline: this Document node plays the named animation, stopped at this time (node < 0: none)
     void setPreviewAnimation(ScreenId screen, i32 node, const std::string& animation, f32 seconds);
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
@@ -195,11 +339,28 @@ public:
     u32 quadCount() const;
     // Tools: for each quad of the last render, which node drew it, as an index in boxes() of its screen (one screen open)
     const std::vector<u32>& quadBoxes() const;
-    // The text the first node of that name shows after the last layout, bindings resolved (empty when there is none)
+    // The text the first node of that name ("name#2": the third) shows after the last layout, bindings resolved (empty when there is none)
     std::string textOf(ScreenId screen, const std::string& nodeName) const;
     bool press(ScreenId screen, const std::string& nodeName);
     bool pressAny(const std::string& nodeName);
     bool focusText(ScreenId screen, const std::string& nodeName);
+    // A "typewriter" text: whether letters are still to come, and showing all of them at once (a press while someone speaks). false: it was
+    // all there already
+    bool typing(ScreenId screen, const std::string& nodeName) const;
+    bool finishTyping(ScreenId screen, const std::string& nodeName);
+    // Shows a "popup" frame of the screen, by a node ("name#k") or in the middle. false when there is no such frame
+    bool openPopup(ScreenId screen, const std::string& frame, const std::string& byNode = {});
+    void closePopup(ScreenId screen, bool all = false); // the top one, or all of them
+    std::string openedPopup(ScreenId screen) const;     // name of the top one (empty: none)
+    // Shows a screen for some seconds, one after the other when several are asked for. It takes no clicks unless it has widgets
+    void toast(const std::string& uiPath, f64 seconds, Model viewModel = {}, i32 layer = 1000);
+    // A "local" value of the screen; out points at it, to read and to write. false when the screen has none of that name
+    bool local(ScreenId screen, const std::string& name, Value& out);
+    // Tells the screen's machines ("go a b on <action>") that something happened, as if one of its nodes had fired the action
+    void trigger(ScreenId screen, const std::string& action);
+    std::string machineState(ScreenId screen, const std::string& machine) const; // empty: no such machine
+    // Scrolls the areas around a node until it is in view ("name#k": the k-th of a list, also one a virtual list hasn't made)
+    bool scrollTo(ScreenId screen, const std::string& nodeName, bool smooth = true);
     bool editingText() const;
 
 private:

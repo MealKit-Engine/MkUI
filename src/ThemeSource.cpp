@@ -84,17 +84,18 @@ struct Refs {
     }
     // The arguments of a property whose first one is word i; the kinds follow applyProperty in Document.cpp
     void arguments(const Line& l, const std::string& key, size_t i, u32 line) {
-        for (const char* text : {"content", "key", "placeholder", "button", "tooltip"})
+        for (const char* text : {"content", "key", "placeholder", "button", "tooltip", "typeKey", "shape"})
             if (key == text) return; // "$5" in a text is no token
         const size_t count = l.words.size() - std::min(i, l.words.size());
         if (count == 1 && (key == "shadow" || key == "font" || key == "src"))
             return add(l.words[i], key == "shadow" ? ThemeKind::Shadow : key == "font" ? ThemeKind::Font : ThemeKind::Image, line);
-        const bool gradient = key == "fill" && (isWord(l, i, "linear") || isWord(l, i, "radial"));
+        const bool fill = key == "fill" || key == "textFill";
+        const size_t numbers = !fill ? 0 : isWord(l, i, "linear") || isWord(l, i, "radial") ? 5 : isWord(l, i, "conic") ? 4 : 0; // words before the colors
         for (size_t n = 0; n < count; ++n) {
             const Word& w = l.words[i + n];
-            bool color = key == "color" || key == "tint" || (key == "fill" && (!gradient || n >= 5)) || (key == "stroke" && n == 1) ||
-                         (key == "shadow" && n == 4) || (key == "outline" && n == 1);
-            if (key == "span") color = n > 0 && l.words[i + n - 1].text == "color";
+            bool color = key == "color" || key == "tint" || (fill && n >= numbers) || ((key == "stroke" || key == "glow") && n == 1) || key == "modal" ||
+                         ((key == "shadow" || key == "innerShadow") && n == 4) || (key == "outline" && n == 1);
+            if (key == "span") color = n > 0 && (l.words[i + n - 1].text == "color" || l.words[i + n - 1].text == "background");
             size_t cut = 0; // grid tracks: "$wide" and "$partfr"
             if (key == "rows" || key == "columns") {
                 if (w.text.size() > 3 && w.text.compare(w.text.size() - 2, 2, "fr") == 0) cut = 2;
@@ -251,6 +252,8 @@ std::vector<ThemeRef> themeRefs(const std::string& text, bool theme) {
         const std::string& first = l.words[0].text;
         if (theme) { // "paint <name> <fill arguments>", "shadow <name> <shadow arguments>"; the other lines hold plain values
             if (first == "paint" || first == "shadow") refs.arguments(l, first == "paint" ? "fill" : first, 2, number);
+            else if (first == "variant" && l.words.size() > 4 && (l.words[2].text == "paint" || l.words[2].text == "shadow"))
+                refs.arguments(l, l.words[2].text == "paint" ? "fill" : "shadow", 4, number);
             continue;
         }
         if (first == "param") {
@@ -277,6 +280,8 @@ u32 renameThemeName(std::string& text, bool theme, ThemeKind kind, const std::st
         const std::vector<Line> lines = linesOf(text);
         for (const ThemeEntry& e : themeEntries(text))
             if (e.kind == kind && e.name == name) places.push_back(lines[e.line - 1].words[1].at);
+        for (const Line& l : lines) // "variant <variant> <kind> <name> ..."
+            if (isWord(l, 0, "variant") && isWord(l, 2, kThemeKindNames[static_cast<size_t>(kind)]) && isWord(l, 3, name.c_str())) places.push_back(l.words[3].at);
     }
     std::sort(places.begin(), places.end());
     for (size_t i = places.size(); i-- > 0;) text.replace(places[i], name.size(), newName);

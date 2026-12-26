@@ -1,5 +1,6 @@
 // MkUI window: preview rendering, picking and dragging.
 #include "AppShared.h"
+#include "Checks.h"
 
 #include "mkui/Raster.h"
 
@@ -26,6 +27,61 @@ void App::uploadAtlases() {
     for (int* d : {g, m}) d[0] = d[1] = 1 << 30, d[2] = d[3] = -1;
 }
 
+// The camera looks along +z at a panel around the origin that would fill the preview if it stood straight
+void App::placeInSpace(int width, int height) {
+    const NodeBox board = m_ui->boxes(m_screen).empty() ? NodeBox{} : m_ui->boxes(m_screen).front();
+    const float w = std::max(board.w, 1.0f), h = std::max(board.h, 1.0f), aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1));
+    constexpr float kHalfView = 0.4142136f; // tan(22.5 degrees)
+    const float away = std::max(h, w / aspect) * 0.5f / kHalfView * 1.15f, front = away * 0.05f, back = away * 4.0f;
+    const float depth = back / (back - front);
+    const float camera[16] = {1.0f / (kHalfView * aspect), 0, 0, 0, 0, 1.0f / kHalfView, 0, 0, 0, 0, depth, 1, 0, 0, away * depth - front * depth, away};
+    m_ui->setCamera(camera);
+    const float yaw = m_space.yaw * 0.017453293f, pitch = m_space.pitch * 0.017453293f;
+    Panel p;
+    p.unit = 1.0f;
+    p.right[0] = std::cos(yaw), p.right[1] = 0.0f, p.right[2] = std::sin(yaw);
+    p.up[0] = -std::sin(yaw) * std::sin(pitch), p.up[1] = std::cos(pitch), p.up[2] = std::cos(yaw) * std::sin(pitch);
+    p.curve = m_space.curve > 0.5f ? w / (m_space.curve * 0.017453293f) : 0.0f;
+    p.twoSided = true;
+    m_ui->drawPanel(m_screen, p);
+}
+
+void App::drawPanels() {
+    static PanelList list;
+    for (const PanelDraw& p : m_ui->panels()) {
+        tessellatePanel(p, list, 32.0f); // SDL stretches a texture over a triangle without perspective
+        m_list.clear();
+        for (const PanelVertex& v : list.vertices) {
+            const float w = std::max(v.w, 1e-3f);
+            m_list.vertices.push_back({(v.x / w * 0.5f + 0.5f) * static_cast<float>(m_targetW), (0.5f - v.y / w * 0.5f) * static_cast<float>(m_targetH), v.u, v.v, v.color});
+        }
+        m_list.indices = list.indices, m_list.commands = list.commands;
+        drawList();
+    }
+}
+
+void App::loadBackdrop() {
+    if (m_backdrop.look >= 0.0 && m_time - m_backdrop.look < 0.5) return;
+    m_backdrop.look = m_time;
+    const std::filesystem::path path = backdropPath(m_project, m_file, m_everythingOn ? std::string() : m_valueSet);
+    std::error_code ec;
+    const auto time = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
+    const std::string key = path.empty() ? std::string() : utf8Of(path) + " " + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
+    if (key == m_backdrop.key) return;
+    m_backdrop.key = key;
+    if (m_backdrop.texture) SDL_DestroyTexture(m_backdrop.texture), m_backdrop.texture = nullptr;
+    if (Canvas picture; !path.empty() && readPicture(path, picture)) m_backdrop.texture = textureOf(m_renderer, picture);
+}
+
+// A picture of another shape fills the preview and loses its edges
+bool App::backdropPart(int width, int height, SDL_FRect& part) const {
+    if (!m_backdrop.on || !m_backdrop.texture || width <= 0 || height <= 0) return false;
+    const float w = static_cast<float>(m_backdrop.texture->w), h = static_cast<float>(m_backdrop.texture->h);
+    const float k = std::min(w / static_cast<float>(width), h / static_cast<float>(height));
+    part = {(w - static_cast<float>(width) * k) * 0.5f, (h - static_cast<float>(height) * k) * 0.5f, static_cast<float>(width) * k, static_cast<float>(height) * k};
+    return true;
+}
+
 void App::renderPreview(int width, int height) {
     if (!m_target || m_targetW != width || m_targetH != height) {
         if (m_target) SDL_DestroyTexture(m_target);
@@ -38,7 +94,10 @@ void App::renderPreview(int width, int height) {
     SDL_SetRenderTarget(m_renderer, m_target);
     SDL_SetRenderDrawColor(m_renderer, 38, 40, 46, 255); // stands in for the game behind the UI
     SDL_RenderClear(m_renderer);
+    loadBackdrop();
+    if (SDL_FRect part; backdropPart(width, height, part)) SDL_RenderTexture(m_renderer, m_backdrop.texture, &part, nullptr);
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+    drawPanels();
     // Triangles know boxes, corners and sweeps; what is under a picture mask is drawn by the CPU, in its place between the others
     const auto pictured = [&](const Quad& q) {
         u32 n = (q.flags & kQuadKinds) == kQuadMask ? 0 : quadMask(q.flags);
@@ -70,6 +129,19 @@ void App::renderPreview(int width, int height) {
         }
     }
     SDL_SetRenderClipRect(m_renderer, nullptr);
+    if (m_overdraw) { // every quad's box a little brighter than what is there
+        SDL_SetRenderDrawColor(m_renderer, 20, 20, 26, 255);
+        SDL_RenderClear(m_renderer);
+        SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_ADD);
+        SDL_SetRenderDrawColor(m_renderer, 255, 120, 40, 36);
+        for (const Quad& q : quads) {
+            if ((q.flags & kQuadKinds) == kQuadMask) continue;
+            const float x0 = std::max(q.rect[0], q.clip[0]), y0 = std::max(q.rect[1], q.clip[1]);
+            const SDL_FRect box{x0, y0, std::min(q.rect[0] + q.rect[2], q.clip[2]) - x0, std::min(q.rect[1] + q.rect[3], q.clip[3]) - y0};
+            if (box.w > 0.0f && box.h > 0.0f) SDL_RenderFillRect(m_renderer, &box);
+        }
+        SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+    }
     SDL_SetRenderTarget(m_renderer, nullptr);
 }
 
@@ -137,22 +209,36 @@ void App::drawList() {
         if (x1 <= x0 || y1 <= y0) continue;
         const SDL_Rect clip{static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(std::ceil(x1 - x0)), static_cast<int>(std::ceil(y1 - y0))};
         SDL_SetRenderClipRect(m_renderer, &clip);
-        // "blend invert": SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. Only for plain
-        // shapes: a picture or text would need premultiplied atlases, and is drawn like any other here
-        const bool invert = c.invert && c.texture == DrawTexture::None;
-        if (invert) {
+        // SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. A picture's or a text's texels don't:
+        // see-through parts of those come out a little off here
+        const bool premultiplied = c.blend == BlendMode::Invert || c.blend == BlendMode::Screen || c.blend == BlendMode::Multiply;
+        if (premultiplied) {
             for (u32 i = c.firstIndex; i < c.firstIndex + c.indexCount; ++i) {
                 const u32 color = m_list.vertices[m_list.indices[i]].color;
                 const float alpha = (color >> 24) / 255.0f;
                 verts[m_list.indices[i]].color = SDL_FColor{(color & 0xFF) / 255.0f * alpha, ((color >> 8) & 0xFF) / 255.0f * alpha, ((color >> 16) & 0xFF) / 255.0f * alpha, alpha};
             }
-            SDL_SetRenderDrawBlendMode(m_renderer, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR, SDL_BLENDOPERATION_ADD,
-                                                                              SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
         }
+        const auto factors = [](SDL_BlendFactor from, SDL_BlendFactor to) {
+            return SDL_ComposeCustomBlendMode(from, to, SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
+        };
+        const SDL_BlendMode mode = c.blend == BlendMode::Invert     ? factors(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR)
+                                   : c.blend == BlendMode::Add      ? SDL_BLENDMODE_ADD
+                                   : c.blend == BlendMode::Multiply ? factors(SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA)
+                                   : c.blend == BlendMode::Screen   ? factors(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE)
+                                                                    : SDL_BLENDMODE_BLEND;
         SDL_Texture* tex = c.texture == DrawTexture::Glyphs ? m_glyphTexture : c.texture == DrawTexture::Images ? m_imageTexture : nullptr;
+        SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+        if (c.blend != BlendMode::Normal) {
+            if (tex) SDL_GetTextureBlendMode(tex, &was), SDL_SetTextureBlendMode(tex, mode);
+            else SDL_SetRenderDrawBlendMode(m_renderer, mode);
+        }
         SDL_RenderGeometry(m_renderer, tex, verts.data(), static_cast<int>(verts.size()), reinterpret_cast<const int*>(&m_list.indices[c.firstIndex]),
                            static_cast<int>(c.indexCount));
-        if (invert) SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+        if (c.blend != BlendMode::Normal) {
+            if (tex) SDL_SetTextureBlendMode(tex, was);
+            else SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+        }
     }
 }
 
@@ -190,6 +276,10 @@ void App::startDrag(int kind, int handle, float mx, float my) {
     m_dragItems.clear(), m_dragOthers.clear();
     m_snap = {};
     if (kind >= 3) return;
+    if (m_eyes.mirrored) { // the boxes aren't where the file puts them
+        m_drag = 0;
+        return;
+    }
     const SourceNode* n = findNode(m_source, m_selected);
     NodeBox b{};
     if (!n || m_selected.empty() || m_source.exported || !m_sourceError.empty() || !selectedBox(b)) {
@@ -340,6 +430,13 @@ void App::drawPreviewBar() {
     ImGui::SetNextItemWidth(150.0f * dpi);
     valueSetCombo("##previewset");
     form::sameLineIfFits(check + pad);
+    if (iconButton(kIconEdit, tr("Pen"), false, tr("Draws a shape: click for a corner, drag for a curve, the first point or Enter ends it. On a selected shape it moves points and handles; a double click makes a point round or a corner"), m_pen.on)) m_shell.commands.run("Pen");
+    form::sameLineIfFits(check + pad);
+    if (iconButton(kIconCompare, tr("Before and after"), false, tr("The saved file on the left of a line you can drag, the screen as it is now on the right"), m_before.on)) {
+        if (m_before.on) dropBefore();
+        else m_shell.commands.run("Compare with the saved file");
+    }
+    form::sameLineIfFits(check + pad);
     if (iconButton(kIconInteract, tr("Interact"), false, tr("On: the preview gets the mouse, and the arrow keys, Enter or a gamepad move the focus. Off: clicks select nodes"), m_interact)) m_interact = !m_interact;
     ImGui::EndGroup();
 }
@@ -351,7 +448,8 @@ void App::drawStates() {
     };
     static constexpr Choice kChoices[] = {{State::Normal, trn("Normal")}, {State::Hover, trn("Hover")},       {State::Pressed, trn("Pressed")},
                                           {State::Focus, trn("Focus")},   {State::Disabled, trn("Disabled")}, {State::Checked, trn("On")},
-                                          {State::Dragged, trn("Dragged")}, {State::Drop, trn("Drop")}};
+                                          {State::Dragged, trn("Dragged")}, {State::Drop, trn("Drop")},
+                                          {State::Invalid, trn("Invalid")}};
     const int node = stateNode();
     if (node != m_stateNode) m_state = State::Normal; // another node, or its place in the file changed
     m_stateNode = node;
@@ -361,9 +459,10 @@ void App::drawStates() {
     form::beginSegments();
     const Node* d = node >= 0 ? &m_doc.nodes[static_cast<size_t>(node)] : nullptr;
     for (const Choice& c : kChoices) {
-        if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle) continue;
+        if (c.state == State::Checked && d && d->widget != WidgetKind::Toggle && d->widget != WidgetKind::Radio && d->opens.empty()) continue;
         if (c.state == State::Dragged && (!d || d->dragGroup.empty())) continue;
         if (c.state == State::Drop && (!d || d->dropGroup.empty())) continue;
+        if (c.state == State::Invalid && (!d || d->widget != WidgetKind::TextInput)) continue;
         if (form::segment(tr(c.name), m_state == c.state)) m_state = c.state;
         const bool looks = c.state == State::Normal || !d || std::any_of(d->states.begin(), d->states.end(), [&](const StateOverride& o) { return o.state == c.state; });
         if (!looks) ImGui::SetItemTooltip("%s", tr("Nothing changes in this state: it has no \"on\" line"));
@@ -375,6 +474,7 @@ void App::drawStates() {
     form::fitText(d ? d->name.c_str() : tr("Select a button, toggle or slider to see its states"), ImGui::GetContentRegionAvail().x - pad * 2.0f, ImGuiCol_TextDisabled);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad - ImGui::GetStyle().ItemSpacing.y);
     m_ui->setPreviewState(m_screen, node, m_state);
+    m_ui->setPreviewPopup(m_screen, node); // a popup can only be edited while it shows
 }
 
 // Where a gamepad's focus goes: an arrow for each move, from the side it leaves to the side it arrives at. Out of reach: red
@@ -432,7 +532,10 @@ void App::drawPreview(double dt) {
         return;
     }
     if (!m_interact) drawStates();
-    else m_ui->setPreviewState(m_screen, -1, State::Normal); // the mouse makes the states itself
+    else {
+        m_ui->setPreviewState(m_screen, -1, State::Normal); // the mouse makes the states itself
+        m_ui->setPreviewPopup(m_screen, -1);
+    }
     const Resolution& res = kResolutions[m_resolution];
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -472,8 +575,51 @@ void App::drawPreview(double dt) {
         input.mousePressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         input.mouseMoved = mx != lastX || my != lastY;
         input.wheel = io.MouseWheel;
+        input.altPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.shift = io.KeyShift;
     }
     lastX = mx, lastY = my;
+    std::string typed;
+    std::vector<TextKey> keys;
+    const bool typing = m_interact && (hovered || ImGui::IsWindowFocused()) && !io.WantTextInput && m_ui->editingText();
+    if (void* sdl = window; sdl && typing != m_typing) { // ImGui only turns text input on for its own fields
+        if (typing) SDL_StartTextInput(static_cast<SDL_Window*>(sdl));
+        else SDL_StopTextInput(static_cast<SDL_Window*>(sdl));
+        m_typing = typing;
+    }
+    if (typing) {
+        input.typing = true;
+        for (const ImWchar c : io.InputQueueCharacters) {
+            char utf8[5] = {};
+            ImTextCharToUtf8(utf8, static_cast<unsigned int>(c));
+            typed += utf8;
+        }
+        const auto key = [&](ImGuiKey k, TextKey::Kind kind) {
+            if (ImGui::IsKeyPressed(k, true)) keys.push_back({kind, io.KeyShift, io.KeyCtrl});
+        };
+        key(ImGuiKey_LeftArrow, TextKey::Kind::Left);
+        key(ImGuiKey_RightArrow, TextKey::Kind::Right);
+        key(ImGuiKey_UpArrow, TextKey::Kind::Up);
+        key(ImGuiKey_DownArrow, TextKey::Kind::Down);
+        key(ImGuiKey_Home, TextKey::Kind::Home);
+        key(ImGuiKey_End, TextKey::Kind::End);
+        key(ImGuiKey_Backspace, TextKey::Kind::Backspace);
+        key(ImGuiKey_Delete, TextKey::Kind::Delete);
+        if (io.KeyCtrl) {
+            key(ImGuiKey_A, TextKey::Kind::SelectAll);
+            key(ImGuiKey_C, TextKey::Kind::Copy);
+            key(ImGuiKey_X, TextKey::Kind::Cut);
+            key(ImGuiKey_V, TextKey::Kind::Paste);
+            key(ImGuiKey_Z, io.KeyShift ? TextKey::Kind::Redo : TextKey::Kind::Undo);
+            key(ImGuiKey_Y, TextKey::Kind::Redo);
+        }
+        input.text = &typed;
+        input.textKeys = keys.data(), input.textKeyCount = static_cast<u32>(keys.size());
+        input.enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+        input.escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        input.shift = io.KeyShift;
+        input.tab = ImGui::IsKeyPressed(ImGuiKey_Tab, true) ? (io.KeyShift ? -1 : 1) : 0;
+    }
     if (m_interact && (hovered || ImGui::IsWindowFocused()) && !io.WantTextInput) {
         const auto pressed = [](ImGuiKey key, ImGuiKey pad, bool repeat) { return ImGui::IsKeyPressed(key, repeat) || ImGui::IsKeyPressed(pad, repeat); };
         input.navigation = true;
@@ -488,18 +634,31 @@ void App::drawPreview(double dt) {
     Viewport viewport{0, 0, static_cast<f32>(res.w), static_cast<f32>(res.h)};
     std::copy(std::begin(res.safe), std::end(res.safe), viewport.safe);
     m_ui->update(input, viewport, dt);
+    if (m_space.on) placeInSpace(res.w, res.h);
     for (const Action& a : m_ui->actions()) {
         m_actions.push_back(a.name + (a.node.empty() ? "" : "  (" + a.node + ")") +
                             (a.dragNode.empty() ? "" : "  <- " + a.dragNode + (a.dragIndex < 0 ? "" : " " + std::to_string(a.dragIndex))));
         if (m_actions.size() > 50) m_actions.erase(m_actions.begin());
+        followFlow(a.name);
     }
     m_ui->render(); // timed here; renderPreview takes the same quads again
+    noteFrame();
     m_uiMs += (static_cast<float>(SDL_GetTicksNS() - begin) * 1e-6f - m_uiMs) * (m_uiMs == 0.0f ? 1.0f : 0.05f);
     renderPreview(res.w, res.h);
     m_focusMap = m_ui->focusMap(m_screen);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(m_target)), pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    if (m_space.on) { // no nodes are picked or moved there: a drag turns the panel
+        if (!m_interact && ImGui::IsItemActive()) {
+            m_space.yaw = std::clamp(m_space.yaw + io.MouseDelta.x * 0.4f, -80.0f, 80.0f);
+            m_space.pitch = std::clamp(m_space.pitch + io.MouseDelta.y * 0.4f, -80.0f, 80.0f);
+        }
+        m_drag = 0;
+        ImGui::End();
+        return;
+    }
 
+    const bool onSplit = drawBefore(*draw, pos, size, hovered && !m_interact && m_drag == 0);
     if (m_showSafe) { // what the device covers
         const ImU32 covered = IM_COL32(255, 80, 80, 45);
         const float w = static_cast<float>(res.w), h = static_cast<float>(res.h);
@@ -529,7 +688,8 @@ void App::drawPreview(double dt) {
     // Selected box and its handles
     NodeBox sel{};
     const bool hasBox = selectedBox(sel);
-    const bool handles = hasBox && !m_interact && m_also.empty() && !m_selected.empty() && !m_source.exported;
+    const bool pen = m_pen.on && !m_interact && !m_eyes.mirrored && !m_source.exported && m_sourceError.empty();
+    const bool handles = hasBox && !pen && !m_interact && m_also.empty() && !m_selected.empty() && !m_source.exported;
     ImVec2 a, b;
     int hoverHandle = 0;
     if (hasBox) {
@@ -543,11 +703,12 @@ void App::drawPreview(double dt) {
                 }
             }
     }
-    const int hoverNode = !m_interact && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
+    const int hoverNode = !m_interact && !pen && !onSplit && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
     const bool mapped = !m_docPaths.empty();
 
     if (!m_interact && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (ImGui::IsKeyDown(ImGuiKey_Space)) startDrag(3, 0, mouse.x, mouse.y);
+        else if (pen || onSplit) {} // drawPen or the before/after line takes it
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
@@ -622,6 +783,7 @@ void App::drawPreview(double dt) {
         draw->AddRect(from, mouse, IM_COL32(80, 170, 255, 200));
     }
     drawGuides(*draw, toPanel);
+    if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     if (m_showFocus) drawFocusMap(*draw, toPanel);
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW

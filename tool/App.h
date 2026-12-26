@@ -5,7 +5,9 @@
 #include "mkui/Arrange.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
+#include "mkui/Flow.h"
 #include "mkui/Host.h"
+#include "mkui/Import.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
@@ -59,6 +61,8 @@ public:
     DesignerHost();
     void loadBindings();
     bool actionInputs(const std::string& action, std::string& inputs) override;
+    bool clipboard(std::string& text) override;
+    void setClipboard(const std::string& text) override;
     bool readFile(const std::string& path, std::string& out) override;
     u64 fileTime(const std::string& path) override;
     std::vector<std::string> listFiles(const std::string& folder, const char* extension) override;
@@ -90,6 +94,7 @@ public:
         std::string list; // the list field whose rows hold it (empty: the screen's model)
         ValueKind kind;
         bool image = false; // the picture of an image node ("src {field}")
+        bool blank = false; // starts empty: a search or filter text would hide every row
     };
     bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
@@ -99,9 +104,11 @@ public:
     bool canQuit() const { return m_quitConfirmed; }
     std::string title() const;
     void setPendingProject(const std::string& dir); // from the folder dialog thread
+    void setPendingImport(const std::string& file); // from the file dialog thread
     bool selectByName(const std::string& name);     // first node with this name (command line --select)
     void setZoom(float zoom) { m_zoom = zoom; }
-    bool pickValueSet(const std::string& name);      // a value set of the open screen (command line --values)
+    bool pickValueSet(const std::string& name);
+    void setGameLanguage(const std::string& language); // the string table the preview reads      // a value set of the open screen (command line --values)
     void showWindow(const std::string& name) { m_showWindow = name; } // brings a docked tab forward on the next frame
     void followFirstGame() { m_followFirst = true; }                 // follow the first running game found (--follow)
     void* window = nullptr;                          // SDL_Window* (dialog parent)
@@ -199,7 +206,6 @@ private:
     void approvePictures(std::vector<int> cards); // as the screens look now
     void closeChecks();                        // stops the work, frees the pictures
     bool dockBeside(const char* panel) const;  // before Begin of a panel a saved layout doesn't have yet
-    void setGameLanguage(const std::string& language);
     std::shared_ptr<ChecksPanel> m_checks;
     // Timeline panel (tool/AppTimeline.cpp)
     void drawTimeline(double dt);
@@ -218,6 +224,26 @@ private:
         bool picked = false, dragging = false;
         char fresh[48] = {};
     } m_timeline;
+    // Runtime and Machines panels (tool/AppRuntime.cpp)
+    static constexpr int kCostFrames = 240;
+    struct {
+        float update[kCostFrames] = {}, render[kCostFrames] = {}; // milliseconds, a ring
+        int next = 0, count = 0;
+        int rebuildRun = 0, shapeRun = 0; // frames in a row
+        int row = 0;                      // of the selected node, in a list
+        bool shown = false;               // Speed instead of Node
+    } m_costs;
+    bool m_overdraw = false;
+    void noteFrame();
+    void drawRuntime();
+    void drawCosts();
+    struct {
+        std::string name, state; // the one shown, the picked state
+    } m_machine;
+    void drawMachines();
+    bool machineGraph(MachineBlock& block, const std::string& now); // now: the state the preview is in
+    bool machineLines(MachineBlock& block);
+    void machineWrite(const MachineBlock& block);
     mkkit::Shell m_shell;
     bool m_treeFocused = false, m_previewHovered = false; // where Delete and F act
     const char* m_treeCommand = nullptr; // picked in a tree row's right-click menu
@@ -255,7 +281,9 @@ private:
     void buildModel();
     void loadValues();
     void saveValues();
-    bool canSaveValues() const { return !m_everythingOn || m_valueSets.empty(); }
+    void pickMadeUp();
+    bool onMadeUpPage() const;
+    bool canSaveValues() const { return (!m_everythingOn && !onMadeUpPage()) || m_valueSets.empty(); }
     bool newValueSet(const std::string& name); // a copy of the values shown now
     void valueSetCombo(const char* id);
     std::vector<std::string> otherWarnings() const; // log lines Problems doesn't show in another form
@@ -275,6 +303,56 @@ private:
     void startDrag(int kind, int handle, float mx, float my);
     void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
     void drawGuides(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel) const;
+    // The Screens panel: pictures of every screen, and the flow between them (tool/AppScreens.cpp)
+    struct ScreensPanel;
+    std::shared_ptr<ScreensPanel> m_screens;
+    void closeScreens();
+    void drawScreens();
+    void drawGallery();
+    void drawFlow();
+    void drawFlowMap(const std::vector<std::string>& screens, const std::vector<std::string>& lost);
+    void drawFlowScreen(const std::string& screen, const std::vector<std::string>& screens);
+    void screenPicture(ImDrawList& draw, const std::string& file, ImVec2 lo, ImVec2 hi);
+    const std::vector<std::string>& actionsOfScreen(const std::string& file);
+    Flow m_flow; // art/ui/flow.txt
+    u64 m_flowStamp = 0;
+    bool m_flowMoved = false, m_followFlow = true;
+    std::vector<std::string> m_flowTrail; // the screens gone through, for "back"
+    std::string m_flowNext;               // opened in the next frame
+    void loadFlow();
+    void saveFlow();
+    void followFlow(const std::string& action);
+    // Before | after: the saved file, or a look that was kept, beside the screen as it is now
+    struct {
+        bool on = false, drag = false;
+        float split = 0.5f, width = 0, height = 0;
+        std::string file, pinned, key; // pinned: the kept text, empty: the saved file
+        SDL_Texture* texture = nullptr;
+    } m_before;
+    void dropBefore();
+    bool drawBefore(ImDrawList& draw, ImVec2 pos, ImVec2 size, bool hovered);
+    // The pen (tool/AppPen.cpp)
+    struct {
+        bool on = false, drawing = false;
+        VectorPath path;                        // the one being drawn, in board units
+        int drag = 0;                           // 1 a point, 2 the handle that comes in, 3 the one that goes out, 4 the handle of a new point, 5 of the closing one
+        size_t sub = 0;                         // the point that is picked
+        int anchor = -1;
+        float leaving[2] = {}, closing[2] = {}; // handles of the last and the first point while drawing, from the point
+        float start[2] = {};
+        bool moved = false, paired = false;
+        std::string before;                     // the text when the drag began
+    } m_pen;
+    bool penShape(VectorPath& path, float size[2]) const;
+    void penWrite(const VectorPath& path, const float size[2]);
+    void penFit();
+    void penFinish(bool closed);
+    bool penDelete();
+    void drawPen(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel, float x, float y, float reach, bool hovered);
+    // File > Import (tool/AppImport.cpp)
+    void importDialog();
+    void importFile(const std::string& file);
+    std::string writeImported(const ImportedNode& frame, const std::string& wanted); // the new file, "" when it can't be written
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Texture* m_target = nullptr;
@@ -303,7 +381,9 @@ private:
     bool m_valuesOn = true;
     std::vector<std::string> m_valueSets; // of the open screen: "" is <screen>.values, "tagger" <screen>.tagger.values
     std::string m_valueSet;               // the one shown
-    bool m_everythingOn = false;          // no set: made-up values with every flag on
+    bool m_everythingOn = false;          // made-up values with every flag on
+    std::shared_ptr<struct MadeUp> m_madeUp; // the pages of the open screen: sets called "@<flag>"
+    std::string m_madeUpKey;              // what they were made from
     std::vector<mkcontract::live::Instance> m_live; // running games/editors of this project
     std::vector<std::string> m_liveScreens;         // per instance: its open screens ("ui/hud.ui (HudVm)")
     double m_liveCheck = -10.0, m_followTime = 0.0;
@@ -395,7 +475,32 @@ private:
     bool m_textActive = false;
 
     int m_resolution = 0;     // index into the presets in App.cpp
+    // View > Accessibility: how the preview shows the screen
+    struct {
+        float textScale = 1.0f;
+        bool calm = false, mirrored = false, contrast = false;
+        ColorVision vision = ColorVision::Normal;
+        std::vector<std::string> variants;
+    } m_eyes;
+    struct { // View > In 3D: the preview draws the screen on a panel
+        bool on = false;
+        float yaw = 25.0f, pitch = -10.0f, curve = 0.0f; // degrees; curve: degrees the panel bends over
+    } m_space;
+    struct { // View > Show the game behind it: art/ui/samples/<screen>[.<set>].png
+        bool on = true;
+        SDL_Texture* texture = nullptr;
+        std::string key;     // the file and its time
+        double look = -1.0;  // when it was looked for
+    } m_backdrop;
+    void loadBackdrop();
+    bool backdropPart(int width, int height, SDL_FRect& part) const; // of the picture that covers the preview; false: none is shown
+    void drawSpaceMenu();
+    void placeInSpace(int width, int height);
+    void drawPanels();
+    void applyEyes();
+    void drawEyesMenu();
     bool m_interact = false;
+    bool m_typing = false; // the preview has SDL's text input on (a text input of the screen is typed in)
     State m_state = State::Normal; // the state m_stateNode is shown in
     int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels
@@ -423,7 +528,7 @@ private:
     int m_pendingAction = 0; // after the unsaved dialog: 1 quit, 2 open m_pendingFile, 3 open m_pendingProject
     std::string m_pendingFile;
     std::string m_pendingProject;
-    std::string m_dialogProject;
+    std::string m_dialogProject, m_dialogImport;
     std::mutex m_pendingMutex;
 };
 

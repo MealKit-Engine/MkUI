@@ -67,8 +67,177 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `drag <group> [field]`, `drop <group> <action>` | Carries a node to a `drop` node of the group (mouse, touch, gamepad). The action has `dragNode`, `dragIndex` and `dragScreen`. Looks: `on dragged`, `on drop` |
 | `sweep <0..1>`, `sweepField <field> [range a b]`, `sweepFrom <degrees> [back]` | How much of the node's shape or picture is drawn around its center: cooldowns, progress rings |
 | `clip round`, `mask <picture>` | Cuts children to the rounded corners; shows the node and its children through a picture's alpha |
-| `blend invert` | The node's own shape, picture or text turns what is behind it to its negative: white all of it, black nothing, by its opacity. `blend normal` undoes a style's |
+| `blend invert\|add\|multiply\|screen` | How the node's own shape, picture or text goes over what is behind it. `invert`: white turns it to its negative, black does nothing. `blend normal` undoes a style's |
 | `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
+
+**Typing.** `textInput <field> [action]` has a caret, a selection (Shift, the mouse, double and triple click), clipboard
+(`Host::clipboard`), undo, and shows what an input method composes (`FrameInput::composition`; put its window at `System::textCaret`).
+The host sends editing keys as `FrameInput::textKeys`. A number field works too: it gets every value that is in range.
+
+| Lines | What they do |
+|---|---|
+| `inputType text\|integer\|number\|password` | What can be typed. A password shows dots and can't be copied |
+| `inputRange <min> <max>`, `minLength <n>` | Outside them the input is `on invalid` and Enter does nothing |
+| `multiline [submit]` | Several lines, scrolled to the caret. With `submit`, Enter sends and Shift+Enter starts a line |
+| `inputAction <action>` | Fired each time typing changes the text (the action of `textInput` comes on Enter) |
+
+**Scrolling and touch.** Let go of a moving finger and the area goes on by itself. The thumb of a scroll bar can be dragged, and
+pressing the bar beside it goes a page further. The wheel moves the area around one that is at its end. `System::scrollTo` brings a node into view.
+
+| Lines | What they do |
+|---|---|
+| `scrollSmooth [seconds]` | The wheel and the focus glide |
+| `scrollBounce`, `refresh <action>` | A finger can pull past the ends; pulling the start 70 units and letting go fires the action |
+| `scrollSnap items\|pages\|<size>` | Where it comes to rest; the wheel goes one step |
+| `gesture double\|long\|alt\|swipeLeft\|swipeRight\|swipeUp\|swipeDown\|pinch <action>` | On any node. `alt` is the right button, `pinch` has `Action::value` |
+| `repeat [<delay> <interval>]` | A held button fires again and again (0.4 s, then every 0.1 s) |
+
+**Several players.** `System::setPlayer(screen, player, part)` gives a screen to one player's input and a part of the display;
+`System::update(players, count, ...)` takes everyone's `FrameInput`, and `Action::player` says who fired it.
+
+**Lists.** Lines on a `list`; the fields are those of a row.
+
+| Lines | What they do |
+|---|---|
+| `sort <field> [descending] [<field> ...]` | `sort rank descending name` |
+| `sortBy <field> [<field: descending>]` | The view model (or a `local`) names the field: the headers of a table |
+| `filter {field} <op> <value> [and {field} ...]` | Only the rows all of it holds for |
+| `filterBy <row field> <field>` | Only the rows that read like that field of the view model; an empty one shows all |
+| `search <field> <row field> ...` | Only the rows with that text in one of the fields |
+| `group <field>` | Rows with the same value together, in the order the values first come |
+| `rowKey <field>` | What tells rows apart. When the array changes, a row keeps its focus and state, and glides with `moveTransition` |
+| on a child: `rowFor {field} <op> <value>\|header\|empty` | A template for some rows, for the head of a group, for a list without rows. A child without it is for the rest |
+| on a child: `leave <seconds> [<x> <y>]` | A row that went away fades. New ones come in with `on show` |
+
+An action's `listIndex` is always the place in the array, not on the screen. The rows are worked out every frame (about one field lookup per row and
+line), so sort very long arrays in the game. Rows in something turned or tilted go away at once.
+
+**Numbers, dates and plurals.** `System::setLocale(mkui::localeOf("ko"))` sets how they are written (`mkui/Locale.h`; every part can be changed).
+
+| In a text | Shows (English) |
+|---|---|
+| `{x:n}`, `{x:n2}`, `{x:+n}`, `{x:f1}` | 12,345; 12,345.68; +5; 3.1 (never grouped) |
+| `{x:short}`, `{x:short2}` | 12.3K; 12.34K (Korean: 1.2만) |
+| `{x:pct}`, `{x:pct1}`, `{x:pad3}` | 26%; 25.6%; 007 |
+| `{x:time}`, `{x:hours}` | 2:05; 1:02:05 |
+| `{x:date}`, `{x:clock}`, `{x:datetime}`, `{x:date YYYY.MM.DD HH:mm}` | Seconds since 1970; `Locale::offsetMinutes` is the player's clock |
+| `{x:plural 0=none;one=# item;other=# items}` | By the language's plural forms (zero, one, two, few, many, other) |
+| `{x:select male=he;female=she;other=they}` | By a word, an enum or a bool (`true`, `false`) |
+
+**Accessibility.** The game's settings call these on the `System`; the Designer has them under View > Accessibility.
+
+| Call | What it does |
+|---|---|
+| `setTextScale(1.5)` | Larger letters; boxes that hug them grow, `autoSize` stays in its box. Not where `textScale off` is |
+| `setReducedMotion(true)` | States and scrolling jump, animations only fade and color, letters stand still, a typewriter is done at once. `keepMotion` lets a node move |
+| `setMirrored(true)` | For right-to-left languages: layout, pointer, sliders, focus and scrolling the other way round. `mirror off` keeps a part as it is, `mirror picture` turns a picture too. Gradients and shapes aren't turned |
+| `setThemeVariants({"dark"})`, `setHighContrast(true)` | The theme's `variant dark color ink #EEEEEE` lines (`color`, `number`, `paint`, `shadow`, `font`, `image`); high contrast is the variant `contrast` |
+| `setColorVision(ColorVision::Deuteranopia, assist)` | How color-blind eyes see it, or with `assist` colors they can tell apart. Pictures keep theirs |
+| `setScreenReader(true)` | `announcements()` has what to say each frame: where the focus went, a new value, `live` nodes |
+| `accessTree(screen)`, `spoken(node)`, `perform(screen, id, action)` | The whole screen for a platform's accessibility interface (roles, names, values, boxes) and what it asks for |
+
+| Lines | What they do |
+|---|---|
+| `label <key or text>`, `hint <key or text>` | What is said for the node (else the texts in it, its tooltip) |
+| `role <kind>` | `heading`, `image`, `dialog`, `progress` ... when the widget doesn't tell |
+| `live [now]`, `unread` | Said when it changes (`now`: at once); never read |
+
+Speaking is the game's part: MkUI gives the sentences (`Locale` has the words around them) and has no voice of its own.
+
+**More widgets.** The library of the Designer has a ready one of each.
+
+| Lines | What they do |
+|---|---|
+| `radio <field> <value\|row> [action]` | One of several values: tabs, radio buttons, list rows (`row`: its number). `on checked` while the field has it |
+| `visible {field} <op> <value>` | Shows while the condition holds (a tab's page) |
+| `step <field> <amount> [<min> <max>] [wrap]` | Adds to a number; with `repeat` it goes on while held |
+| `pad <field x> <field y> [action]`, `padRange <left> <right> <top> <bottom>` | A point dragged in a box; a `thumb` inside follows it. With a gamepad, confirm takes hold of it |
+| `opens <frame> [below\|above\|left\|right\|pointer\|center] [alt]` | Shows that frame as a popup over everything (`alt`: with the right button). It has the list row of the node that opened it; `size fill` is as wide as that node |
+| `closes [all]` | A press closes the popup it is in. A press outside and `ui.back` do too |
+| `modal [color]` on the popup | A press outside doesn't close it; the color covers the rest |
+| `popup` | A frame only code opens: `System::openPopup`, `closePopup`, `openedPopup` |
+| `pageField <field>` on a scroll area | The page it is on, both ways (with `scrollSnap pages`: a carousel) |
+| `layout radial <radius> [<start> <sweep>]`, `radialPick` | Children in a circle; the pointer or `FrameInput::stickX/Y` picks by direction |
+| `sameWidth <group>` | As wide as the widest of the group: the columns of a table |
+| `indent <field> <units>` | The left edge moves in by the field: the rows of a tree (a flat list with each row's depth) |
+| `typeKey <text\|space\|backspace\|enter\|left\|right\|shift\|close> [with shift]` | A key of an on-screen keyboard; `{typeKey}` in it is the letter it types now |
+| `fillHsv <h> <s> <v>` | A color from fields or numbers (0 to 360, 0 to 1, 0 to 1) |
+
+`System::toast(path, seconds, model)` shows a screen for some seconds, one after the other.
+
+**Drawing.** Gradients of many colors, shapes and vector pictures are drawn once into the image atlas at the size they are shown in.
+
+| Lines | What they do |
+|---|---|
+| `fill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ...`, `radial <x> <y> <rx> <ry> ...`, `conic <x> <y> <start> ...` | Any number of colors, each with its place (0 to 1) or spread evenly |
+| `shape ellipse\|polygon <corners> [rounding]\|star <points> [inner] [rounding]\|ring <thickness> [start] [sweep]\|path <w> <h> <SVG path data>` | What the frame's fill, stroke and shadows follow instead of its box. A path is stretched from w × h to the box |
+| `src ui/icon.svg` | An SVG file: paths, shapes, strokes, gradients, groups and classes. No text, filters, masks or `use` (a warning says so). `currentColor` is white, for `tint` |
+| `strokeAlign inside\|center\|outside`, `dash <drawn> <left out> [<speed>]`, `strokeCap butt\|round\|square`, `strokeJoin miter\|round\|bevel` | The line of `stroke`. A speed makes the dashes of a box run around it |
+| `innerShadow <dx> <dy> <blur> <spread> <color>`, `glow <size> <color>` | Shadow inside the edge; a glow around it |
+| `shadow` and `glow` on a text | Behind its letters. They reach as far as the glyph atlas knows the edge: about 0.15 of the font size |
+| `fit fill\|contain\|cover`, `tile [<w> <h>]`, `tileSpeed <x> <y>` | How a picture fills its box; repeated, and scrolling by itself |
+| `backdropBlur <radius>` | Blurs what is behind the box, in a renderer that draws `kQuadBackdrop` |
+
+**Transforms.** They move the node with everything in it about its `pivot <x> <y>` (0 to 1, the middle by default) and leave the layout as it is.
+All but `pivot` work in `on <state>` lines and blend with `transition transform <seconds>`: `on hover zoom 1.05`.
+
+| Lines | What they do |
+|---|---|
+| `turn <degrees>`, `turnField <field>` | Turns it (`rotation` turns only the node's own shape or picture) |
+| `zoom <times> [<times down>]`, `shift <x> <y>`, `skew <degrees>` | `skew` on a text slants only its letters |
+| `tilt <around x> <around y>`, `backHidden` | Turns it over, without perspective. A card: two sides with `backHidden`, the back with `tilt 0 180`, and an animation of `tiltY` |
+
+A click lands where the node's own lines put it; what states and animations do to it only shows. In `animate` they are `turn`, `zoomX`, `zoomY`,
+`skew`, `tiltX` and `tiltY`.
+
+**Text.** Tags in a text: `<1>...</1>` is `span 1`, `<img:ui/a.png>`, `<cap:E>` and `<action:name>` as above, and
+
+| Tag | What it does |
+|---|---|
+| `<link:name>...</link>` | Pressing it fires the action `name` (with `linkAction <action>` on the text that one, and `name` as its field). Colored by the theme's `$link`; the focus goes through links with left and right |
+| `<ruby:reading>...</ruby>` | Small letters over these (furigana) |
+| `<wait:0.5>` | A typewriter rests here |
+
+| Lines | What they do |
+|---|---|
+| `effect wave\|shake\|bounce\|swing\|pulse\|rainbow [<amount> [<speed>]]` | Letters that move by themselves. For a part: `span 1 effect shake` |
+| `typewriter <letters a second> [pause <seconds>] [fade <seconds>]`, `typedAction <action>` | Letters appear one by one; `pause` after a sentence. The layout is that of the whole text. `System::finishTyping` shows the rest at once |
+| `textFill linear <x0> <y0> <x1> <y1> <color> [place] <color> ...` | A gradient over the whole text (as in `fill`). A letter blends between the two colors at its ends |
+| `autoSize <smallest> [<largest>]` | The largest font size that stays in the box |
+| `textAlign justify`, `curve <degrees>`, `writing vertical` | Lines as wide as the box; on an arc; downwards, from right to left (Latin letters turned) |
+| `direction auto\|ltr\|rtl` | Where a paragraph starts. Arabic and Hebrew are put in their order, Arabic letters are joined |
+| `span <n> background <color>` | Behind its letters |
+
+Emoji come in color from a font in `assets/fonts` with COLR (version 0), CBDT or sbix glyphs, also those made of several (families, flags).
+Arabic uses the joined letters the font has at U+FB50 to U+FEFC. Scripts that need a full shaping engine (Devanagari, Thai with stacked marks)
+aren't put together. A text input shows right-to-left text in its order too; its arrow keys go by the order of writing.
+
+**Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
+`Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
+`spring(<swings>)` or `steps(<count>)` (no spaces inside).
+
+| Lines | What they do |
+|---|---|
+| in `animate`: `delay <seconds>`, `loop loop\|pingpong <times>` | Waits first; stops after that many times |
+| in `animate`: `event <seconds> <action>`, `onEnd <action>` | Actions fired on the way (sounds) and when it is over |
+| in `animate`: `path <x0> <y0> <x1> <y1> ... [turn]` | Moves along a smooth line through the points at an even speed; `turn` also turns the node |
+| `playDelay <seconds> [<more>]` | Waits before the animation and the show look, `<more>` longer for each row or sibling before it |
+| `moveTransition <seconds> [easing]` | Glides when the layout puts the node elsewhere in its parent |
+| `countUp <seconds>` | Numbers in a text run to their new value |
+
+**Screen state.** Above the board, `local <name> <value>` declares a value the screen keeps itself (an open tab). Bindings read it like a view
+model field, `setLocal <name> <value>|toggle|+=<n>` on a node sets it when pressed, `System::local` reaches it from code. A state machine:
+
+```
+machine door
+  state shut
+  state open door.opened          # fired on the way in
+  go shut open on door.knock      # an action of the screen, or System::trigger
+  go open shut after 2            # or: when {field} == value
+end
+```
+
+`{machine.door}` is the state's name, for `when {machine.door} == open play swing`.
 
 ## Drawing
 
@@ -80,12 +249,38 @@ Two ways (`mkui/Draw.h`):
   `sweep`, `clip round` and `mask` are entries at the front of the list that draw nothing themselves; bits 6-15 of a quad's flags name
   its mask (`mkui/Ui.h`). A renderer with an older copy of the shader draws those quads whole.
   `blend invert` is bit 3 of the flags: draw each run of such quads with the color blend OneMinusDstColor / OneMinusSrcColor.
+  Bits 16-17 are the other blends: 1 add (One, One), 2 multiply (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One).
+  A quad of kind 5 (`kQuadBackdrop`) asks for the pixels behind it blurred by `softness`; the shader draws nothing for it.
+  A glyph quad with `kQuadLinear` goes from `color0` to `color1` (`textFill`).
+  A renderer that knows none of these draws the quads normally, in one color, and leaves the blur out.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).
   Edges are feathered over one pixel; shadows fall off linearly and image brightness isn't applied.
 
 Or derive from `mkui::DrawBackend` and override `drawQuads` (SDF) or only `drawList` (triangles), then `mkui::draw(ui, backend)`.
+
+### In the world
+
+`System::setCamera(viewProj)` each frame, then between `update` and `render`:
+
+- **Name tags** (they face the player): `drawAt(template, x, y, z, viewModel, options)` with a template of `openWorld`. `TagOptions`:
+  `clampToEdges`, a size that follows the distance (`fullSizeAt`, `minScale`, `maxScale`), fading (`fadeFrom`, `fadeTo`) and the game's
+  own `opacity` (0 behind a wall). `local distance 0`, `local onEdge false` and `local edgeAngle 0` above the board are filled in for
+  each tag: `turnField edgeAngle` on an arrow points to what is off the screen. The near ones are drawn last.
+- **Panels** (a screen on a wall, a tablet, a cockpit): `drawPanel(screen, panel)`. `Panel` has the middle, the directions of right and up,
+  the length of a logical unit, a `curve` around the player, and `twoSided`. Every panel needs a screen of its own; one made with `open` is
+  on the screen again as soon as it isn't drawn on a panel.
+
+After `render()`, `panels()` lists what to draw, from far to near: the quads in the panel's own pixels, and a matrix to clip space. Either
+`VSPanel` / `PSPanel` of `shaders/mkui_quad.hlsl` (6 × `panelColumns(panel)` vertices per quad; sharp from every distance), or
+`tessellatePanel` for triangles with x, y, z, w. Draw them after the world and before the UI, testing the depth buffer when
+`panel.depthTest` says so, without writing to it. Kind 5 (blur) isn't drawn on a panel.
+
+**Pointing.** The mouse points at panels where no screen is in front. A motion controller or the middle of the view sets `FrameInput::ray`,
+`rayOrigin` and `rayDirection` (`mouseDown`, `mousePressed` and `wheel` are its button). Everything works as on the screen: hover, sliders,
+scrolling, dragging. Keys and gamepads go to the panel of `setPanelFocus` first. `castRay` tells how long to draw a laser, `pixelRay` gives the
+ray through a pixel. The Designer shows a screen on a panel with View > In 3D.
 
 ## View models without reflection
 
@@ -152,11 +347,32 @@ files the game reads as they are.
 - **Timeline** (beside Problems) edits `animate` blocks of the screen: a track per property, keys that are dragged, added with a double
   click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
   play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
+  The easing lists end in a **curve** with two handles to drag, which writes `bezier(...)`, and a dot that shows how it feels.
+- **Pen** (P over the preview) draws a `shape path`: a click makes a corner, a drag a curve, the first point closes it and Enter leaves it open.
+  On a selected path it moves points and handles (Alt breaks a round point), a click on the outline adds a point, Delete takes one away
+  and a double click makes a point round or a corner. The box follows the outline (`mkui/PathEdit.h`).
+- **File > Import SVG or Figma file** (`mkui/Import.h`) brings a drawing into the open screen as frames that can be edited, and each frame
+  of a saved Figma file (`GET /v1/files/<key>?geometry=paths`, as .json) as a new screen in `assets/ui`: auto layout, constraints, texts,
+  gradients, shadows and shapes. A message says what is drawn differently here. Pictures aren't in that file: their frames are gray.
+  The Designer doesn't sign in to Figma or fetch anything.
+- **Screens** has a picture of every screen and component (**Gallery**; a component can be dragged onto the preview) and the way between
+  the screens (**Flow**, `art/ui/flow.txt`, `mkui/Flow.h`): dragging from a card to another one makes one of its actions lead there, and
+  screens that can't be reached are marked. **Try it** plays it: with Interact on, an action opens its screen in the preview. It is a map
+  for people and for trying things out; in the game, code decides.
+- **Before and after** in the preview's bar shows the saved file on the left of a line that can be dragged and the edited screen on the
+  right. **View > Compare with how it is now** keeps the present look for that instead.
+- **Machines** (beside Timeline) shows a `machine` as a picture: its states, the steps between them and the state the preview is in.
+  Dragging from one state to another adds a step; the lists beside it hold the names, the actions and what each step waits for, and the
+  play button of a step sends its action.
+- **Runtime** tells what the runtime makes of the selected node (`System::inspect`): why it is hidden, which layout places it, the states
+  that are blended in, every field it reads and what that reads now. **Speed** has the time of the last 240 frames, what they were made of
+  (`System::stats`) and what is needlessly made again, and **Show overdraw** paints how often each place is drawn over.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
   area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
   mouse when its children are free). **Make component** moves a selected frame into `ui/components/<name>.ui` and leaves a `use`;
-  **Edit component** opens the file behind a `use`. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
+  **Edit component** opens the file behind a `use`. Each widget has a small picture (`tool/AppIcons.cpp`), and the same
+  pictures in the **Tree** show what a node does: a frame with a `button` line looks like a button, a `list` like a list. **New screen** writes `ui/<name>.ui` with an empty 1920×1080 board.
 - **Values** fills the screen with fake view-model values (a `mkui::ValueModel` bound to it): the fields come from the
   screen itself (bindings, `{field}` in texts, widget fields) with a guessed kind, fields under a list belong to its rows,
   and the row count is a slider. Defaults: bools on, numbers 0.6, texts the field's name, pictures a placeholder box, lists
@@ -164,8 +380,15 @@ files the game reads as they are.
 - **Value sets** (the list above the values and at the right end of the row above the picture) keep one screen in several
   situations, such as a HUD during play, in a chase and with the map open. Default is
   `<project>/art/ui/samples/<screen>.values`, a named set `<screen>.<set>.values` beside it (not shipped); **+** saves the
-  values on screen as a new set. **Everything on** shows the made-up defaults, so every part of the screen at once; it is what a
-  screen without saved values starts with, and it is read-only once there are sets.
+  values on screen as a new set. Under **Made up** are the pages of the screen with made-up values: things whose `visible` flags put them in
+  the same place (tabs, windows, a question over a window) never show together, and the Designer finds them by where they land
+  (`tool/MadeUp.cpp`). A screen without saved values starts with the first page; **Everything on** shows every part at once. Made-up
+  values are read-only once there are sets. **Own values in <language>** (in the list, while the preview shows another language than the
+  project's) keeps what that language shows differently, such as names the game translates itself, in `<screen>[.<set>]@<language>.values`;
+  the preview, the gallery and the checks read it over the set.
+- **The game behind it**: a picture `<screen>.png` (or `<screen>.<set>.png` for one set) beside the values is drawn behind the screen in Preview
+  instead of the gray. **Take picture** under a running game saves it from the game without its UI (engine module `ui` 0.3.1 or later), `--take-backdrop` does the
+  same without a window. **View > Show the game behind it** hides it. The checks and approved pictures don't use it.
 - **Checks** (a tab beside Preview) shows the screen in every resolution, language and value set at once (ultrawide and phones only for screens
   with `at` or `safeArea` lines). Marked are texts that are cut or
   run over the edge, and on a 1920×1080 screen texts under 18 px or with too little contrast (WCAG: 4.5, 3 from 24 px). Contrast is
@@ -177,15 +400,18 @@ files the game reads as they are.
   per value set in the game's language on a 1920×1080 screen; right-click any other view to approve that too.
 - **From a running game** (bottom of Values): a game or editor of the same project started with the live connection
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
-  bound to this screen, **Follow** keeps copying twice a second. Saved `.ui` files reload in the running game by themselves.
+  bound to this screen, **Follow** keeps copying twice a second. `MkUI --take [<set>]` does the same without a window, for one screen
+  (`--file`) or all the game has open: real names, pictures and lengths to design with. Saved `.ui` files reload in the running game by themselves.
 - A file changed on disk reloads by itself when there are no edits. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo and redo.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects and files (unsaved edits are asked about first) and opens this one in the editor or another tool. Unsaved work is kept in the user's folder every 10 seconds; after a crash the next start offers to recover it. The status bar at the bottom shows unsaved work, problems, the open file, live connections and the selected node.
 
 ```
-MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
+MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--game-lang <language>] [--follow] [--resolution 0-7] [--frames N --capture shot.png]
 MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
+MkUI --take-backdrop [<set>] --project <project folder> --file ui/menu.ui   # no window: a running game's picture without its UI, shown behind the screen in Preview
+MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures
@@ -220,7 +446,7 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 
 ## The XAML-like layer (MealKit ROADMAP "UI 2", built)
 
-Implemented in `src/Document.cpp` and `src/Ui.cpp` (see `tests/UiTests.cpp`): named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`); component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb). Later additions are in "Screens, prompts and interaction".
+Implemented in `src/Document.cpp` and `src/Ui*.cpp` (`Ui.cpp` has a frame's course; `UiBind`, `UiLayout`, `UiDraw`, `UiInput`, `UiEdit` and `UiAccess` its parts, declared in `UiImpl.h`; see `tests/UiTests.cpp`): named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`); component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb). Later additions are in "Screens, prompts and interaction".
 Own format; no `.xaml` compatibility is promised.
 
 Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), Fluent UI System Icons (MIT), Pretendard (OFL-1.1), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).

@@ -29,6 +29,9 @@ public:
     // with spaces between ("key.W key.A key.S key.D"), empty when nothing is. false if there is no such action. Asked again every
     // frame, so a text follows the device and the player's bindings
     virtual bool actionInputs(const std::string& /*action*/, std::string& /*inputs*/) { return false; }
+    // The clipboard's text, for text inputs. false when there is none
+    virtual bool clipboard(std::string& /*text*/) { return false; }
+    virtual void setClipboard(const std::string& /*text*/) {}
     // PNG/JPEG → RGBA8. false if it can't be decoded
     virtual bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) = 0;
     // Copies pixels into an atlas region (no-op when there's nothing to draw with: layout-only use)

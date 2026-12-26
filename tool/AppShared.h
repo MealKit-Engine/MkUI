@@ -4,6 +4,7 @@
 
 #include "App.h"
 #include "Strings.h"
+#include "mkui/Raster.h"
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
@@ -48,6 +49,7 @@ inline constexpr const char* kIconCode = "\xEF\x8B\xAF";      // code Source
 inline constexpr const char* kIconWarning = "\xEF\xA1\xA9";   // warning Problems
 inline constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
 inline constexpr const char* kIconChecks = "\xEE\x8D\xA1";    // clipboard_task_list_ltr Checks
+inline constexpr const char* kIconScreens = kIconPreview;       // Screens
 inline constexpr const char* kIconTimeline = "\xEE\xB6\x83";  // timeline Timeline
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
@@ -132,6 +134,9 @@ inline bool inputLine(const char* label, std::string& s, ImGuiInputTextFlags fla
     return ImGui::InputText(label, s.data(), s.capacity() + 1, flags | ImGuiInputTextFlags_CallbackResize, stringCallback, &s);
 }
 
+// A curve to drag, a dot that shows it and the easing as text (tool/AppRuntime.cpp). true when it changed the easing
+bool curveEditor(std::string& easing);
+
 inline void folderPicked(void* user, const char* const* list, int) {
     if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
 }
@@ -148,7 +153,14 @@ inline std::vector<std::string> words(const std::string& s) {
     return w;
 }
 
+// The picture of a widget in the Library and of a node in the Tree (AppIcons.cpp)
+enum class WidgetIcon : u8 { Board, Frame, Shape, Component, Column, Row, Grid, Text, Dialogue, Image, Button, Toggle, Slider, Progress, Input, List, Ring, Portrait, Slots, Tooltip, Key, Scroll, Tabs, DropDown, Dialog, Stepper, Radial, Color, Menu, Pages, Keyboard, Radio };
+void drawWidgetIcon(ImDrawList* list, WidgetIcon icon, ImVec2 at, float side); // in the text color, dimmed when disabled
+WidgetIcon iconOf(const SourceNode& node, const Document& doc, const Theme& theme);
+std::string iconRoom(); // spaces in front of a row's name, where its picture goes
+
 struct Widget {
+    WidgetIcon icon;
     const char* label;
     const char* tooltip;
     const char* text; // the node as .ui lines
@@ -157,55 +169,278 @@ struct Widget {
 // Same widgets as MkEditor's library. Plain colors (not $tokens) so any theme takes them; field and action names are
 // placeholders (a missing field shows under Problems once a view model is bound)
 inline const Widget kWidgets[] = {
-    {trn("Panel"), trn("A box that lines its children up in a column (padding, gap, rounded corners)"),
+    {WidgetIcon::Column, trn("Panel"), trn("A box that lines its children up in a column (padding, gap, rounded corners)"),
      "frame panel\n  size 420 hug\n  layout column\n  gap 12\n  padding 24\n  fill #1B2130E6\n  radius 14\nend\n"},
-    {trn("Text"), trn("A line of text. {field} in it shows a view model value"), "text label\n  content Text\n  fontSize 28\n  color #FFFFFF\nend\n"},
-    {trn("Image"), trn("A picture from assets (set src to a PNG path)"), "image image\n  size 96 96\nend\n"},
-    {trn("Button"), trn("A button that sends an action when pressed"),
+    {WidgetIcon::Text, trn("Text"), trn("A line of text. {field} in it shows a view model value"), "text label\n  content Text\n  fontSize 28\n  color #FFFFFF\nend\n"},
+    {WidgetIcon::Dialogue, trn("Dialogue text"), trn("Text that appears letter by letter, with a part that shakes"),
+     "text line\n  size 720 hug\n  content I heard something. <wait:0.4><1>Behind you!</1>\n  fontSize 28\n  color #FFFFFF\n  typewriter 30 pause 0.25\n"
+     "  typedAction lineShown\n  span 1 color #FF6A5A effect shake\nend\n"},
+    {WidgetIcon::Image, trn("Image"), trn("A picture from assets (set src to a PNG path)"), "image image\n  size 96 96\nend\n"},
+    {WidgetIcon::Button, trn("Button"), trn("A button that sends an action when pressed"),
      "frame button\n  size 280 60\n  layout row\n  justify center\n  align center\n  fill #3B6FE0\n  radius 10\n  button confirm\n"
      "  on hover fill #5585F0\n  on pressed fill #2C58B8\n  on focus stroke 3 #FFFFFF\n  text buttonLabel\n    content Button\n    fontSize 26\n"
      "    color #FFFFFF\n  end\nend\n"},
-    {trn("Toggle"), trn("An on/off switch for a bool field"),
+    {WidgetIcon::Toggle, trn("Toggle"), trn("An on/off switch for a bool field"),
      "frame toggleRow\n  size hug hug\n  layout row\n  align center\n  gap 14\n  frame toggle\n    size 64 32\n    radius 16\n    fill #FFFFFF26\n"
      "    toggle enabled\n    on checked fill #3B6FE0\n    frame knobOff\n      pos 4 4\n      size 24 24\n      radius 12\n      fill #FFFFFF\n"
      "      visible !enabled\n    end\n    frame knobOn\n      pos 36 4\n      size 24 24\n      radius 12\n      fill #FFFFFF\n      visible enabled\n"
      "    end\n  end\n  text toggleLabel\n    content Option\n    fontSize 24\n    color #FFFFFF\n  end\nend\n"},
-    {trn("Slider"), trn("Drag to set a float field between a minimum and a maximum"),
+    {WidgetIcon::Slider, trn("Slider"), trn("Drag to set a float field between a minimum and a maximum"),
      "frame slider\n  size 320 28\n  radius 14\n  fill #FFFFFF26\n  clip\n  slider value01 0 1 0.01\n  on hover stroke 2 #FFFFFF40\n"
      "  frame sliderFill\n    size fill fill\n    widthRatio value01\n    radius 14\n    fill #3B6FE0\n  end\n"
      "  frame sliderThumb\n    size 28 28\n    radius 14\n    fill #FFFFFF\n    thumb\n  end\nend\n"},
-    {trn("Progress bar"), trn("A bar filled by a float field from 0 to 1 (health, loading)"),
+    {WidgetIcon::Progress, trn("Progress bar"), trn("A bar filled by a float field from 0 to 1 (health, loading)"),
      "frame progress\n  size 320 20\n  radius 10\n  fill #FFFFFF1A\n  clip\n  frame progressFill\n    size fill fill\n    widthRatio progress\n"
      "    radius 10\n    fill #4CC38A\n  end\nend\n"},
-    {trn("Text input"), trn("A box the player types into (a string field)"),
+    {WidgetIcon::Input, trn("Text input"), trn("A box the player types into (a string field)"),
      "frame inputBox\n  size 360 52\n  layout row\n  align center\n  padding 0 16\n  fill #00000055\n  stroke 1 #FFFFFF33\n  radius 10\n"
      "  text input\n    size fill hug\n    textInput text\n    maxLength 32\n    fontSize 24\n    color #FFFFFF\n    maxLines 1\n  end\nend\n"},
-    {trn("List"), trn("Repeats its first child for every element of a list field"),
+    {WidgetIcon::List, trn("List"), trn("Repeats its first child for every element of a list field"),
      "frame list\n  size 420 hug\n  layout column\n  gap 6\n  list items\n  frame row\n    size fill 48\n    layout row\n    align center\n"
      "    padding 0 14\n    radius 8\n    fill #FFFFFF0A\n    text rowName\n      content {name}\n      fontSize 22\n      color #FFFFFF\n    end\n  end\nend\n"},
-    {trn("Cooldown ring"), trn("A ring that closes with a float field from 0 to 1"),
+    {WidgetIcon::Ring, trn("Cooldown ring"), trn("A ring that closes with a float field from 0 to 1"),
      "frame cooldown\n  size 96 96\n  radius 48\n  fill #00000066\n  frame ring\n    size 96 96\n    radius 48\n    stroke 8 #FFFFFF\n    sweepField cooldown\n  end\nend\n"},
-    {trn("Round picture"), trn("A picture cut to a circle (portrait, minimap)"),
+    {WidgetIcon::Portrait, trn("Round picture"), trn("A picture cut to a circle (portrait, minimap)"),
      "frame portrait\n  size 128 128\n  radius 64\n  clip round\n  fill #00000055\n  image portraitImage\n    size fill fill\n  end\nend\n"},
-    {trn("Item slots"), trn("A row of slots; what is in one can be dragged to another. Game code moves the item when the action arrives"),
+    {WidgetIcon::Slots, trn("Item slots"), trn("A row of slots; what is in one can be dragged to another. Game code moves the item when the action arrives"),
      "frame slots\n  size hug hug\n  layout row\n  gap 10\n  list slots\n  frame slot\n    size 84 84\n    radius 10\n    fill #00000066\n    stroke 2 #FFFFFF33\n"
      "    drag item full\n    drop item moveItem\n    on dragged opacity 0.4\n    on drop stroke 3 #FFFFFF\n    image slotIcon\n      size fill fill\n      src {icon}\n"
      "      visible full\n    end\n  end\nend\n"},
-    {trn("Tooltip"), trn("A box that shows by the mouse. Name it in a node's Tooltip setting"),
+    {WidgetIcon::Tooltip, trn("Tooltip"), trn("A box that shows by the mouse. Name it in a node's Tooltip setting"),
      "frame tooltip\n  size hug hug\n  layout column\n  padding 8 14\n  radius 6\n  fill #101114F2\n  text tooltipText\n    content {tooltip}\n    fontSize 20\n"
      "    color #FFFFFF\n  end\nend\n"},
-    {trn("Key prompt"), trn("The key or button of an input action, for the device in use"),
+    {WidgetIcon::Key, trn("Key prompt"), trn("The key or button of an input action, for the device in use"),
      "text prompt\n  content <action:ui.confirm> Confirm\n  fontSize 26\n  color #FFFFFF\nend\n"},
-    {trn("Scroll area"), trn("Clips its content and scrolls it with the wheel or the gamepad"),
+    {WidgetIcon::Scroll, trn("Scroll area"), trn("Clips its content and scrolls it with the wheel or the gamepad"),
      "frame scrollBox\n  size 420 300\n  frame scrollArea\n    size 420 300\n    scroll\n    frame content\n      size fill hug\n      layout column\n      gap 8\n    end\n  end\n"
      "  frame scrollBar\n    pos 412 0\n    size 8 300\n    radius 4\n    fill #FFFFFF14\n    frame scrollThumb\n      size 8 40\n      radius 4\n      fill #FFFFFF66\n      thumb scrollArea\n    end\n  end\nend\n"},
+    {WidgetIcon::Tabs, trn("Tabs"), trn("Buttons of which one is chosen, and a page for each"),
+     "frame tabs\n  size 640 hug\n  layout column\n  gap 12\n  frame tabBar\n    size fill hug\n    layout row\n    gap 8\n"
+     "    frame tab0\n      size 140 48\n      layout row\n      justify center\n      align center\n      radius 8\n"
+     "      fill #FFFFFF1F\n      radio tab 0\n      on checked fill #3B6FE0\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text tab0Label\n        content Tab 1\n        fontSize 24\n        color #FFFFFF\n"
+     "      end\n    end\n    frame tab1\n      size 140 48\n      layout row\n      justify center\n      align center\n"
+     "      radius 8\n      fill #FFFFFF1F\n      radio tab 1\n      on checked fill #3B6FE0\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text tab1Label\n        content Tab 2\n        fontSize 24\n        color #FFFFFF\n"
+     "      end\n    end\n  end\n  frame page0\n    size fill 240\n    visible {tab} == 0\n    radius 10\n    fill #00000055\n"
+     "    text page0Label\n      pos 20 20\n      content Page 1\n      fontSize 24\n      color #FFFFFF\n    end\n  end\n"
+     "  frame page1\n    size fill 240\n    visible {tab} == 1\n    radius 10\n    fill #00000055\n    text page1Label\n"
+     "      pos 20 20\n      content Page 2\n      fontSize 24\n      color #FFFFFF\n    end\n  end\nend\n"},
+    {WidgetIcon::DropDown, trn("Drop-down list"), trn("Opens a list of a field's elements under it; the row pressed is written to an int field"),
+     "frame dropDown\n  size 320 52\n  frame dropDownBox\n    size fill fill\n    layout row\n    align center\n"
+     "    justify space-between\n    padding 0 16\n    radius 8\n    fill #FFFFFF1F\n    opens dropDownList\n"
+     "    on hover fill #FFFFFF33\n    on checked fill #3B6FE0\n    on focus stroke 3 #FFFFFF\n    text dropDownText\n"
+     "      content {choiceName}\n      fontSize 24\n      color #FFFFFF\n    end\n  end\n  frame dropDownList\n    size fill 240\n"
+     "    radius 8\n    fill #1B2130F7\n    scroll\n    frame dropDownRows\n      size fill hug\n      layout column\n"
+     "      padding 6\n      list choices\n      frame dropDownRow\n        size fill 44\n        layout row\n"
+     "        align center\n        padding 0 12\n        radius 6\n        radio choice row\n        closes\n"
+     "        on hover fill #FFFFFF26\n        on checked fill #3B6FE0\n        text dropDownRowText\n          content {name}\n"
+     "          fontSize 22\n          color #FFFFFF\n        end\n      end\n    end\n  end\nend\n"},
+    {WidgetIcon::Dialog, trn("Dialog"), trn("A box in the middle that holds everything else back until it is answered"),
+     "frame askBox\n  size 280 60\n  layout row\n  justify center\n  align center\n  radius 10\n  fill #3B6FE0\n"
+     "  opens dialog center\n  text askLabel\n    content Quit\n    fontSize 26\n    color #FFFFFF\n  end\n  frame dialog\n"
+     "    absolute\n    size 520 hug\n    layout column\n    gap 24\n    padding 32\n    radius 14\n    fill #1B2130\n"
+     "    modal #000000A0\n    transition 0.15 easeOut\n    on show opacity 0\n    on hide opacity 0\n    text dialogText\n"
+     "      size fill hug\n      content Are you sure?\n      fontSize 28\n      color #FFFFFF\n    end\n    frame dialogButtons\n"
+     "      size fill hug\n      layout row\n      justify end\n      gap 12\n      frame no\n        size 140 52\n"
+     "        layout row\n        justify center\n        align center\n        radius 8\n        fill #FFFFFF1F\n        closes\n"
+     "        on hover fill #FFFFFF33\n        on focus stroke 3 #FFFFFF\n        text noLabel\n          content No\n"
+     "          fontSize 24\n          color #FFFFFF\n        end\n      end\n      frame yes\n        size 140 52\n"
+     "        layout row\n        justify center\n        align center\n        radius 8\n        fill #FFFFFF1F\n"
+     "        button confirm\n        closes\n        on hover fill #FFFFFF33\n        on focus stroke 3 #FFFFFF\n"
+     "        text yesLabel\n          content Yes\n          fontSize 24\n          color #FFFFFF\n        end\n      end\n"
+     "    end\n  end\nend\n"},
+    {WidgetIcon::Stepper, trn("Stepper"), trn("A number with a button on each side"),
+     "frame stepper\n  size hug hug\n  layout row\n  align center\n  gap 12\n  frame less\n    size 52 52\n    layout row\n"
+     "    justify center\n    align center\n    radius 8\n    fill #FFFFFF1F\n    step count -1 0 10\n    repeat\n"
+     "    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n    text lessLabel\n      content -\n      fontSize 24\n"
+     "      color #FFFFFF\n    end\n  end\n  text stepperValue\n    size 72 hug\n    content {count}\n    fontSize 28\n"
+     "    textAlign center\n    color #FFFFFF\n  end\n  frame more\n    size 52 52\n    layout row\n    justify center\n"
+     "    align center\n    radius 8\n    fill #FFFFFF1F\n    step count 1 0 10\n    repeat\n    on hover fill #FFFFFF33\n"
+     "    on focus stroke 3 #FFFFFF\n    text moreLabel\n      content +\n      fontSize 24\n      color #FFFFFF\n    end\n  end\n"
+     "end\n"},
+    {WidgetIcon::Radial, trn("Radial menu"), trn("Choices in a circle: the pointer or the stick picks by direction"),
+     "frame radialMenu\n  size 480 480\n  layout radial 180\n  radialPick\n  frame choice1\n    size 96 96\n    layout row\n"
+     "    justify center\n    align center\n    radius 8\n    fill #FFFFFF1F\n    button choose1\n    radius 48\n"
+     "    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n    text choice1Label\n      content 1\n      fontSize 24\n"
+     "      color #FFFFFF\n    end\n  end\n  frame choice2\n    size 96 96\n    layout row\n    justify center\n    align center\n"
+     "    radius 8\n    fill #FFFFFF1F\n    button choose2\n    radius 48\n    on hover fill #FFFFFF33\n"
+     "    on focus stroke 3 #FFFFFF\n    text choice2Label\n      content 2\n      fontSize 24\n      color #FFFFFF\n    end\n"
+     "  end\n  frame choice3\n    size 96 96\n    layout row\n    justify center\n    align center\n    radius 8\n"
+     "    fill #FFFFFF1F\n    button choose3\n    radius 48\n    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n"
+     "    text choice3Label\n      content 3\n      fontSize 24\n      color #FFFFFF\n    end\n  end\n  frame choice4\n"
+     "    size 96 96\n    layout row\n    justify center\n    align center\n    radius 8\n    fill #FFFFFF1F\n    button choose4\n"
+     "    radius 48\n    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n    text choice4Label\n      content 4\n"
+     "      fontSize 24\n      color #FFFFFF\n    end\n  end\n  frame choice5\n    size 96 96\n    layout row\n    justify center\n"
+     "    align center\n    radius 8\n    fill #FFFFFF1F\n    button choose5\n    radius 48\n    on hover fill #FFFFFF33\n"
+     "    on focus stroke 3 #FFFFFF\n    text choice5Label\n      content 5\n      fontSize 24\n      color #FFFFFF\n    end\n"
+     "  end\n  frame choice6\n    size 96 96\n    layout row\n    justify center\n    align center\n    radius 8\n"
+     "    fill #FFFFFF1F\n    button choose6\n    radius 48\n    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n"
+     "    text choice6Label\n      content 6\n      fontSize 24\n      color #FFFFFF\n    end\n  end\nend\n"},
+    {WidgetIcon::Color, trn("Color picker"), trn("Saturation and brightness in a box, the hue on a slider (float fields)"),
+     "frame picker\n  size hug hug\n  layout column\n  gap 14\n  frame shadeBox\n    size 320 240\n"
+     "    pad saturation brightness01\n    padRange 0 1 1 0\n    fillHsv hue 1 1\n    frame toWhite\n      size fill fill\n"
+     "      fill linear 0 0 1 0 #FFFFFFFF #FFFFFF00\n    end\n    frame toBlack\n      size fill fill\n"
+     "      fill linear 0 0 0 1 #00000000 #000000FF\n    end\n    frame shadeThumb\n      size 20 20\n      radius 10\n"
+     "      stroke 3 #FFFFFF\n      fillHsv hue saturation brightness01\n      thumb\n    end\n  end\n  frame hueBar\n"
+     "    size 320 24\n    slider hue 0 360 1\n    layout row\n    frame hue0\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #FF0000 #FFFF00\n    end\n    frame hue1\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #FFFF00 #00FF00\n    end\n    frame hue2\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #00FF00 #00FFFF\n    end\n    frame hue3\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #00FFFF #0000FF\n    end\n    frame hue4\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #0000FF #FF00FF\n    end\n    frame hue5\n      size 53.4 fill\n"
+     "      fill linear 0 0 1 0 #FF00FF #FF0000\n    end\n    frame hueThumb\n      absolute\n      size 10 24\n"
+     "      stroke 3 #FFFFFF\n      thumb\n    end\n  end\nend\n"},
+    {WidgetIcon::Menu, trn("Context menu"), trn("A box whose right button opens a menu at the pointer"),
+     "frame menuArea\n  size 420 240\n  radius 10\n  fill #00000055\n  opens contextMenu pointer alt\n  frame contextMenu\n"
+     "    size 240 hug\n    layout column\n    padding 6\n    radius 8\n    fill #1B2130F7\n    frame menuUse\n      size 228 44\n"
+     "      layout row\n      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      button useItem\n"
+     "      closes all\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text menuUseLabel\n"
+     "        content Use\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame menuDrop\n      size 228 44\n"
+     "      layout row\n      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      button dropItem\n"
+     "      closes all\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text menuDropLabel\n"
+     "        content Drop\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\nend\n"},
+    {WidgetIcon::Pages, trn("Pages"), trn("Pages that are swiped sideways, with a dot for each"),
+     "frame pages\n  size 640 hug\n  layout column\n  align center\n  gap 12\n  frame pagesArea\n    size 640 300\n"
+     "    scroll horizontal\n    scrollSnap pages\n    pageField page\n    frame pagesRow\n      size hug fill\n      layout row\n"
+     "      frame sheet0\n        size 640 300\n        radius 12\n        fill #FFFFFF14\n      end\n      frame sheet1\n"
+     "        size 640 300\n        radius 12\n        fill #FFFFFF1F\n      end\n      frame sheet2\n        size 640 300\n"
+     "        radius 12\n        fill #FFFFFF2A\n      end\n    end\n  end\n  frame dots\n    size hug hug\n    layout row\n"
+     "    gap 10\n    frame dot0\n      size 14 14\n      radius 7\n      fill #FFFFFF55\n      radio page 0\n"
+     "      on checked fill #FFFFFF\n    end\n    frame dot1\n      size 14 14\n      radius 7\n      fill #FFFFFF55\n"
+     "      radio page 1\n      on checked fill #FFFFFF\n    end\n    frame dot2\n      size 14 14\n      radius 7\n"
+     "      fill #FFFFFF55\n      radio page 2\n      on checked fill #FFFFFF\n    end\n  end\nend\n"},
+    {WidgetIcon::Keyboard, trn("On-screen keyboard"), trn("Types into the text input in use, for a gamepad or a touch screen"),
+     "frame keyboard\n  size hug hug\n  layout column\n  align center\n  gap 6\n  padding 12\n  radius 12\n  fill #101114F2\n"
+     "  frame keys0\n    size hug hug\n    layout row\n    gap 6\n    frame key1\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 1\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key1Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key2\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 2\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key2Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key3\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 3\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key3Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key4\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 4\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key4Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key5\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 5\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key5Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key6\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 6\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key6Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key7\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 7\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key7Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key8\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 8\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key8Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key9\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 9\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key9Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame key0\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey 0\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text key0Label\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\n  frame keys1\n    size hug hug\n    layout row\n"
+     "    gap 6\n    frame keyQ\n      size 52 52\n      layout row\n      justify center\n      align center\n      radius 8\n"
+     "      fill #FFFFFF1F\n      typeKey q\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyQLabel\n"
+     "        content {typeKey}\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyW\n      size 52 52\n"
+     "      layout row\n      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey w\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyWLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyE\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey e\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyELabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyR\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey r\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyRLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyT\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey t\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyTLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyY\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey y\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyYLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyU\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey u\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyULabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyI\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey i\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyILabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyO\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey o\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyOLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyP\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey p\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyPLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\n  frame keys2\n    size hug hug\n    layout row\n"
+     "    gap 6\n    frame keyA\n      size 52 52\n      layout row\n      justify center\n      align center\n      radius 8\n"
+     "      fill #FFFFFF1F\n      typeKey a\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyALabel\n"
+     "        content {typeKey}\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyS\n      size 52 52\n"
+     "      layout row\n      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey s\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keySLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyD\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey d\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyDLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyF\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey f\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyFLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyG\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey g\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyGLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyH\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey h\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyHLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyJ\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey j\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyJLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyK\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey k\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyKLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n    frame keyL\n      size 52 52\n      layout row\n"
+     "      justify center\n      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey l\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyLLabel\n        content {typeKey}\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\n  frame keys3\n    size hug hug\n    layout row\n"
+     "    gap 6\n    frame keyShift\n      size 92 52\n      layout row\n      justify center\n      align center\n      radius 8\n"
+     "      fill #FFFFFF1F\n      typeKey shift\n      on checked fill #3B6FE0\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyShiftLabel\n        content Shift\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyZ\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey z\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyZLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyX\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey x\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyXLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyC\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey c\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyCLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyV\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey v\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyVLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyB\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey b\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyBLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyN\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey n\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyNLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyM\n      size 52 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey m\n      on hover fill #FFFFFF33\n"
+     "      on focus stroke 3 #FFFFFF\n      text keyMLabel\n        content {typeKey}\n        fontSize 24\n"
+     "        color #FFFFFF\n      end\n    end\n    frame keyBack\n      size 92 52\n      layout row\n      justify center\n"
+     "      align center\n      radius 8\n      fill #FFFFFF1F\n      typeKey backspace\n      repeat\n"
+     "      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n      text keyBackLabel\n        content Del\n"
+     "        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\n  frame keys4\n    size hug hug\n    layout row\n"
+     "    gap 6\n    frame keySpace\n      size 320 52\n      layout row\n      justify center\n      align center\n"
+     "      radius 8\n      fill #FFFFFF1F\n      typeKey space\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n"
+     "      text keySpaceLabel\n        content Space\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n"
+     "    frame keyEnter\n      size 140 52\n      layout row\n      justify center\n      align center\n      radius 8\n"
+     "      fill #FFFFFF1F\n      typeKey enter\n      on hover fill #FFFFFF33\n      on focus stroke 3 #FFFFFF\n"
+     "      text keyEnterLabel\n        content Enter\n        fontSize 24\n        color #FFFFFF\n      end\n    end\n  end\nend\n"},
 };
 
 
 // Property values (Inspector, Values, Preview)
 inline constexpr const char* kJustify[] = {"start", "center", "end", "space-between", "space-around", "space-evenly"};
 inline constexpr const char* kAlign[] = {"start", "center", "end", "stretch"};
-inline constexpr const char* kTextAlign[] = {"left", "center", "right"};
+inline constexpr const char* kTextAlign[] = {"left", "center", "right", "justify"};
 
 inline std::string num(float v) {
     char buf[32];
@@ -253,6 +488,22 @@ inline bool colorEdit(const char* label, float* rgba, ImGuiColorEditFlags flags,
     return mktool::color::edit(label, rgba, flags, false, tr("Outside the RGB range: shown with less chroma"), finished);
 }
 
+// A picture as a texture (the caller destroys it)
+inline SDL_Texture* textureOf(SDL_Renderer* renderer, const Canvas& picture) {
+    SDL_Texture* t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, static_cast<int>(picture.width), static_cast<int>(picture.height));
+    if (!t) return nullptr;
+    SDL_UpdateTexture(t, nullptr, picture.pixels.data(), static_cast<int>(picture.width * 4));
+    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    return t;
+}
+inline ImTextureID imageOf(SDL_Texture* t) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(t)); }
+
+inline std::string decimal(float v) { // at most two places, "12.5"
+    std::string s = mkkit::format("%.2f", v);
+    while (s.back() == '0') s.pop_back();
+    if (s.back() == '.') s.pop_back();
+    return s == "-0" ? "0" : s;
+}
 inline std::string wholePair(float x, float y) { return std::to_string(std::lround(x)) + " " + std::to_string(std::lround(y)); }
 
 // The game's languages: assets/strings/<language>.txt without editor.<language>.txt (the names of the game's fields in the editor)

@@ -1,6 +1,7 @@
 #include "mkui/Raster.h"
 
 #include "mkui/Host.h"
+#include "mkui/Vector.h"
 
 #include <algorithm>
 #include <cmath>
@@ -62,17 +63,17 @@ struct Shader {
         const f32 bx = q.gradient[2] - q.gradient[0], by = q.gradient[3] - q.gradient[1];
         return saturate(((u - q.gradient[0]) * bx + (v - q.gradient[1]) * by) / std::max(bx * bx + by * by, 1e-6f));
     }
-    // How far inside the glyph's edge, in screen pixels
+    // How far inside the glyph's edge, in screen pixels. Never past its box in the atlas: the next glyph is there
     f32 inside(f32 u, f32 v) const {
         f32 s = 0.0f;
-        if (atlases.glyphs) sample<1>(atlases.glyphs, mix(q.uv[0], q.uv[2], u), mix(q.uv[1], q.uv[3], v), &s);
+        if (atlases.glyphs) sample<1>(atlases.glyphs, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), &s);
         return (s - 0.5f) * q.sdfScale;
     }
     Color at(f32 x, f32 y) const {
         const f32 u = (x + hx) / std::max(q.rect[2], 1e-3f), v = (y + hy) / std::max(q.rect[3], 1e-3f);
         if (kind == kQuadGlyph) {
             const f32 in = inside(u, v), a = saturate(in + 0.5f);
-            Color out = premultiplied(c0, a);
+            Color out = premultiplied(paint == 1 ? mix(c0, c1, along(u, v)) : c0, a);
             if (q.strokeWidth > 0.0f) {
                 const Color o = premultiplied(stroke, saturate(in + 0.5f + q.strokeWidth) - a);
                 out = {out.r + o.r, out.g + o.g, out.b + o.b, out.a + o.a};
@@ -88,7 +89,7 @@ struct Shader {
         if (kind == kQuadImage) {
             const Color tint = paint == 1 ? mix(c0, stroke, along(u, v)) : c0;
             f32 t[4] = {};
-            if (atlases.images) sample<4>(atlases.images, mix(q.uv[0], q.uv[2], u), mix(q.uv[1], q.uv[3], v), t);
+            if (atlases.images) sample<4>(atlases.images, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), t);
             fill = {mix(t[0] * tint.r, c1.r, c1.a), mix(t[1] * tint.g, c1.g, c1.a), mix(t[2] * tint.b, c1.b, c1.a), t[3] * tint.a};
         } else if (paint == 1) fill = mix(c0, c1, along(u, v));
         else if (paint == 2) {
@@ -106,7 +107,7 @@ struct Shader {
 struct Masks {
     struct One {
         const Quad* q;
-        f32 hx, hy, cx, cy, co, si;
+        f32 hx, hy, cx, cy, co, si, shear;
         f32 dirX, dirY, edgeX, edgeY; // a sweep: its middle, and half its angle
     };
     One list[kMaxMaskDepth] = {};
@@ -119,7 +120,7 @@ struct Masks {
             One& o = list[count++];
             o.q = &m;
             o.hx = m.rect[2] * 0.5f, o.hy = m.rect[3] * 0.5f, o.cx = m.rect[0] + o.hx, o.cy = m.rect[1] + o.hy;
-            o.co = std::cos(m.rotation), o.si = std::sin(m.rotation);
+            o.co = std::cos(m.rotation), o.si = std::sin(m.rotation), o.shear = quadShear(m.flags);
             const f32 middle = m.gradient[0] + m.gradient[1] * 0.5f, half = std::fabs(m.gradient[1]) * 0.5f;
             o.dirX = std::sin(middle), o.dirY = -std::cos(middle), o.edgeX = std::sin(half), o.edgeY = std::cos(half);
             index = quadMask(m.flags);
@@ -129,7 +130,7 @@ struct Masks {
         f32 out = 1.0f;
         for (u32 i = 0; i < count; ++i) {
             const One& o = list[i];
-            const f32 dx = px - o.cx, dy = py - o.cy, x = dx * o.co + dy * o.si, y = dy * o.co - dx * o.si;
+            const f32 dx = px - o.cx, dy = py - o.cy, y = dy * o.co - dx * o.si, x = dx * o.co + dy * o.si + o.shear * y;
             out *= saturate(0.5f - Shader(*o.q, atlases).distance(x, y));
             const u32 kind = o.q->flags & (3u << 4);
             if (kind == kMaskSweep) {
@@ -180,12 +181,18 @@ struct Area {
 
 u8 toByte(f32 v) { return static_cast<u8>(std::clamp(v, 0.0f, 255.0f) + 0.5f); }
 
-void blend(u8* p, const Color& c, bool invert) {
+void blend(u8* p, const Color& c, BlendMode mode) {
     if (c.a <= 0.0f) return;
     const f32 keep = 1.0f - c.a;
-    if (invert) {
+    if (mode != BlendMode::Normal) {
         const f32 from[3] = {c.r, c.g, c.b};
-        for (int i = 0; i < 3; ++i) p[i] = toByte(from[i] * (255.0f - static_cast<f32>(p[i])) + static_cast<f32>(p[i]) * (1.0f - from[i]));
+        for (int i = 0; i < 3; ++i) {
+            const f32 behind = static_cast<f32>(p[i]);
+            p[i] = toByte(mode == BlendMode::Invert     ? from[i] * (255.0f - behind) + behind * (1.0f - from[i])
+                          : mode == BlendMode::Add      ? from[i] * 255.0f + behind
+                          : mode == BlendMode::Multiply ? from[i] * behind + behind * keep
+                                                        : from[i] * (255.0f - behind) + behind);
+        }
         p[3] = toByte(c.a * 255.0f + static_cast<f32>(p[3]) * keep);
         return;
     }
@@ -216,12 +223,46 @@ void flatten(Canvas& canvas, u32 behind) {
     }
 }
 
+namespace {
+
+// kQuadBackdrop: the canvas so far, blurred, in the quad's box
+void drawBackdrop(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const Area& area, const std::vector<Quad>* quads) {
+    const int reach = static_cast<int>(std::ceil(std::min(q.softness, 1e6f)));
+    const int x0 = std::max(area.x0 - reach, 0), y0 = std::max(area.y0 - reach, 0);
+    const int x1 = std::min(area.x1 + reach, static_cast<int>(canvas.width)), y1 = std::min(area.y1 + reach, static_cast<int>(canvas.height));
+    const u32 w = static_cast<u32>(x1 - x0), h = static_cast<u32>(y1 - y0);
+    std::vector<f32> parts[4], weight(static_cast<size_t>(w) * h, 1.0f); // the canvas ends somewhere: what is beyond doesn't count
+    for (size_t c = 0; c < 4; ++c) {
+        parts[c].resize(weight.size());
+        for (u32 y = 0; y < h; ++y)
+            for (u32 x = 0; x < w; ++x) parts[c][static_cast<size_t>(y) * w + x] = static_cast<f32>(canvas.at(static_cast<u32>(x0) + x, static_cast<u32>(y0) + y)[c]);
+        blurCoverage(parts[c], w, h, q.softness);
+    }
+    blurCoverage(weight, w, h, q.softness);
+    const Shader shader(q, atlases);
+    const Masks masks(q, atlases, quads);
+    for (int y = area.y0; y < area.y1; ++y)
+        for (int x = area.x0; x < area.x1; ++x) {
+            f32 lx, ly;
+            area.local(x, y, lx, ly);
+            f32 share = saturate(0.5f - shader.distance(lx, ly)) * shader.c1.a;
+            if (masks.count) share *= masks.at(static_cast<f32>(x) + 0.5f, static_cast<f32>(y) + 0.5f);
+            if (share <= 0.0f) continue;
+            const size_t i = static_cast<size_t>(y - y0) * w + static_cast<size_t>(x - x0);
+            u8* p = &canvas.pixels[(static_cast<size_t>(y) * canvas.width + static_cast<size_t>(x)) * 4];
+            for (size_t c = 0; c < 4; ++c) p[c] = toByte(mix(static_cast<f32>(p[c]), parts[c][i] / std::max(weight[i], 1e-4f), share));
+        }
+}
+
+} // namespace
+
 void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const std::vector<Quad>* quads) {
     if ((q.flags & kQuadKinds) == kQuadMask) return;
     const Area area(q, canvas);
     if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
+    if ((q.flags & kQuadKinds) == kQuadBackdrop) return drawBackdrop(q, atlases, canvas, area, quads);
     const Shader shader(q, atlases);
-    const bool invert = (q.flags & kQuadInvert) != 0;
+    const BlendMode mode = quadBlend(q.flags);
     const Masks masks(q, atlases, quads);
     // The even inside of a plain filled box is one color: most of a screen's pixels
     int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
@@ -238,7 +279,7 @@ void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const s
         for (int x = area.x0; x < area.x1; ++x) {
             if (even && x == ix0) {
                 if (solid.a > 0.0f)
-                    for (; x < ix1; ++x) blend(row + static_cast<size_t>(x) * 4, solid, invert);
+                    for (; x < ix1; ++x) blend(row + static_cast<size_t>(x) * 4, solid, mode);
                 x = ix1;
                 if (x >= area.x1) break;
             }
@@ -250,7 +291,7 @@ void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const s
                 const f32 m = masks.at(static_cast<f32>(x) + 0.5f, static_cast<f32>(y) + 0.5f);
                 c = {c.r * m, c.g * m, c.b * m, c.a * m};
             }
-            blend(row + static_cast<size_t>(x) * 4, c, invert);
+            blend(row + static_cast<size_t>(x) * 4, c, mode);
         }
     }
 }

@@ -22,4 +22,8 @@ constexpr u32 rgba(u8 r, u8 g, u8 b, u8 a = 255) {
     return static_cast<u32>(r) | (static_cast<u32>(g) << 8) | (static_cast<u32>(b) << 16) | (static_cast<u32>(a) << 24);
 }
 
+// How a node goes over what is behind it. Invert: "blend invert" turns it to its negative (white: all of it)
+enum class BlendMode : u8 { Normal, Invert, Add, Multiply, Screen };
+inline constexpr const char* kBlendNames[] = {"normal", "invert", "add", "multiply", "screen"};
+
 } // namespace mkui

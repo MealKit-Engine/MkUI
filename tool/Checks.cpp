@@ -75,15 +75,32 @@ ScreenChecker::ScreenChecker(const std::string& project) : m_project(project), m
     rules = readRules(project);
 }
 
-std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyResolution) const {
+const MadeUp& ScreenChecker::madeUp(const std::string& file) {
+    if (const auto at = m_madeUp.find(file); at != m_madeUp.end()) return at->second;
+    const CheckResult r = run({file, m_hasLanguage ? m_language : language, std::string(1, kPageMark), kResolutions[0].w, kResolutions[0].h}, false);
+    return m_madeUp[file] = madeUpOf(r.doc, r.boxes);
+}
+
+std::vector<std::string> ScreenChecker::sets(const std::string& file) {
     std::vector<std::string> sets = valueSetsOf(m_project, file);
-    if (sets.empty()) sets.emplace_back(); // no file: every flag on
+    if (sets.empty()) sets = madeUp(file).pages;
+    if (sets.empty()) sets.emplace_back(); // everything on, and nothing in the way of anything else
+    return sets;
+}
+
+Values ScreenChecker::valuesOf(const std::string& file, const std::string& set, const std::string& language) {
+    if (set.empty() || set[0] != kPageMark) return savedValues(m_project, file, set, language);
+    return set.size() == 1 ? Values{} : madeUp(file).of(set);
+}
+
+std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyResolution) {
+    const std::vector<std::string> sets = this->sets(file);
     // The shapes few games have are asked of the screens that were made for them
     std::string text;
     bool shapes = false;
-    if (everyResolution && (file == m_draftFile || readText(m_host.assetFile(file), text))) {
-        DesignerHost host;
-        host.assets = m_host.assets, host.moduleAssets = m_host.moduleAssets, host.quiet = true;
+    DesignerHost host;
+    host.assets = m_host.assets, host.moduleAssets = m_host.moduleAssets, host.quiet = true;
+    if (everyResolution && (file == m_draftFile || host.readFile(file, text))) {
         host.themeDraft = m_host.themeDraft, host.hasThemeDraft = m_host.hasThemeDraft;
         Document doc;
         Theme theme;
@@ -101,6 +118,7 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
 
 CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     CheckResult out;
+    Values values = valuesOf(view.file, view.set, view.language); // first: may run the view with everything on
     if (!m_hasLanguage || m_language != view.language) {
         m_host.loadStrings(view.language);
         m_language = view.language, m_hasLanguage = true;
@@ -116,7 +134,6 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     Theme theme;
     loadTheme(theme, m_host);
     parseDocument(text, view.file, doc, m_host, &theme);
-    Values values = readValues(valuesPath(m_project, view.file, view.set));
     ValueModel model = modelOf(fieldsOf(doc, m_host), values);
     const ScreenId screen = m_ui.open(view.file);
     if (view.file == m_draftFile) m_ui.setDraft(screen, &m_draft);
@@ -152,8 +169,16 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
         if (f.low) add(out.issues, Issue::Contrast);
         if (f.overGame) add(out.notes, Issue::Contrast);
     }
-    if (measure) flatten(m_picture, kGameColor);
+    if (measure)
+        for (const AccessNode& a : m_ui.accessTree(screen)) {
+            if (!a.focusable || !a.label.empty() || rules.allows(view.file, a.name, Issue::Label)) continue;
+            const auto box = std::find_if(out.boxes.begin(), out.boxes.end(), [&](const NodeBox& b) { return b.name == a.name; });
+            if (box != out.boxes.end() && std::none_of(out.notes.begin(), out.notes.end(), [&](const CheckIssue& i) { return i.issue == Issue::Label && i.docNode == box->node; }))
+                out.notes.push_back({Issue::Label, a.name, box->node, {}, {}});
+        }
+    if (measure && !seeThrough) flatten(m_picture, kGameColor);
     m_ui.bind(screen, Model{}); // model goes away here
+    out.doc = std::move(doc);
     return out;
 }
 
@@ -275,6 +300,7 @@ void print(const std::vector<Seen>& seen, const CheckRules& rules, bool notes) {
             if (notes) std::printf("contrast %.1f to %.1f depending on the game behind it, %g needed", static_cast<double>(f.contrast), static_cast<double>(f.best), static_cast<double>(f.needed));
             else std::printf("contrast %.1f, %g needed (%s on %s)", static_cast<double>(f.best), static_cast<double>(f.needed), hexOf(f.color).c_str(), hexOf(f.behind).c_str());
             break;
+        case Issue::Label: std::printf("a screen reader has no name for it (\"label\")"); break;
         }
         std::printf(" [%s%s]\n", s.first.c_str(), s.views > 1 ? (" and " + std::to_string(s.views - 1) + " more").c_str() : "");
     }

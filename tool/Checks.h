@@ -21,14 +21,43 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host); // the vi
 Values readValues(const std::filesystem::path& path);
 ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values); // adds the made-up value of what values doesn't have
 // set: "" for <screen>.values, else <screen>.<set>.values
-std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set);
+// language: "" for the set itself, else <screen>[.<set>]@<language>.values with only what that language shows differently
+std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language = {});
+bool hasLanguageValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language);
+Values savedValues(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language); // with that language's over them
+// Into the language's file when it has one, else into the set itself. false: cannot write
+bool saveValuesOf(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language, const Values& values);
+std::vector<std::filesystem::path> sampleFilesOf(const std::string& project, const std::string& uiFile); // every file of the screen in art/ui/samples
+// The game behind the screen: <screen>.<set>.png beside the values, else <screen>.png, else ""
+std::filesystem::path backdropPath(const std::string& project, const std::string& uiFile, const std::string& set);
 std::vector<std::string> valueSetsOf(const std::string& project, const std::string& uiFile); // "" first
+bool writeValues(const std::filesystem::path& path, const std::string& uiFile, const Values& values);
+
+// Without a file the values are made up: a page for each group of things that never show together (tool/MadeUp.cpp). Their sets
+// are called "@" and the flag that shows them; "@" alone is everything at once
+inline constexpr char kPageMark = '@';
+struct MadeUp {
+    std::vector<std::string> pages; // "@settings"; empty: nothing on the screen gets in the way of anything else
+    std::vector<Values> values;     // per page: what differs from everything on
+    Values of(const std::string& set) const {
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (pages[i] == set) return values[i];
+        return {};
+    }
+};
+MadeUp madeUpOf(const Document& doc, const std::vector<NodeBox>& boxes); // boxes: of the screen with everything on
+
+// --take: the values of the screens a running game has open, saved as value sets. Exit code 1 when there are none
+// language: only what differs from the saved set goes into that language's file
+int takeValues(const std::string& project, const std::string& file, const std::string& set, const std::string& language);
+// --take-backdrop: the running game without its UI, as the picture behind file
+int takeBackdrop(const std::string& project, const std::string& file, const std::string& set);
 std::string screenStem(const std::string& uiFile); // "ui/hud.ui" -> "hud", "ui/shop/item.ui" -> "shop_item": its files in art/ui
 
 // ---------------------------------------------------------------- Rules: art/ui/checks.txt
 
-enum class Issue : u8 { Error, Cut, Edge, Small, Contrast };
-inline constexpr const char* kIssueNames[] = {"error", "cut", "edge", "small", "contrast"}; // in checks.txt
+enum class Issue : u8 { Error, Cut, Edge, Small, Contrast, Label };
+inline constexpr const char* kIssueNames[] = {"error", "cut", "edge", "small", "contrast", "label"}; // in checks.txt
 
 struct CheckRules {
     struct Allowed { // "allow ui/hud.ui score small": meant to be like that
@@ -58,8 +87,9 @@ struct CheckIssue {
     TextFinding finding;
 };
 struct CheckResult {
+    Document doc;
     std::vector<CheckIssue> issues; // without the allowed ones
-    std::vector<CheckIssue> notes;  // texts whose contrast depends on the game behind them
+    std::vector<CheckIssue> notes;  // texts whose contrast depends on the game behind them, widgets a screen reader has no name for
     std::vector<NodeBox> boxes;
     ScreenInfo info;
 };
@@ -68,7 +98,7 @@ class ScreenChecker {
 public:
     explicit ScreenChecker(const std::string& project);
     // Unsaved text shown instead of the file
-    void setDraft(const std::string& file, const std::string& text) { m_draftFile = file, m_draft = text; }
+    void setDraft(const std::string& file, const std::string& text) { m_draftFile = file, m_draft = text, m_madeUp.clear(); }
     void setTheme(const std::string& text) { m_host.themeDraft = text, m_host.hasThemeDraft = true; }
 
     std::vector<std::string> files;     // screens, without the theme and the components (they are checked in the screens using them)
@@ -77,14 +107,20 @@ public:
     CheckRules rules;
 
     // Every value set and language, in every resolution the preview has (or only 1920 x 1080)
-    std::vector<CheckView> views(const std::string& file, bool everyResolution) const;
+    std::vector<CheckView> views(const std::string& file, bool everyResolution);
+    // The value sets of a screen, or its made-up pages when it has none. Never empty
+    std::vector<std::string> sets(const std::string& file);
+    Values valuesOf(const std::string& file, const std::string& set, const std::string& language);
+    const MadeUp& madeUp(const std::string& file);
     // Lays the view out and looks for cut texts; measure: also text size and contrast, and draws picture (opaque, over the preview's gray)
     CheckResult run(const CheckView& view, bool measure);
+    bool seeThrough = false; // picture() keeps what the screen leaves open, premultiplied, instead of the gray
     const Canvas& picture() const { return m_picture; } // of the last run with measure
     Canvas thumbnail(u32 width); // of the last run, laid out as the view is and drawn small
 
 private:
     std::string m_project, m_draftFile, m_draft;
+    std::map<std::string, MadeUp> m_madeUp; // per file
     DesignerHost m_host;
     System m_ui;
     std::string m_language;

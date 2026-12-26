@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -16,6 +17,7 @@
 namespace mkui {
 namespace {
 
+constexpr f32 kLargestNumber = 1e9f;
 constexpr u32 kFormatVersion = 1; // "@format ui 1" (only version 1 for now, so no migrate)
 
 // Format line: true if the line is one (warns about other kinds/newer versions/wrong shapes through the host)
@@ -71,8 +73,8 @@ bool parseNumber(const std::string& s, const Theme* theme, f32& out) {
     if (!s.empty() && s[0] == '$') return theme && theme->number(s.substr(1), out);
     char* end = nullptr;
     const f32 v = std::strtof(s.c_str(), &end);
-    if (end == s.c_str() || *end) return false;
-    out = v;
+    if (end == s.c_str() || *end || std::isnan(v)) return false;
+    out = std::clamp(v, -kLargestNumber, kLargestNumber); // whole numbers made of it stay in range
     return true;
 }
 
@@ -165,12 +167,66 @@ bool parsePaint(const std::vector<std::string>& t, const Theme* theme, Paint& ou
         out.kind = t[1] == "none" ? PaintKind::None : PaintKind::Solid;
         return true;
     }
-    if (t.size() == 8 && (t[1] == "linear" || t[1] == "radial")) {
-        out.kind = t[1] == "linear" ? PaintKind::Linear : PaintKind::Radial;
-        for (int i = 0; i < 4; ++i)
-            if (!parseNumber(t[2 + static_cast<size_t>(i)], theme, out.p[i])) return false;
-        return parseColor(t[6], out.c0) && parseColor(t[7], out.c1);
+    if (t.size() < 2) return false;
+    const size_t numbers = t[1] == "linear" || t[1] == "radial" ? 4 : t[1] == "conic" ? 3 : 0; // then colors, each with its place (0..1) or without
+    if (!numbers || t.size() < 2 + numbers + 2) return false;
+    out.kind = t[1] == "linear" ? PaintKind::Linear : t[1] == "radial" ? PaintKind::Radial : PaintKind::Conic;
+    for (size_t i = 0; i < numbers; ++i)
+        if (!parseNumber(t[2 + i], theme, out.p[i])) return false;
+    std::vector<PaintStop> stops;
+    bool placed = false;
+    for (size_t i = 2 + numbers; i < t.size(); ++i) {
+        PaintStop s;
+        s.at = -1.0f;
+        if (!parseColor(t[i], s.color)) return false;
+        f32 at = 0;
+        if (i + 1 < t.size() && t[i + 1][0] != '#' && parseNumber(t[i + 1], theme, at)) s.at = std::clamp(at, 0.0f, 1.0f), placed = true, ++i;
+        stops.push_back(std::move(s));
     }
+    if (stops.size() < 2) return false;
+    out.c0 = stops.front().color, out.c1 = stops.back().color;
+    if (stops.size() == 2 && !placed && out.kind != PaintKind::Conic) return true;
+    // Those without a place lie evenly between the ones that have one
+    if (stops.front().at < 0.0f) stops.front().at = 0.0f;
+    if (stops.back().at < 0.0f) stops.back().at = 1.0f;
+    for (size_t i = 1; i < stops.size(); ++i) {
+        size_t next = i;
+        while (stops[next].at < 0.0f) ++next;
+        if (next > i) stops[i].at = stops[i - 1].at + (stops[next].at - stops[i - 1].at) / static_cast<f32>(next - i + 1);
+        stops[i].at = std::max(stops[i].at, stops[i - 1].at);
+    }
+    out.stops = std::move(stops);
+    return true;
+}
+
+bool parseShape(const std::vector<std::string>& t, const std::string& line, const Theme* theme, Shape& out) {
+    const size_t args = t.size() - 1;
+    if (args < 1) return false;
+    const LineCap cap = out.cap; // lines of their own
+    const LineJoin join = out.join;
+    out = {};
+    out.cap = cap, out.join = join;
+    const auto numbers = [&](size_t least, size_t most) {
+        if (args - 1 < least || args - 1 > most) return false;
+        for (size_t i = 0; i + 1 < args; ++i)
+            if (!parseNumber(t[2 + i], theme, out.p[i])) return false;
+        return true;
+    };
+    using Kind = Shape::Kind;
+    if (t[1] == "box") return args == 1;
+    if (t[1] == "ellipse") return out.kind = Kind::Ellipse, args == 1;
+    if (t[1] == "polygon") return out.kind = Kind::Polygon, numbers(1, 2) && out.p[0] >= 3.0f;
+    if (t[1] == "star") return out.kind = Kind::Star, out.p[1] = 0.5f, numbers(1, 3) && out.p[0] >= 3.0f;
+    if (t[1] == "ring") return out.kind = Kind::Ring, out.p[2] = 360.0f, numbers(1, 3);
+    if (t[1] != "path" || args < 4) return false;
+    out.kind = Kind::Path;
+    return parseNumber(t[2], theme, out.w) && parseNumber(t[3], theme, out.h) && out.w > 0.0f && out.h > 0.0f && parsePathData(rest(line, 4), out.path);
+}
+
+template <size_t N, class E>
+bool parseName(const std::string& s, const char* const (&names)[N], E& out) {
+    for (size_t i = 0; i < N; ++i)
+        if (s == names[i]) return out = static_cast<E>(i), true;
     return false;
 }
 
@@ -181,6 +237,7 @@ bool parseState(const std::string& s, State& out) {
             out = static_cast<State>(i);
             return true;
         }
+    if (s == "invalid") return out = State::Invalid, true;
     return false;
 }
 
@@ -215,7 +272,7 @@ std::string mergeKey(const std::string& line) {
     if (t.empty()) return {};
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
-    if (k == "span" && t.size() > 1) return "span " + t[1];
+    if ((k == "span" || k == "gesture" || k == "setLocal") && t.size() > 1) return k + " " + t[1];
     if (k == "at") {
         AtRule rule;
         if (const size_t at = parseAt(t, rule)) return line.substr(0, line.size() - rest(line, at).size()) + mergeKey(rest(line, at));
@@ -229,7 +286,7 @@ std::string mergeKey(const std::string& line) {
         for (const char* name : kTransitionPropNames)
             if (t[1] == name) return "transition " + t[1];
     if (k == "key" || k == "content") return "text";
-    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput"})
+    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput", "radio", "step", "pad", "typeKey"})
         if (k == w) return "widget";
     return k;
 }
@@ -283,11 +340,44 @@ struct StyleExpander {
     }
 };
 
-bool parseEase(const std::string& s, Ease& out) {
-    static const char* names[] = {"linear", "easeIn", "easeOut", "easeInOut"};
-    for (int i = 0; i < 4; ++i)
-        if (s == names[i]) return out = static_cast<Ease>(i), true;
-    return false;
+constexpr const char* kEaseNames[] = {"linear", "easeIn", "easeOut", "easeInOut", "easeInSine", "easeOutSine", "easeInOutSine", "easeInQuad", "easeOutQuad",
+                                      "easeInOutQuad", "easeInExpo", "easeOutExpo", "easeInOutExpo", "easeInBack", "easeOutBack", "easeInOutBack",
+                                      "easeOutElastic", "easeInBounce", "easeOutBounce", "hold"};
+static_assert(std::size(kEaseNames) == static_cast<size_t>(Ease::Named));
+constexpr const char* kEaseUsage = "linear|easeIn|easeOut|easeInOut (also ...Sine, ...Quad, ...Expo, ...Back), easeOutElastic, easeInBounce, easeOutBounce, hold, bezier(x1,y1,x2,y2), spring(<swings>), steps(<count>)";
+
+// The value of a "local" or "setLocal" line
+void readLocal(const std::string& word, WhenValue& kind, f64& number, std::string& text) {
+    char* end = nullptr;
+    const f64 v = std::strtod(word.c_str(), &end);
+    if (!word.empty() && *end == '\0' && std::isfinite(v)) kind = WhenValue::Number, number = v;
+    else if (word == "true" || word == "false") kind = WhenValue::Bool, number = word == "true" ? 1.0 : 0.0;
+    else kind = WhenValue::String, text = word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
+}
+
+// Condition of a "when" line or of a machine's step from t[at] on: "{field}" or "{field} <op> <value>". Gives where it ends, 0: none
+size_t parseCondition(const std::vector<std::string>& t, size_t at, WhenRule& w, const char** problem) {
+    if (at >= t.size() || t[at].size() < 3 || t[at].front() != '{' || t[at].back() != '}') return 0;
+    w.field = t[at].substr(1, t[at].size() - 2);
+    if (at + 2 >= t.size() || !parseCmp(t[at + 1], &w.cmp)) return at + 1;
+    const std::string& c = t[at + 2];
+    char* end = nullptr;
+    const f64 number = std::strtod(c.c_str(), &end);
+    if (!c.empty() && end && *end == '\0' && std::isfinite(number)) {
+        w.kind = WhenValue::Number;
+        w.number = number;
+    } else if (c == "true" || c == "false") {
+        w.kind = WhenValue::Bool;
+        w.number = c == "true" ? 1.0 : 0.0;
+    } else {
+        w.kind = WhenValue::String;
+        w.text = c.size() >= 2 && c.front() == '"' && c.back() == '"' ? c.substr(1, c.size() - 2) : c;
+        if (w.cmp != Cmp::Eq && w.cmp != Cmp::Ne) {
+            if (problem) *problem = "a word compares with == and != only";
+            return 0;
+        }
+    }
+    return at + 3;
 }
 
 bool parseProp(const std::string& s, AnimProp& out) {
@@ -329,12 +419,34 @@ struct AnimBlock {
                 if (args != 1 || !parseNumber(t[1], theme, value) || value <= 0.0f) error(lineNo, "duration <seconds> above 0");
                 else a.duration = value, timed = true;
             } else if (k == "easing") {
-                if (args != 1 || !parseEase(t[1], a.ease)) error(lineNo, "easing linear|easeIn|easeOut|easeInOut");
+                if (args != 1 || !parseEase(t[1], a.ease)) error(lineNo, std::string("easing ") + kEaseUsage);
             } else if (k == "loop") {
-                if (args == 1 && t[1] == "once") a.loop = AnimLoop::Once;
-                else if (args == 1 && t[1] == "loop") a.loop = AnimLoop::Repeat;
-                else if (args == 1 && t[1] == "pingpong") a.loop = AnimLoop::PingPong;
-                else error(lineNo, "loop once|loop|pingpong");
+                const bool counted = args == 2 && parseNumber(t[2], theme, value) && value >= 1.0f && t[1] != "once";
+                a.loops = counted ? static_cast<u32>(value) : 0u;
+                if (args != 1 && !counted) error(lineNo, "loop once|loop|pingpong [<times>]");
+                else if (t[1] == "once") a.loop = AnimLoop::Once;
+                else if (t[1] == "loop") a.loop = AnimLoop::Repeat;
+                else if (t[1] == "pingpong") a.loop = AnimLoop::PingPong;
+                else error(lineNo, "loop once|loop|pingpong [<times>]");
+            } else if (k == "delay") {
+                if (args != 1 || !parseNumber(t[1], theme, value) || value < 0.0f) error(lineNo, "delay <seconds>");
+                else a.delay = value;
+            } else if (k == "event") {
+                if (args != 2 || !parseNumber(t[1], theme, value) || value < 0.0f) error(lineNo, "event <seconds> <action>");
+                else a.events.push_back({value, t[2]});
+            } else if (k == "onEnd") {
+                if (args != 1) error(lineNo, "onEnd <action>");
+                else a.endAction = t[1];
+            } else if (k == "path") {
+                const bool turns = args > 0 && t.back() == "turn";
+                std::vector<f32> points;
+                bool good = true;
+                for (size_t i = 1; i <= args - (turns ? 1 : 0) && good; ++i) {
+                    good = parseNumber(t[i], theme, value);
+                    points.push_back(value);
+                }
+                if (!good || points.size() < 4 || points.size() % 2) error(lineNo, "path <x0> <y0> <x1> <y1> ... [turn]");
+                else a.path = std::move(points), a.pathTurns = turns;
             } else if (k == "key") {
                 AnimKey key;
                 AnimProp prop;
@@ -342,7 +454,7 @@ struct AnimBlock {
                 const bool eased = args == 4 && parseEase(t[4], ease);
                 if ((args != 3 && !eased) || !parseNumber(t[1], theme, key.time) || key.time < 0.0f || !parseProp(t[2], prop) ||
                     !(isColorProp(prop) ? parseColor(t[3], key.color) : parseNumber(t[3], theme, key.value))) {
-                    error(lineNo, "key <seconds> <property> <value> [linear|easeIn|easeOut|easeInOut]");
+                    error(lineNo, std::string("key <seconds> <property> <value> [easing]: ") + kEaseUsage);
                     continue;
                 }
                 key.ease = ease;
@@ -374,7 +486,7 @@ struct AnimBlock {
                 if (keyed) error(lineNo, "'" + k + "' has keys and a line of its own: use one of them");
                 else addTrack(a, track);
             } else {
-                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, x, y, scale, rotation, sweep, key, duration, easing, loop)");
+                error(lineNo, "unknown animation line '" + k + "' (opacity, brightness, radius, fill, color, tint, x, y, scale, rotation, sweep, turn, zoomX, zoomY, skew, tiltX, tiltY, key, path, duration, delay, easing, loop, event, onEnd)");
             }
         }
         f32 last = 0.0f;
@@ -386,7 +498,10 @@ struct AnimBlock {
             }
         if (!timed && last > 0.0f) a.duration = last;
         else if (last > a.duration + 1e-4f) error(line, "animation '" + name + "' has a key after its duration");
-        if (a.tracks.empty()) return error(line, "animation '" + name + "' animates nothing"), void();
+        for (const AnimEvent& e : a.events)
+            if (e.time > a.duration + 1e-4f) error(line, "animation '" + name + "' has an event after its duration");
+        if (a.tracks.empty() && a.path.empty() && a.events.empty()) return error(line, "animation '" + name + "' animates nothing"), void();
+        std::stable_sort(a.events.begin(), a.events.end(), [](const AnimEvent& x, const AnimEvent& y) { return x.time < y.time; });
         out.push_back(std::move(a));
     }
     static void addTrack(Animation& a, const AnimTrack& track) {
@@ -476,7 +591,7 @@ std::string resourceLine(const Resource& r) {
     return line;
 }
 
-bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
+bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const std::vector<std::string>& variants) {
     out = {};
     const std::string path = std::string("assets/") + kThemeFile;
     std::string text;
@@ -491,6 +606,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
     AnimBlock anim;
     std::vector<u32> resourceLines;
     StyleBlock block;
+    std::vector<std::pair<u32, std::vector<std::string>>> varied; // "variant <name> <line>": after the plain lines, whose values they replace
     while (pos < text.size()) {
         size_t end = text.find('\n', pos);
         if (end == std::string::npos) end = text.size();
@@ -520,6 +636,16 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
         }
         if (t[0] == "style") {
             block.begin(t, lineNo);
+            continue;
+        }
+        if (t[0] == "variant") {
+            static constexpr const char* kVaried[] = {"color", "number", "paint", "shadow", "font", "image"};
+            if (t.size() < 5 || std::none_of(std::begin(kVaried), std::end(kVaried), [&](const char* k) { return t[2] == k; }))
+                report(lineNo, "variant <name> color|number|paint|shadow|font|image <name> <value>");
+            else {
+                if (std::find(out.variants.begin(), out.variants.end(), t[1]) == out.variants.end()) out.variants.push_back(t[1]);
+                varied.emplace_back(lineNo, t);
+            }
             continue;
         }
         bool ok = t.size() == 3;
@@ -561,6 +687,49 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
     }
     if (block.open) report(block.line, "style without end");
     if (anim.open) report(anim.line, "animate without end");
+    for (const std::string& variant : variants) {
+        std::vector<std::string> begun; // a shadow's first line of a variant replaces the plain layers, its next ones add to it
+        for (const auto& entry : varied) {
+            const u32 at = entry.first; // names a lambda can take
+            const std::vector<std::string>& t = entry.second;
+            if (t[1] != variant) continue;
+            const std::string &kind = t[2], &name = t[3];
+            const auto put = [&](auto& list, const auto& value) {
+                for (auto& [n, v] : list)
+                    if (n == name) return void(v = value);
+                report(at, "variant " + variant + ": the theme has no " + kind + " '" + name + "' to change");
+            };
+            ColorValue c;
+            f32 v = 0;
+            if (kind == "color") {
+                if (t.size() == 5 && parseColor(t[4], c) && c.token.empty()) put(out.colors, c.rgba);
+                else report(at, "variant <name> color <name> #RRGGBB");
+            } else if (kind == "number") {
+                if (t.size() == 5 && parseNumber(t[4], nullptr, v)) put(out.numbers, v);
+                else report(at, "variant <name> number <name> <value>");
+            } else {
+                Resource made{kind, name, std::vector<std::string>(t.begin() + 4, t.end())};
+                const auto same = [&](const Resource& r) { return r.kind == kind && r.name == name; };
+                const auto first = std::find_if(out.resources.begin(), out.resources.end(), same);
+                if (first == out.resources.end()) {
+                    report(at, "variant " + variant + ": the theme has no " + kind + " '" + name + "' to change");
+                    continue;
+                }
+                if (std::find(begun.begin(), begun.end(), kind + name) != begun.end()) {
+                    out.resources.push_back(made), resourceLines.push_back(at);
+                    continue;
+                }
+                begun.push_back(kind + name);
+                const size_t keep = static_cast<size_t>(first - out.resources.begin());
+                out.resources[keep] = made, resourceLines[keep] = at;
+                for (size_t i = out.resources.size(); i-- > keep + 1;)
+                    if (same(out.resources[i])) {
+                        out.resources.erase(out.resources.begin() + static_cast<std::ptrdiff_t>(i));
+                        resourceLines.erase(resourceLines.begin() + static_cast<std::ptrdiff_t>(i));
+                    }
+            }
+        }
+    }
     for (AnimBlock& b : anims) b.finish(out.animations, &out, report);
     // Resources are checked like style lines, once every number is known
     for (size_t i = out.resources.size(); i-- > 0;) {
@@ -580,13 +749,16 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors) {
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
-    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "color", "colorField", "columns",
-    "constraints", "content", "disabled", "drag", "drop", "fill", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
-    "gap", "gradientField", "hidden", "id", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
-    "margin", "mask", "max", "maxLength", "maxLines", "min", "offsetField", "on", "opacity", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "padding", "play", "placeholder", "pos", "radius", "rotation", "rows", "safeArea", "scaleField", "scroll", "select", "shadow", "size", "skew",
-    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
-    "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip",
+    "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread",
+    "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
+    "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
+    "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
+    "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
+    "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
+    "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "modal", "multiline", "offsetField", "on", "opacity", "opens", "opacityField", "outline", "outlineColorField", "outlineField",
+    "overflow", "pad", "padding", "padRange", "pageField", "popup", "radialPick", "radio", "moveTransition", "countUp", "play", "playDelay", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "sameWidth", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
+    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "step", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
+    "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip", "typeKey",
     "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
 
 size_t editDistance(const std::string& a, const std::string& b) {
@@ -618,10 +790,27 @@ std::string closestProperty(const std::string& word) {
     return best;
 }
 
+void Shape::outline(f32 boxW, f32 boxH, const f32 radii[4], VectorPath& out) const {
+    switch (kind) {
+    case Kind::Box: return addRect(out, 0.0f, 0.0f, boxW, boxH, radii);
+    case Kind::Ellipse: return addEllipse(out, boxW * 0.5f, boxH * 0.5f, boxW * 0.5f, boxH * 0.5f);
+    case Kind::Polygon: return addPolygon(out, boxW, boxH, static_cast<u32>(p[0]), p[1]);
+    case Kind::Star: return addStar(out, boxW, boxH, static_cast<u32>(p[0]), p[1], p[2]);
+    case Kind::Ring: return addRing(out, boxW, boxH, p[0], p[1], p[2]);
+    case Kind::Path:
+        out = path;
+        for (VectorPath::Sub& s : out.subs)
+            for (size_t i = 0; i + 1 < s.points.size(); i += 2) s.points[i] *= boxW / w, s.points[i + 1] *= boxH / this->h;
+        return;
+    }
+}
+
 namespace {
 f32 loopPosition(const Animation& a, f32 t) { // 0..1 before the easing
     const f32 d = std::max(a.duration, 0.0001f);
     f32 p = 0.0f;
+    t -= a.delay;
+    if (a.loops && t >= a.length()) return a.loop == AnimLoop::PingPong && a.loops % 2 == 0 ? 0.0f : 1.0f; // rests at its end
     switch (a.loop) {
     case AnimLoop::Once: p = std::min(std::max(t, 0.0f) / d, 1.0f); break;
     case AnimLoop::Repeat: p = std::fmod(std::max(t, 0.0f), d) / d; break;
@@ -671,11 +860,12 @@ Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme) {
     Node n = base;
     for (const AtRule& rule : base.ats) {
         if (!rule.holds(screenAspect)) continue;
-        bool shadows = false;
+        bool shadows = false, inner = false;
         for (const std::string& line : rule.lines) {
             const std::string word = split(line)[0];
             if (word == "layout") n.reverse = n.wrap = false; // the whole line replaces the node's own
             if (word == "shadow" && !std::exchange(shadows, true)) n.visual.shadows.clear();
+            if (word == "innerShadow" && !std::exchange(inner, true)) n.visual.innerShadows.clear();
             applyProperty(n, line, theme); // checked when it was read
         }
     }
@@ -687,11 +877,150 @@ f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease) {
     const f32 total = time + delay;
     f32 f = p;
     if (total > 0.0f) f = time > 0.0f ? std::clamp((p * total - delay) / time, 0.0f, 1.0f) : (p >= 1.0f ? 1.0f : 0.0f);
-    switch (ease) {
+    return easeCurve(ease, f);
+}
+
+namespace {
+constexpr f32 kEaseUnit = 2000.0f; // 14 bits a number: -4.09..4.09 in steps of 1/2000
+constexpr f32 kPi = 3.14159265358979f;
+f32 easeNumber(Ease ease, int index) {
+    const u32 bits = static_cast<u32>(static_cast<u64>(ease) >> (8 + index * 14)) & 0x3FFFu;
+    return static_cast<f32>(static_cast<i32>(bits) - (bits >= 0x2000u ? 0x4000 : 0)) / kEaseUnit;
+}
+f32 bounceOut(f32 t) {
+    if (t < 1.0f / 2.75f) return 7.5625f * t * t;
+    if (t < 2.0f / 2.75f) return t -= 1.5f / 2.75f, 7.5625f * t * t + 0.75f;
+    if (t < 2.5f / 2.75f) return t -= 2.25f / 2.75f, 7.5625f * t * t + 0.9375f;
+    return t -= 2.625f / 2.75f, 7.5625f * t * t + 0.984375f;
+}
+// "name(1,2,3)": its numbers. -1: not that function
+int callNumbers(const std::string& s, const char* name, f32* out, int most) {
+    const size_t length = std::strlen(name);
+    if (s.compare(0, length, name) != 0 || s.size() < length + 2 || s[length] != '(' || s.back() != ')') return -1;
+    int count = 0;
+    for (size_t at = length + 1; at < s.size() - 1;) {
+        const size_t end = std::min(s.find(',', at), s.size() - 1);
+        if (count == most || !parseNumber(s.substr(at, end - at), nullptr, out[count])) return -1;
+        ++count;
+        at = end + 1;
+    }
+    return count;
+}
+} // namespace
+
+Ease easeWith(Ease kind, f32 a, f32 b, f32 c, f32 d) {
+    u64 out = static_cast<u64>(kind) & 0xFFu;
+    const f32 numbers[4] = {a, b, c, d};
+    for (int i = 0; i < 4; ++i)
+        out |= static_cast<u64>(static_cast<u32>(static_cast<i32>(std::lround(std::clamp(numbers[i], -4.0f, 4.0f) * kEaseUnit))) & 0x3FFFu) << (8 + i * 14);
+    return static_cast<Ease>(out);
+}
+
+bool parseEase(const std::string& s, Ease& out) {
+    for (size_t i = 0; i < std::size(kEaseNames); ++i)
+        if (s == kEaseNames[i]) return out = static_cast<Ease>(i), true;
+    f32 v[4] = {};
+    if (callNumbers(s, "bezier", v, 4) == 4) {
+        if (v[0] < 0.0f || v[0] > 1.0f || v[2] < 0.0f || v[2] > 1.0f) return false; // time doesn't run back
+        return out = easeWith(Ease::Bezier, v[0], v[1], v[2], v[3]), true;
+    }
+    if (s == "spring") return out = easeWith(Ease::Spring, 1.5f), true;
+    if (callNumbers(s, "spring", v, 1) == 1 && v[0] >= 0.01f && v[0] <= 4.0f) return out = easeWith(Ease::Spring, v[0]), true;
+    if (callNumbers(s, "steps", v, 1) == 1 && v[0] >= 1.0f && v[0] <= 400.0f) return out = easeWith(Ease::Steps, std::floor(v[0]) / 100.0f), true;
+    return false;
+}
+
+std::string easeName(Ease ease) {
+    const u64 kind = static_cast<u64>(ease) & 0xFFu;
+    if (kind < std::size(kEaseNames)) return kEaseNames[kind];
+    char out[64];
+    const auto n = [&](int i) { return static_cast<f64>(easeNumber(ease, i)); };
+    if (kind == static_cast<u64>(Ease::Bezier)) std::snprintf(out, sizeof(out), "bezier(%g,%g,%g,%g)", n(0), n(1), n(2), n(3));
+    else if (kind == static_cast<u64>(Ease::Spring)) std::snprintf(out, sizeof(out), "spring(%g)", n(0));
+    else std::snprintf(out, sizeof(out), "steps(%ld)", std::lround(n(0) * 100.0));
+    return out;
+}
+
+f32 easeCurve(Ease ease, f32 f) {
+    if (f <= 0.0f) return 0.0f;
+    if (f >= 1.0f) return 1.0f;
+    const f32 b = 1.0f - f;
+    constexpr f32 kBack = 1.70158f, kBackBoth = kBack * 1.525f;
+    switch (static_cast<Ease>(static_cast<u64>(ease) & 0xFFu)) {
     case Ease::EaseIn: return f * f * f;
-    case Ease::EaseOut: return 1.0f - (1.0f - f) * (1.0f - f) * (1.0f - f);
-    case Ease::EaseInOut: return f < 0.5f ? 4.0f * f * f * f : 1.0f - std::pow(-2.0f * f + 2.0f, 3.0f) / 2.0f;
+    case Ease::EaseOut: return 1.0f - b * b * b;
+    case Ease::EaseInOut: return f < 0.5f ? 4.0f * f * f * f : 1.0f - 4.0f * b * b * b;
+    case Ease::SineIn: return 1.0f - std::cos(f * kPi * 0.5f);
+    case Ease::SineOut: return std::sin(f * kPi * 0.5f);
+    case Ease::SineInOut: return 0.5f - std::cos(f * kPi) * 0.5f;
+    case Ease::QuadIn: return f * f;
+    case Ease::QuadOut: return 1.0f - b * b;
+    case Ease::QuadInOut: return f < 0.5f ? 2.0f * f * f : 1.0f - 2.0f * b * b;
+    case Ease::ExpoIn: return std::pow(2.0f, 10.0f * f - 10.0f);
+    case Ease::ExpoOut: return 1.0f - std::pow(2.0f, -10.0f * f);
+    case Ease::ExpoInOut: return f < 0.5f ? std::pow(2.0f, 20.0f * f - 10.0f) * 0.5f : 1.0f - std::pow(2.0f, 10.0f - 20.0f * f) * 0.5f;
+    case Ease::BackIn: return f * f * ((kBack + 1.0f) * f - kBack);
+    case Ease::BackOut: return 1.0f - b * b * ((kBack + 1.0f) * b - kBack);
+    case Ease::BackInOut:
+        return f < 0.5f ? 4.0f * f * f * ((kBackBoth + 1.0f) * 2.0f * f - kBackBoth) * 0.5f : 1.0f - 4.0f * b * b * ((kBackBoth + 1.0f) * 2.0f * b - kBackBoth) * 0.5f;
+    case Ease::ElasticOut: return std::pow(2.0f, -10.0f * f) * std::sin((f * 10.0f - 0.75f) * kPi * 2.0f / 3.0f) + 1.0f;
+    case Ease::BounceIn: return 1.0f - bounceOut(b);
+    case Ease::BounceOut: return bounceOut(f);
+    case Ease::Hold: return 0.0f;
+    case Ease::Spring: { // swings around the end and dies out by it
+        const f32 swing = easeNumber(ease, 0) * 2.0f * kPi, damping = 6.9f;
+        return 1.0f - std::exp(-damping * f) * (std::cos(swing * f) + damping / swing * std::sin(swing * f));
+    }
+    case Ease::Steps: {
+        const f32 count = std::max(1.0f, std::round(easeNumber(ease, 0) * 100.0f));
+        return std::floor(f * count) / count;
+    }
+    case Ease::Bezier: { // the curve's parameter at time f, then its value
+        const f32 x1 = easeNumber(ease, 0), y1 = easeNumber(ease, 1), x2 = easeNumber(ease, 2), y2 = easeNumber(ease, 3);
+        const auto at = [](f32 p1, f32 p2, f32 s) { return ((1.0f + 3.0f * p1 - 3.0f * p2) * s + (3.0f * p2 - 6.0f * p1)) * s * s + 3.0f * p1 * s; };
+        f32 low = 0.0f, high = 1.0f;
+        for (int i = 0; i < 18; ++i) {
+            const f32 middle = (low + high) * 0.5f;
+            (at(x1, x2, middle) < f ? low : high) = middle;
+        }
+        return at(y1, y2, (low + high) * 0.5f);
+    }
     default: return f;
+    }
+}
+
+void animationPathPoint(const Animation& a, f32 at, f32& x, f32& y, f32& degrees) {
+    x = y = degrees = 0.0f;
+    const size_t points = a.path.size() / 2;
+    if (points < 2) return;
+    // Catmull-Rom through the points
+    const auto point = [&](i64 i, int axis) { return a.path[static_cast<size_t>(std::clamp<i64>(i, 0, static_cast<i64>(points) - 1)) * 2 + static_cast<size_t>(axis)]; };
+    const auto curve = [&](f32 t, int axis) {
+        const i64 i = std::min(static_cast<i64>(t), static_cast<i64>(points) - 2);
+        const f32 s = t - static_cast<f32>(i), p0 = point(i - 1, axis), p1 = point(i, axis), p2 = point(i + 1, axis), p3 = point(i + 2, axis);
+        return 0.5f * (2.0f * p1 + (p2 - p0) * s + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * s * s + (3.0f * p1 - p0 - 3.0f * p2 + p3) * s * s * s);
+    };
+    // By length, so the speed doesn't depend on how far the points are apart
+    constexpr int kPieces = 12;
+    const int pieces = static_cast<int>(points - 1) * kPieces;
+    const auto piece = [&](int i, f32& dx, f32& dy) {
+        const f32 t0 = static_cast<f32>(i) / kPieces, t1 = static_cast<f32>(i + 1) / kPieces;
+        dx = curve(t1, 0) - curve(t0, 0), dy = curve(t1, 1) - curve(t0, 1);
+        return std::sqrt(dx * dx + dy * dy);
+    };
+    f32 total = 0.0f, dx = 0.0f, dy = 0.0f;
+    for (int i = 0; i < pieces; ++i) total += piece(i, dx, dy);
+    f32 left = total * at; // before the start or past the end (easings that overshoot) it goes on straight
+    for (int i = 0; i < pieces; ++i) {
+        const f32 length = piece(i, dx, dy);
+        if (left > length && i + 1 < pieces) {
+            left -= length;
+            continue;
+        }
+        const f32 t = static_cast<f32>(i) / kPieces, share = length > 0.0f ? left / length : 0.0f;
+        x = curve(t, 0) + dx * share, y = curve(t, 1) + dy * share;
+        degrees = std::atan2(dy, dx) * 180.0f / kPi;
+        return;
     }
 }
 
@@ -748,7 +1077,50 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "mask") return args == 1 ? (n.mask = t[1] == "none" ? std::string() : t[1], true) : fail("mask <assets path of a picture> | mask none");
-    if (k == "blend") return args == 1 && (t[1] == "normal" || t[1] == "invert") ? (n.invert = t[1] == "invert", true) : fail("blend normal|invert");
+    if (k == "blend") return (args == 1 && parseName(t[1], kBlendNames, n.blend)) || fail("blend normal|invert|add|multiply|screen");
+    if (k == "turn") return (args == 1 && num(1, v.turn)) || fail("turn <degrees>");
+    if (k == "turnField") return args == 1 ? (n.turnField = t[1], true) : fail("turnField <field>");
+    if (k == "zoom") {
+        if (args < 1 || args > 2 || !num(1, v.zoom[0])) return fail("zoom <times> [<times down>]");
+        v.zoom[1] = v.zoom[0];
+        return args == 1 || num(2, v.zoom[1]) || fail("number");
+    }
+    if (k == "shift") return (args == 2 && num(1, v.shift[0]) && num(2, v.shift[1])) || fail("shift <x> <y>");
+    if (k == "tilt") return (args == 2 && num(1, v.tilt[0]) && num(2, v.tilt[1])) || fail("tilt <degrees around the x axis> <degrees around the y axis>");
+    if (k == "pivot") return (args == 2 && num(1, n.pivot[0]) && num(2, n.pivot[1])) || fail("pivot <x> <y> (0 to 1 over the box)");
+    if (k == "backHidden") return args == 0 ? (n.backHidden = true) : fail("backHidden takes no arguments");
+    if (k == "backdropBlur") return (args == 1 && num(1, v.backdropBlur) && v.backdropBlur >= 0.0f) || fail("backdropBlur <radius>");
+    if (k == "shape")
+        return parseShape(t, line, theme, n.shape) ||
+               fail("shape box|ellipse|polygon <corners> [rounding]|star <points> [inner] [rounding]|ring <thickness> [start] [sweep]|path <w> <h> <SVG path data>");
+    if (k == "strokeCap") {
+        static constexpr const char* kCaps[] = {"butt", "round", "square"};
+        return (args == 1 && parseName(t[1], kCaps, n.shape.cap)) || fail("strokeCap butt|round|square");
+    }
+    if (k == "strokeJoin") {
+        static constexpr const char* kJoins[] = {"miter", "round", "bevel"};
+        return (args == 1 && parseName(t[1], kJoins, n.shape.join)) || fail("strokeJoin miter|round|bevel");
+    }
+    if (k == "strokeAlign") {
+        static constexpr const char* kSides[] = {"inside", "center", "outside"};
+        return (args == 1 && parseName(t[1], kSides, v.strokeSide)) || fail("strokeAlign inside|center|outside");
+    }
+    if (k == "dash") {
+        if (args == 1 && t[1] == "none") return v.dash[0] = v.dash[1] = v.dashSpeed = 0.0f, true;
+        v.dashSpeed = 0.0f;
+        return (args >= 2 && args <= 3 && num(1, v.dash[0]) && num(2, v.dash[1]) && v.dash[0] >= 0.0f && v.dash[1] > 0.0f && (args == 2 || num(3, v.dashSpeed))) ||
+               fail("dash <drawn> <left out> [<units a second>] | dash none");
+    }
+    if (k == "fit") {
+        static constexpr const char* kFits[] = {"fill", "contain", "cover"};
+        return (args == 1 && parseName(t[1], kFits, n.fit)) || fail("fit fill|contain|cover");
+    }
+    if (k == "tile") {
+        n.tile = true;
+        n.tileSize[0] = n.tileSize[1] = 0.0f;
+        return args == 0 || (args == 2 && num(1, n.tileSize[0]) && num(2, n.tileSize[1]) && n.tileSize[0] > 0.0f && n.tileSize[1] > 0.0f) || fail("tile [<width> <height>]");
+    }
+    if (k == "tileSpeed") return (args == 2 && num(1, n.tileSpeed[0]) && num(2, n.tileSpeed[1])) || fail("tileSpeed <x> <y> (units a second)");
     if (k == "safeArea") return args == 0 ? (n.safeArea = true) : fail("safeArea takes no arguments");
     if (k == "bleed") return args == 0 ? (n.bleed = true) : fail("bleed takes no arguments");
     if (k == "sweep") return (args == 1 && num(1, n.sweep)) || fail("sweep <0 to 1>");
@@ -802,6 +1174,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args != 2 && args != 4) return fail("cell <row> <column> [<rowSpan> <columnSpan>]");
         for (size_t i = 0; i < args; ++i)
             if (!num(i + 1, cell[i]) || cell[i] < 1.0f) return fail("numbers from 1");
+        for (f32& c : cell) c = std::min(c, 65535.0f);
         n.cellRow = static_cast<u16>(cell[0]);
         n.cellColumn = static_cast<u16>(cell[1]);
         n.rowSpan = static_cast<u16>(cell[2]);
@@ -811,6 +1184,25 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "justifyItems") return (args == 1 && parseAlign(t[1], n.justifyItems)) || fail("start|center|end|stretch");
     if (k == "justifySelf") return (args == 1 && parseAlign(t[1], n.justifySelf)) || fail("auto|start|center|end|stretch");
     if (k == "id") return args == 1 ? (n.id = t[1], true) : fail("id <penpot shape id>");
+    if (k == "layout" && args >= 1 && t[1] == "radial") {
+        n.radialStart = 0.0f, n.radialSweep = 360.0f;
+        if ((args != 2 && args != 4) || !num(2, n.radialRadius) || (args == 4 && (!num(3, n.radialStart) || !num(4, n.radialSweep))))
+            return fail("layout radial <radius> [<start degrees> <sweep degrees>]");
+        n.layout = LayoutKind::Radial;
+        return true;
+    }
+    if (k == "radialPick") return args == 0 ? (n.radialPick = true) : fail("radialPick takes no arguments");
+    if (k == "sameWidth") return args == 1 ? (n.widthGroup = t[1], true) : fail("sameWidth <group>");
+    if (k == "indent") {
+        if (args != 2 || !num(2, n.indentUnits)) return fail("indent <field> <units>");
+        n.indentField = t[1];
+        return true;
+    }
+    if (k == "fillHsv") {
+        if (args != 3) return fail("fillHsv <hue> <saturation> <value> (fields or numbers)");
+        for (size_t i = 0; i < 3; ++i) n.hsv[i] = t[i + 1];
+        return true;
+    }
     if (k == "layout") {
         if (args < 1 || (t[1] != "row" && t[1] != "column")) return fail("layout row|column [reverse] [wrap] or layout grid [row|column]");
         n.layout = LayoutKind::Flex;
@@ -838,7 +1230,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 1 && parseJustify(t[1], n.alignContentJustify)) return true;
         return (args == 1 && parseAlign(t[1], n.alignContent)) || fail("start|center|end|stretch|space-*");
     }
-    if (k == "fill") return parsePaint(t, theme, v.fill) || fail("fill <#color|$token|none> or fill linear|radial a b c d <color> <color>");
+    if (k == "fill") return parsePaint(t, theme, v.fill) || fail("fill <#color|$token|none> or fill linear|radial a b c d <color> [place] <color> [place] ... or fill conic x y <start> <color> [place] ...");
     if (k == "stroke") return (args == 2 && num(1, v.strokeWidth) && parseColor(t[2], v.strokeColor)) || fail("stroke <width> <color>");
     if (k == "radius") {
         if (args == 1 && num(1, v.radii[0])) {
@@ -848,15 +1240,23 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return (args == 4 && num(1, v.radii[0]) && num(2, v.radii[1]) && num(3, v.radii[2]) && num(4, v.radii[3])) ||
                fail("radius <r> or radius <tl> <tr> <br> <bl>");
     }
-    if (k == "shadow") {
+    if (k == "glow") {
         Shadow s;
+        if (args != 2 || !num(1, s.blur) || !parseColor(t[2], s.color)) return fail("glow <size> <color>");
+        s.spread = s.blur * 0.25f;
+        v.shadows.push_back(s);
+        return true;
+    }
+    if (k == "shadow" || k == "innerShadow") {
+        Shadow s;
+        std::vector<Shadow>& list = k == "shadow" ? v.shadows : v.innerShadows;
         if (args == 1 && t[1] == "none") {
-            v.shadows.clear();
+            list.clear();
             return true;
         }
         if (args != 5 || !num(1, s.dx) || !num(2, s.dy) || !num(3, s.blur) || !num(4, s.spread) || !parseColor(t[5], s.color))
-            return fail("shadow <dx> <dy> <blur> <spread> <color>");
-        v.shadows.push_back(s);
+            return fail("<dx> <dy> <blur> <spread> <color>, or none");
+        list.push_back(s);
         return true;
     }
     if (k == "src") {
@@ -875,13 +1275,21 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "tint") return (args == 1 && parseColor(t[1], v.tint) && (v.hasTint = true)) || fail("color");
     // Text
     if (k == "key") return args == 1 ? (n.textKey = t[1], true) : fail("key <strings key>");
-    if (k == "content") return n.textContent = rest(line, 1), true;
+    if (k == "content") { // "\n" is a line break, as in the strings files
+        n.textContent = rest(line, 1);
+        for (size_t i = 0; (i = n.textContent.find("\\n", i)) != std::string::npos; ++i) n.textContent.replace(i, 2, "\n");
+        return true;
+    }
     if (k == "font") return args == 1 ? (n.text.font = t[1], true) : fail("font <file name in assets/fonts>");
     if (k == "fontSize") return num(1, n.text.size) || fail("number");
     if (k == "color") return (args == 1 && parseColor(t[1], v.textColor) && (v.hasTextColor = true)) || fail("color");
     if (k == "letterSpacing") return num(1, n.text.letterSpacing) || fail("number");
     if (k == "lineHeight") return num(1, n.lineHeight) || fail("multiple of the font size");
-    if (k == "skew") return (args == 1 && num(1, n.skew) && n.skew > -60.0f && n.skew < 60.0f) || fail("skew <degrees, -60..60>");
+    if (k == "skew") { // of a text: its letters (n.skew); of anything else: the box with what is in it. Only drawing looks at the kind
+        if (args != 1 || !num(1, n.skew) || n.skew <= -60.0f || n.skew >= 60.0f) return fail("skew <degrees, -60..60>");
+        v.lean = n.skew;
+        return true;
+    }
     if (k == "underline") return n.text.underline = true;
     if (k == "strike") return n.text.strike = true;
     if (k == "transform") {
@@ -895,7 +1303,8 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 1 && t[1] == "left") n.textAlign = TextAlign::Left;
         else if (args == 1 && t[1] == "center") n.textAlign = TextAlign::Center;
         else if (args == 1 && t[1] == "right") n.textAlign = TextAlign::Right;
-        else return fail("left|center|right");
+        else if (args == 1 && t[1] == "justify") n.textAlign = TextAlign::Justify;
+        else return fail("left|center|right|justify");
         return true;
     }
     if (k == "verticalAlign") {
@@ -930,6 +1339,53 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.maxLines = static_cast<u32>(lines);
         return true;
     }
+    // effect <kind> [<amount> [<speed>]] from t[at] on; at moves behind it
+    const auto letterEffect = [&](size_t& at, LetterLook& out) {
+        const auto name = at < t.size() ? std::find(std::begin(kLetterEffectNames), std::end(kLetterEffectNames), t[at]) : std::end(kLetterEffectNames);
+        if (name == std::end(kLetterEffectNames)) return false;
+        out = {};
+        out.kind = static_cast<LetterEffect>(name - std::begin(kLetterEffectNames));
+        static constexpr f32 kUsual[] = {0.0f, 3.0f, 1.5f, 6.0f, 8.0f, 0.12f, 0.06f};
+        out.amount = kUsual[static_cast<size_t>(out.kind)];
+        ++at;
+        if (num(at, out.amount) && ++at && num(at, out.speed)) ++at;
+        return true;
+    };
+    if (k == "effect") {
+        size_t at = 1;
+        return (letterEffect(at, n.effect) && at == t.size()) || fail("effect none|wave|shake|bounce|swing|pulse|rainbow [<amount> [<speed>]]");
+    }
+    if (k == "typewriter") {
+        const char* usage = "typewriter <letters a second> [pause <seconds>] [fade <seconds>]";
+        n.typePause = n.typeFade = 0.0f;
+        if (args < 1 || !num(1, n.typeSpeed) || n.typeSpeed < 0.0f) return fail(usage);
+        for (size_t i = 2; i < t.size(); i += 2)
+            if (!((t[i] == "pause" && num(i + 1, n.typePause)) || (t[i] == "fade" && num(i + 1, n.typeFade)))) return fail(usage);
+        return true;
+    }
+    if (k == "typedAction") return args == 1 ? (n.typedAction = t[1], true) : fail("typedAction <action>");
+    if (k == "linkAction") return args == 1 ? (n.linkAction = t[1], true) : fail("linkAction <action>");
+    if (k == "autoSize") {
+        n.fitMax = 0.0f;
+        const bool ok = (args == 1 || args == 2) && num(1, n.fitMin) && n.fitMin > 0.0f && (args == 1 || (num(2, n.fitMax) && n.fitMax >= n.fitMin));
+        return ok || fail("autoSize <smallest> [<largest>]");
+    }
+    if (k == "curve") return (args == 1 && num(1, n.curve) && std::fabs(n.curve) <= 360.0f) || fail("curve <degrees, -360 to 360>");
+    if (k == "writing") return args == 1 && (t[1] == "vertical" || t[1] == "horizontal") ? (n.vertical = t[1] == "vertical", true) : fail("writing horizontal|vertical");
+    if (k == "direction") {
+        if (args != 1 || (t[1] != "auto" && t[1] != "ltr" && t[1] != "rtl")) return fail("direction auto|ltr|rtl");
+        n.direction = t[1] == "ltr" ? TextDirection::LeftToRight : t[1] == "rtl" ? TextDirection::RightToLeft : TextDirection::Auto;
+        return true;
+    }
+    if (k == "textFill" && theme && args == 1 && t[1].size() > 1 && t[1][0] == '$')
+        for (const Resource& r : theme->resources)
+            if (r.kind == "paint" && r.name == t[1].substr(1)) {
+                Node probe;
+                if (!applyProperty(probe, resourceLine(r), r.args.size() == 1 ? nullptr : theme, error)) return false;
+                n.textFill = probe.visual.fill;
+                return true;
+            }
+    if (k == "textFill") return parsePaint(t, theme, n.textFill) || fail("textFill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ... | radial ... | conic ... | none");
     if (k == "span") {
         f32 tag = 0;
         if (!num(1, tag) || tag < 1) return fail("span <tag number> <property> <value> ...");
@@ -943,13 +1399,28 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             else if ((p == "size" || p == "fontSize") && num(i + 1, s.size)) ++i;
             else if (p == "color" && i + 1 < t.size() && parseColor(t[i + 1], s.color)) s.hasColor = true, ++i;
             else if (p == "letterSpacing" && num(i + 1, s.letterSpacing)) ++i;
-            else return fail("span properties: font, size, color, letterSpacing, underline, strike");
+            else if (p == "background" && i + 1 < t.size() && parseColor(t[i + 1], s.background)) s.hasBackground = true, ++i;
+            else if (size_t at = i + 1; p == "effect" && letterEffect(at, s.effect)) s.hasEffect = true, i = at - 1;
+            else return fail("span properties: font, size, color, letterSpacing, underline, strike, background, effect");
         }
         n.spans.push_back(s);
         return true;
     }
     // Bindings
-    if (k == "visible") return args == 1 ? (n.visibleField = t[1], true) : fail("visible <field>");
+    if (k == "visible") {
+        if (args >= 1 && t[1][0] == '{') {
+            const char* usage = "visible <field> | visible {field} <op> <value>";
+            WhenRule rule;
+            if (parseCondition(t, 1, rule, &usage) != t.size()) return fail(usage);
+            n.visibleWhen = std::move(rule);
+            n.visibleField.clear();
+            return n.hasVisibleWhen = true;
+        }
+        if (args != 1) return fail("visible <field> | visible {field} <op> <value>");
+        n.visibleField = t[1];
+        n.hasVisibleWhen = false;
+        return true;
+    }
     if (k == "disabled") return args == 1 ? (n.disabledField = t[1], true) : fail("disabled <field>");
     auto rangedField = [&](std::string& field, FieldRange& range, const char* usage) {
         if (args == 1) {
@@ -985,6 +1456,21 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             else ok = false;
         }
         return ok || fail("flip horizontal|vertical");
+    }
+    if (k == "setLocal") { // a node without a widget becomes a button for it
+        if (args != 2) return fail("setLocal <name> <value>|toggle|+=<n>|-=<n>");
+        LocalSet set;
+        set.name = t[1];
+        const std::string& word = t[2];
+        f32 number = 0;
+        if (word == "toggle") set.op = LocalSet::Op::Toggle;
+        else if (word.size() > 2 && (word[0] == '+' || word[0] == '-') && word[1] == '=' && parseNumber(word.substr(2), theme, number)) {
+            set.op = LocalSet::Op::Add;
+            set.number = word[0] == '-' ? -number : number;
+        } else readLocal(word, set.kind, set.number, set.text);
+        if (n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        n.localSets.push_back(std::move(set));
+        return true;
     }
     // Widgets
     if (k == "button") {
@@ -1023,6 +1509,77 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (args == 3) n.action = t[3];
         return true;
     }
+    if (k == "radio") {
+        if (args < 2 || args > 3) return fail("radio <field> <value|row> [action]");
+        n.widget = WidgetKind::Radio;
+        n.pick = {};
+        n.pick.field = n.field = t[1];
+        n.pick.cmp = Cmp::Eq;
+        n.pickRow = t[2] == "row";
+        readLocal(t[2], n.pick.kind, n.pick.number, n.pick.text);
+        if (args == 3) n.action = t[3];
+        return true;
+    }
+    if (k == "step") {
+        const char* usage = "step <field> <amount> [<min> <max>] [wrap]";
+        const bool wraps = args >= 1 && t.back() == "wrap";
+        const size_t numbers = args - (wraps ? 1 : 0);
+        n.stepMin = -1e9f, n.stepMax = 1e9f;
+        if ((numbers != 2 && numbers != 4) || !num(2, n.stepBy) || (numbers == 4 && (!num(3, n.stepMin) || !num(4, n.stepMax) || n.stepMin > n.stepMax))) return fail(usage);
+        if (wraps && numbers != 4) return fail("wrap needs a minimum and a maximum");
+        n.widget = WidgetKind::Step;
+        n.field = t[1];
+        n.stepWraps = wraps;
+        return true;
+    }
+    if (k == "pad") {
+        if (args < 2 || args > 3) return fail("pad <field x> <field y> [action]");
+        n.widget = WidgetKind::Pad;
+        n.field = t[1], n.fieldY = t[2];
+        if (args == 3) n.action = t[3];
+        return true;
+    }
+    if (k == "padRange") {
+        for (size_t i = 0; i < 4; ++i)
+            if (args != 4 || !num(i + 1, n.padRange[i])) return fail("padRange <left> <right> <top> <bottom>");
+        return true;
+    }
+    if (k == "typeKey") {
+        if (args < 1 || args > 2) return fail("typeKey <text|space|backspace|enter|left|right|shift|close> [with shift]");
+        n.widget = WidgetKind::Key;
+        n.keyText = t[1];
+        n.keyShifted = args == 2 ? t[2] : std::string();
+        return true;
+    }
+    if (k == "opens") {
+        static const char* sides[] = {"below", "above", "left", "right", "pointer", "center"};
+        if (args < 1) return fail("opens <frame> [below|above|left|right|pointer|center] [alt]");
+        n.opens = t[1];
+        n.opensAt = PopupSide::Below;
+        n.opensAlt = false;
+        for (size_t i = 2; i < t.size(); ++i) {
+            size_t side = 0;
+            while (side < std::size(sides) && t[i] != sides[side]) ++side;
+            if (side < std::size(sides)) n.opensAt = static_cast<PopupSide>(side);
+            else if (t[i] == "alt") n.opensAlt = true;
+            else return fail("opens <frame> [below|above|left|right|pointer|center] [alt]");
+        }
+        if (!n.opensAlt && n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        return true;
+    }
+    if (k == "closes") {
+        if (args > 1 || (args == 1 && t[1] != "all")) return fail("closes [all]");
+        n.closes = true;
+        n.closesAll = args == 1;
+        if (n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        return true;
+    }
+    if (k == "popup") return args == 0 ? (n.popup = true) : fail("popup takes no arguments");
+    if (k == "modal") {
+        if (args > 1 || (args == 1 && !parseColor(t[1], n.shade))) return fail("modal [color]");
+        return n.popup = n.modal = true;
+    }
+    if (k == "pageField") return args == 1 ? (n.pageField = t[1], true) : fail("pageField <field>");
     if (k == "textInput") { // text node: edits a view model string field. Action on Enter ("submit" if empty)
         if (args < 1 || args > 2) return fail("textInput <field> [action]");
         if (n.kind != NodeKind::Text) return fail("textInput is for text nodes");
@@ -1038,6 +1595,58 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.maxLength = static_cast<u32>(length);
         return true;
     }
+    if (k == "minLength") {
+        f32 length = 0;
+        if (args != 1 || !num(1, length) || length < 0) return fail("minLength <characters>");
+        n.minLength = static_cast<u32>(length);
+        return true;
+    }
+    if (k == "multiline") {
+        if (args > 1 || (args == 1 && t[1] != "submit")) return fail("multiline [submit]");
+        n.multiline = true;
+        n.enterSubmits = args == 1;
+        return true;
+    }
+    if (k == "inputType") {
+        static const char* names[] = {"text", "integer", "number", "password"};
+        for (int i = 0; i < 4; ++i)
+            if (args == 1 && t[1] == names[i]) return n.inputType = static_cast<InputType>(i), true;
+        return fail("inputType text|integer|number|password");
+    }
+    if (k == "inputRange") return (args == 2 && num(1, n.inputMin) && num(2, n.inputMax) && n.inputMin <= n.inputMax) || fail("inputRange <min> <max>");
+    if (k == "inputAction") return args == 1 ? (n.inputAction = t[1], true) : fail("inputAction <action>");
+    if (k == "gesture") {
+        const char* usage = "gesture <double|long|alt|swipeLeft|swipeRight|swipeUp|swipeDown|pinch> <action>";
+        if (args != 2) return fail(usage);
+        for (size_t i = 0; i < std::size(kGestureNames); ++i) {
+            if (t[1] != kGestureNames[i]) continue;
+            const Gesture gesture = static_cast<Gesture>(i);
+            for (auto& [kind, action] : n.gestures)
+                if (kind == gesture) return action = t[2], true;
+            n.gestures.emplace_back(gesture, t[2]);
+            return true;
+        }
+        return fail(usage);
+    }
+    if (k == "repeat") {
+        if ((args != 0 && args != 2) || (args == 2 && (!num(1, n.repeatDelay) || !num(2, n.repeatEvery) || n.repeatDelay < 0 || n.repeatEvery < 0.01f)))
+            return fail("repeat [<delay seconds> <interval seconds>]");
+        return n.repeat = true;
+    }
+    if (k == "scrollSmooth") {
+        n.scrollSmooth = 0.2f;
+        return args == 0 || (args == 1 && num(1, n.scrollSmooth) && n.scrollSmooth >= 0) || fail("scrollSmooth [seconds]");
+    }
+    if (k == "scrollBounce") return args == 0 ? (n.scrollBounce = true) : fail("scrollBounce takes no arguments");
+    if (k == "scrollSnap") {
+        if (args == 1 && t[1] == "none") return n.scrollSnap = ScrollSnap::None, true;
+        if (args == 1 && t[1] == "items") return n.scrollSnap = ScrollSnap::Items, true;
+        if (args == 1 && t[1] == "pages") return n.scrollSnap = ScrollSnap::Pages, true;
+        if (args != 1 || !num(1, n.snapSize) || n.snapSize < 1.0f) return fail("scrollSnap items|pages|<size>|none");
+        n.scrollSnap = ScrollSnap::Size;
+        return true;
+    }
+    if (k == "refresh") return args == 1 ? (n.refreshAction = t[1], n.scrollBounce = true) : fail("refresh <action>");
     if (k == "scroll") {
         if (n.widget == WidgetKind::List) return fail("scroll and list on one frame: put the list in a child frame of the scroll area");
         n.widget = WidgetKind::Scroll;
@@ -1050,6 +1659,85 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         if (n.widget == WidgetKind::Scroll) return fail("scroll and list on one frame: put the list in a child frame of the scroll area");
         n.widget = WidgetKind::List;
         n.field = t[1];
+        return true;
+    }
+    if (k == "label" || k == "hint") {
+        if (args < 1) return fail(k == "label" ? "label <strings key or text>" : "hint <strings key or text>");
+        (k == "label" ? n.label : n.hint) = rest(line, 1);
+        return true;
+    }
+    if (k == "role") {
+        for (size_t i = 0; args == 1 && i < std::size(kAccessRoleNames); ++i)
+            if (t[1] == kAccessRoleNames[i]) return n.role = static_cast<AccessRole>(i), true;
+        return fail("role group|text|heading|image|button|toggle|slider|choice|radio|textInput|list|scrollArea|stepper|pad|key|link|dialog|progress");
+    }
+    if (k == "unread") return args == 0 ? (n.unread = true) : fail("unread takes no arguments");
+    if (k == "live") {
+        if (args > 1 || (args == 1 && t[1] != "now")) return fail("live [now]");
+        n.live = true, n.liveNow = args == 1;
+        return true;
+    }
+    if (k == "mirror") {
+        if (args != 1 || (t[1] != "off" && t[1] != "picture")) return fail("mirror off|picture");
+        n.mirror = t[1] == "off" ? Node::MirrorMode::Off : Node::MirrorMode::Picture;
+        return true;
+    }
+    if (k == "textScale") return args == 1 && t[1] == "off" ? (n.ownTextSize = true) : fail("textScale off");
+    if (k == "keepMotion") return args == 0 ? (n.keepMotion = true) : fail("keepMotion takes no arguments");
+    if (k == "sort") {
+        if (args < 1) return fail("sort <row field> [descending] [<row field> [descending] ...]");
+        n.view.sort.clear();
+        for (size_t i = 1; i < t.size(); ++i) {
+            if (t[i] == "ascending" || t[i] == "descending") {
+                if (n.view.sort.empty()) return fail("sort <row field> [descending] [<row field> [descending] ...]");
+                n.view.sort.back().descending = t[i] == "descending";
+            } else n.view.sort.push_back({t[i], false});
+        }
+        return true;
+    }
+    if (k == "sortBy") {
+        if (args < 1 || args > 2) return fail("sortBy <field with the name of a row field> [<field: descending>]");
+        n.view.sortField = t[1];
+        n.view.sortDownField = args == 2 ? t[2] : std::string();
+        return true;
+    }
+    if (k == "filter") {
+        const char* usage = "filter {row field} [<op> <value>] [and {row field} ...]";
+        n.view.filters.clear();
+        for (size_t i = 1; i < t.size();) {
+            WhenRule w;
+            const size_t next = parseCondition(t, i, w, &usage);
+            if (!next || (next < t.size() && (t[next] != "and" || next + 1 == t.size()))) return fail(usage);
+            n.view.filters.push_back(std::move(w));
+            i = next + 1;
+        }
+        return !n.view.filters.empty() || fail(usage);
+    }
+    if (k == "filterBy") return args == 2 ? (n.view.sameRow = t[1], n.view.sameField = t[2], true) : fail("filterBy <row field> <field>");
+    if (k == "search") {
+        if (args < 2) return fail("search <field> <row field> [<row field> ...]");
+        n.view.searchField = t[1];
+        n.view.searchIn.assign(t.begin() + 2, t.end());
+        return true;
+    }
+    if (k == "group") return args == 1 ? (n.view.group = t[1], true) : fail("group <row field>");
+    if (k == "rowKey") return args == 1 ? (n.view.rowKey = t[1], true) : fail("rowKey <row field>");
+    if (k == "rowFor") {
+        const char* usage = "rowFor {row field} [<op> <value>] | header | empty";
+        if (args == 1 && (t[1] == "header" || t[1] == "empty")) {
+            n.rowFor = t[1] == "header" ? RowFor::Header : RowFor::Empty;
+            return true;
+        }
+        WhenRule w;
+        if (parseCondition(t, 1, w, &usage) != t.size()) return fail(usage);
+        n.rowWhen = std::move(w);
+        n.rowFor = RowFor::When;
+        return true;
+    }
+    if (k == "leave") {
+        f32 time = 0, x = 0, y = 0;
+        if ((args != 1 && args != 3) || !num(1, time) || time < 0 || (args == 3 && (!num(2, x) || !num(3, y)))) return fail("leave <seconds> [<x> <y>]");
+        n.leaveTime = time, n.leaveShift[0] = x, n.leaveShift[1] = y;
         return true;
     }
     if (k == "virtual") return args == 0 ? (n.virtualRows = true) : fail("virtual takes no arguments");
@@ -1088,6 +1776,14 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.focusNext[dir] = t[1];
         return true;
     }
+    if (k == "playDelay") {
+        return (args >= 1 && args <= 2 && num(1, n.playDelay) && n.playDelay >= 0 && (args == 1 || (num(2, n.playStagger) && n.playStagger >= 0))) ||
+               fail("playDelay <seconds> [<more seconds per row>]");
+    }
+    if (k == "moveTransition") {
+        return (args >= 1 && args <= 2 && num(1, n.moveTime) && n.moveTime >= 0 && (args == 1 || parseEase(t[2], n.moveEase))) || fail("moveTransition <seconds> [easing]");
+    }
+    if (k == "countUp") return (args == 1 && num(1, n.countTime) && n.countTime >= 0) || fail("countUp <seconds>");
     if (k == "play") {
         if (args != 1) return fail("play <animation name> | play none");
         n.play = t[1] == "none" ? std::string() : t[1];
@@ -1096,27 +1792,9 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     }
     if (k == "when") {
         const char* usage = "when {field} [== != < <= > >=] <value> <property line>";
-        if (args < 2 || t[1].size() < 3 || t[1].front() != '{' || t[1].back() != '}') return fail(usage);
         WhenRule w;
-        w.field = t[1].substr(1, t[1].size() - 2);
-        size_t at = 2;
-        if (args >= 4 && parseCmp(t[2], &w.cmp)) {
-            const std::string& c = t[3];
-            char* end = nullptr;
-            const f64 number = std::strtod(c.c_str(), &end);
-            if (!c.empty() && end && *end == '\0') {
-                w.kind = WhenValue::Number;
-                w.number = number;
-            } else if (c == "true" || c == "false") {
-                w.kind = WhenValue::Bool;
-                w.number = c == "true" ? 1.0 : 0.0;
-            } else {
-                w.kind = WhenValue::String;
-                w.text = c.size() >= 2 && c.front() == '"' && c.back() == '"' ? c.substr(1, c.size() - 2) : c;
-                if (w.cmp != Cmp::Eq && w.cmp != Cmp::Ne) return fail("a word compares with == and != only");
-            }
-            at = 4;
-        }
+        const size_t at = parseCondition(t, 1, w, &usage);
+        if (!at) return fail(usage);
         if (at >= t.size()) return fail(usage);
         const std::string inner = rest(line, at);
         const std::string word = split(inner)[0];
@@ -1146,7 +1824,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "transition") {
-        const char* usage = "transition [fill|stroke|radius|shadow|opacity|brightness|color|tint] <seconds> [linear|easeIn|easeOut|easeInOut] [delay <seconds>]";
+        const char* usage = "transition [fill|stroke|radius|shadow|opacity|brightness|color|tint|transform] <seconds> [easing] [delay <seconds>]";
         if (args < 1) return fail(usage);
         TransitionRule r;
         size_t i = 1;
@@ -1164,11 +1842,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             if (t[i] == "delay") {
                 if (!num(i + 1, delay) || delay < 0) return fail(usage);
                 ++i;
-            } else if (t[i] == "linear") ease = Ease::Linear;
-            else if (t[i] == "easeIn") ease = Ease::EaseIn;
-            else if (t[i] == "easeOut") ease = Ease::EaseOut;
-            else if (t[i] == "easeInOut") ease = Ease::EaseInOut;
-            else return fail(usage);
+            } else if (!parseEase(t[i], ease)) return fail(usage);
         }
         if (all) {
             n.transition = time;
@@ -1190,7 +1864,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "style") return fail("a style is named on a node's own line (or in another style), not in a state");
     if (k == "on") {
         StateOverride o;
-        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|show|hide|dragged|drop> <property> ...");
+        if (args < 2 || !parseState(t[1], o.state)) return fail("on <hover|pressed|focus|disabled|checked|invalid|show|hide|dragged|drop> <property> ...");
         const std::string inner = rest(line, 2);
         if (t[2] == "at") return fail("write it the other way round: at <shape> on <state> <property>");
         Node probe; // checks in advance whether this line is valid
@@ -1245,6 +1919,41 @@ struct Parser {
     std::vector<UseSlot> useSlots{};
     StyleBlock block{};
     AnimBlock anim{};
+    Machine machine{};
+    bool machineOpen = false;
+    u32 machineLine = 0;
+    std::vector<std::pair<u32, std::vector<std::string>>> machineSteps{}; // its "go" lines: read at the end, when every state is known
+
+    void endMachine() {
+        machineOpen = false;
+        const auto stateOf = [&](const std::string& name) {
+            const auto it = std::find(machine.states.begin(), machine.states.end(), name);
+            return it == machine.states.end() ? -1 : static_cast<i32>(it - machine.states.begin());
+        };
+        for (const auto& [lineNo, t] : machineSteps) {
+            const char* usage = "go <from|any> <to> on <action> | when {field} [<op> <value>] | after <seconds>";
+            MachineStep step;
+            const i32 to = t.size() > 2 ? stateOf(t[2]) : -1;
+            step.from = t.size() > 1 ? stateOf(t[1]) : -1;
+            f32 seconds = 0;
+            bool good = t.size() >= 5 && to >= 0 && (step.from >= 0 || t[1] == "any");
+            if (t.size() > 2 && to < 0) usage = "no state of that name (state <name>)";
+            if (good && t[3] == "on") good = t.size() == 5, step.action = t[4];
+            else if (good && t[3] == "after") good = t.size() == 5 && parseNumber(t[4], theme, seconds) && seconds >= 0.0f, step.after = seconds;
+            else if (good && t[3] == "when") good = parseCondition(t, 4, step.when, &usage) == t.size(), step.hasWhen = true;
+            else good = false;
+            if (!good) {
+                error(lineNo, "machine " + machine.name + ": " + usage);
+                continue;
+            }
+            step.to = static_cast<u32>(to);
+            machine.steps.push_back(std::move(step));
+        }
+        if (machine.name.empty() || machine.states.empty()) return error(machineLine, "expected \"machine <name>\" with \"state <name>\" lines");
+        for (const Machine& m : doc.machines)
+            if (m.name == machine.name) return error(machineLine, "machine '" + machine.name + "' is defined twice");
+        doc.machines.push_back(std::move(machine));
+    }
 
     // Pops the innermost node and gives it its properties
     void close() {
@@ -1412,6 +2121,31 @@ struct Parser {
                     anim.open = false;
                     anim.finish(doc.animations, theme, [&](u32 at, const std::string& message) { error(at, message); });
                 } else anim.body.emplace_back(lineNo, line);
+            } else if (machineOpen) {
+                if (k == "end") endMachine();
+                else if (k == "go") machineSteps.emplace_back(lineNo, t);
+                else if (k == "state" && (t.size() == 2 || t.size() == 3)) {
+                    machine.states.push_back(t[1]);
+                    machine.enter.push_back(t.size() == 3 ? t[2] : std::string());
+                } else error(lineNo, "machine lines: state <name> [<action>], go <from> <to> on|when|after ...");
+            } else if (k == "machine" && stack.empty()) {
+                machine = {};
+                machine.name = t.size() == 2 ? t[1] : std::string();
+                machineSteps.clear();
+                machineOpen = true;
+                machineLine = lineNo;
+            } else if (k == "local" && stack.empty()) {
+                if (t.size() < 3) {
+                    error(lineNo, "local <name> <value>");
+                    continue;
+                }
+                LocalValue value;
+                value.name = t[1];
+                readLocal(rest(line, 2), value.kind, value.number, value.text);
+                bool repeated = false;
+                for (const LocalValue& other : doc.locals) repeated |= other.name == value.name;
+                if (repeated) error(lineNo, "local '" + value.name + "' is declared twice");
+                else doc.locals.push_back(std::move(value));
             } else if (k == "animate" && stack.empty()) {
                 anim.begin(t, lineNo);
                 if (!doc.nodes.empty()) {
@@ -1502,6 +2236,7 @@ struct Parser {
         }
         if (block.open) error(block.line, "style without end");
         if (anim.open) error(anim.line, "animate without end");
+        if (machineOpen) error(machineLine, "machine without end");
         if (!stack.empty()) {
             error(lineNo, "missing end (" + std::to_string(stack.size()) + " node(s) open)");
             while (!stack.empty()) close(); // keeps what was read
@@ -1550,6 +2285,12 @@ struct Parser {
             for (const Animation& mine : doc.animations) named |= mine.name == a.name;
             if (!named) doc.animations.push_back(a);
         }
+        const auto take = [](auto& mine, const auto& theirs) { // a name this file has already is the same one: they share it
+            for (const auto& one : theirs)
+                if (std::none_of(mine.begin(), mine.end(), [&](const auto& other) { return other.name == one.name; })) mine.push_back(one);
+        };
+        take(doc.locals, sub.locals);
+        take(doc.machines, sub.machines);
         return base;
     }
 };

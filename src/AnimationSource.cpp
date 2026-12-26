@@ -58,7 +58,12 @@ std::string written(f32 v) {
 bool isProperty(const std::string& s) {
     return std::any_of(std::begin(kAnimPropNames), std::end(kAnimPropNames), [&](const char* n) { return s == n; });
 }
-bool isEasing(const std::string& s) { return s == "linear" || s == "easeIn" || s == "easeOut" || s == "easeInOut"; }
+bool isEasing(const std::string& s) {
+    Ease unused;
+    return parseEase(s, unused);
+}
+// Lines the timeline doesn't show and keeps as they are
+bool isKept(const std::string& word) { return word == "delay" || word == "event" || word == "onEnd" || word == "path"; }
 
 // Index of the block's "end", lines.size() when there is none
 size_t endOf(const std::vector<std::string>& lines, size_t head) {
@@ -103,7 +108,8 @@ std::vector<AnimationBlock> animationBlocks(const std::string& text) {
             if (w.empty()) continue;
             f32 v = 0;
             if (w[0] == "duration" && w.size() == 2 && number(w[1], v) && v > 0.0f) b.duration = v, b.timed = true;
-            else if (w[0] == "loop" && w.size() == 2) b.loop = w[1];
+            else if (isKept(w[0])) continue;
+            else if (w[0] == "loop" && (w.size() == 2 || w.size() == 3)) b.loop = w.size() == 2 ? w[1] : w[1] + " " + w[2];
             else if (w[0] == "easing" && w.size() == 2 && isEasing(w[1])) b.easing = w[1];
             else if (w[0] == "key" && (w.size() == 4 || (w.size() == 5 && isEasing(w[4]))) && number(w[1], v) && v >= 0.0f && isProperty(w[2]))
                 b.keys.push_back({v, w[2], w[3], w.size() == 5 ? w[4] : std::string(), line});
@@ -154,7 +160,7 @@ u32 setAnimation(std::string& text, const AnimationBlock& block) {
     for (size_t l = head + 1; block.line && l < end; ++l) {
         const std::vector<std::string> w = wordsOf(lines[l]);
         const std::string indent = lines[l].substr(0, std::min(lines[l].find_first_not_of(" \t"), lines[l].size()));
-        if (w.empty()) body.push_back({lines[l]});
+        if (w.empty() || isKept(w[0])) body.push_back({lines[l]});
         else if (w[0] == "duration") {
             if (writeDuration && !std::exchange(hasDuration, true)) body.push_back({indent + "duration " + written(block.duration)});
         } else if (w[0] == "loop") {
@@ -226,6 +232,86 @@ bool removeAnimation(std::string& text, u32 line) {
     lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(line - 1), lines.begin() + static_cast<std::ptrdiff_t>(end) + 1);
     text = join(text, lines);
     return true;
+}
+
+std::vector<MachineBlock> machineBlocks(const std::string& text) {
+    const std::vector<std::string> lines = linesOf(text);
+    std::vector<MachineBlock> out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::vector<std::string> head = wordsOf(lines[i]);
+        if (head.empty()) continue;
+        if (head[0] == "board") break;
+        if (head[0] == "style" || head[0] == "animate") i = endOf(lines, i);
+        if (head[0] != "machine" || head.size() != 2) continue;
+        const size_t end = endOf(lines, i);
+        if (end >= lines.size()) break;
+        MachineBlock b;
+        b.name = head[1];
+        b.line = static_cast<u32>(i + 1);
+        for (size_t l = i + 1; l < end; ++l) {
+            const std::vector<std::string> w = wordsOf(lines[l]);
+            if (w.empty()) continue;
+            if (w[0] == "state" && (w.size() == 2 || w.size() == 3)) b.states.push_back({w[1], w.size() == 3 ? w[2] : std::string()});
+            else if (w[0] == "go" && w.size() >= 5 && (w[3] == "on" || w[3] == "when" || w[3] == "after")) {
+                std::string what = w[4];
+                for (size_t k = 5; k < w.size(); ++k) what += " " + w[k];
+                b.steps.push_back({w[1], w[2], w[3], what});
+            } else b.plain = false;
+        }
+        out.push_back(std::move(b));
+        i = end;
+    }
+    return out;
+}
+
+u32 setMachine(std::string& text, const MachineBlock& block) {
+    std::vector<std::string> lines = linesOf(text);
+    size_t head = block.line ? block.line - 1 : 0;
+    std::vector<std::string> out{"machine " + block.name};
+    if (block.line) {
+        const std::vector<std::string> w = head < lines.size() ? wordsOf(lines[head]) : std::vector<std::string>{};
+        const size_t end = w.empty() || w[0] != "machine" ? lines.size() : endOf(lines, head);
+        if (end >= lines.size()) return 0;
+        for (size_t l = head + 1; l < end; ++l)
+            if (const size_t at = lines[l].find_first_not_of(" \t"); at != std::string::npos && lines[l][at] == '#') out.push_back(lines[l]);
+        lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(head), lines.begin() + static_cast<std::ptrdiff_t>(end) + 1);
+    } else {
+        head = lines.size();
+        for (size_t i = 0; i < lines.size() && head == lines.size(); ++i) {
+            const std::vector<std::string> w = wordsOf(lines[i]);
+            if (!w.empty() && (w[0] == "style" || w[0] == "animate" || w[0] == "machine")) i = endOf(lines, i);
+            else if (!w.empty() && w[0] == "board") {
+                head = i;
+                while (head > 0 && !lines[head - 1].empty() && lines[head - 1][0] == '#') --head;
+            }
+        }
+    }
+    for (const MachineBlock::State& s : block.states) out.push_back("  state " + s.name + (s.action.empty() ? "" : " " + s.action));
+    for (const MachineBlock::Go& g : block.steps) out.push_back("  go " + g.from + " " + g.to + " " + g.how + " " + g.what);
+    out.push_back("end");
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(head), out.begin(), out.end());
+    text = join(text, lines);
+    return static_cast<u32>(head + 1);
+}
+
+bool removeMachine(std::string& text, u32 line) {
+    std::vector<std::string> lines = linesOf(text);
+    if (line == 0 || line > lines.size()) return false;
+    const std::vector<std::string> w = wordsOf(lines[line - 1]);
+    const size_t end = endOf(lines, line - 1);
+    if (w.empty() || w[0] != "machine" || end >= lines.size()) return false;
+    lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(line - 1), lines.begin() + static_cast<std::ptrdiff_t>(end) + 1);
+    text = join(text, lines);
+    return true;
+}
+
+void renameState(MachineBlock& block, size_t state, const std::string& name) {
+    if (state >= block.states.size()) return;
+    const std::string was = std::exchange(block.states[state].name, name);
+    for (MachineBlock::Go& g : block.steps) {
+        if (g.from == was) g.from = name;
+        if (g.to == was) g.to = name;
+    }
 }
 
 } // namespace mkui

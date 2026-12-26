@@ -29,4 +29,25 @@ std::vector<AnimationBlock> animationBlocks(const std::string& text);
 u32 setAnimation(std::string& text, const AnimationBlock& block);
 bool removeAnimation(std::string& text, u32 line);
 
+// The same for the "machine" blocks above a board
+struct MachineBlock {
+    struct State {
+        std::string name, action; // action: fired on the way in
+    };
+    struct Go {
+        std::string from, to;   // from: "any" for every state
+        std::string how, what;  // "on" action, "when" condition, "after" seconds
+    };
+    std::string name;
+    u32 line = 0; // of "machine <name>"; 0: new
+    std::vector<State> states; // the first is where it starts
+    std::vector<Go> steps;
+    bool plain = true; // every line was understood
+};
+std::vector<MachineBlock> machineBlocks(const std::string& text);
+// Writes the block over the one at its line (comments in it go to its top); a new one goes above the board. Gives its line, 0: there is none
+u32 setMachine(std::string& text, const MachineBlock& block);
+bool removeMachine(std::string& text, u32 line);
+void renameState(MachineBlock& block, size_t state, const std::string& name); // in its steps too
+
 } // namespace mkui

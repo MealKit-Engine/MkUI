@@ -5,18 +5,29 @@ namespace mkui::tool {
 namespace {
 
 constexpr const char* kLoops[] = {"loop", "once", "pingpong"};
-constexpr const char* kEasings[] = {"linear", "easeIn", "easeOut", "easeInOut"};
+struct EasingChoice {
+    const char* name;
+    const char* label;
+};
+constexpr EasingChoice kEasingChoices[] = {{"linear", trn("Even")}, {"easeIn", trn("Slow start")}, {"easeOut", trn("Slow end")}, {"easeInOut", trn("Slow start and end")},
+                                           {"easeOutQuad", trn("Slow end, gentle")}, {"easeOutExpo", trn("Slow end, sharp")}, {"easeInBack", trn("Draws back first")},
+                                           {"easeOutBack", trn("Goes past and back")}, {"easeOutElastic", trn("Elastic")}, {"easeOutBounce", trn("Bounces")},
+                                           {"spring", trn("Spring")}, {"steps(6)", trn("In 6 steps")}, {"hold", trn("Stays, then jumps")}};
 constexpr float kSnap = 0.05f; // seconds, Ctrl: free
 
 const char* loopLabel(const std::string& loop) {
-    return loop == "once" ? tr("Once") : loop == "pingpong" ? tr("Back and forth") : tr("Again and again");
+    return loop == "once" ? tr("Once") : loop.rfind("pingpong", 0) == 0 ? tr("Back and forth") : tr("Again and again");
 }
 const char* easingLabel(const std::string& e) {
-    return e == "easeIn" ? tr("Slow start") : e == "easeOut" ? tr("Slow end") : e == "easeInOut" ? tr("Slow start and end") : tr("Even");
+    if (e.empty()) return tr("Even");
+    for (const EasingChoice& c : kEasingChoices)
+        if (e == c.name) return tr(c.label);
+    return e.c_str(); // one with its own numbers: bezier(...), spring(...)
 }
 const char* propertyLabel(const std::string& p) {
     static constexpr const char* kLabels[] = {trn("Opacity"), trn("Brightness"), trn("Corner radius"), trn("Fill"), trn("Text color"), trn("Tint"),
-                                              trn("Move across"), trn("Move down"), trn("Scale"), trn("Rotation"), trn("Sweep")};
+                                              trn("Move across"), trn("Move down"), trn("Scale"), trn("Rotation"), trn("Sweep"),
+                                              trn("Turn"), trn("Zoom across"), trn("Zoom down"), trn("Skew"), trn("Tilt around x"), trn("Tilt around y")};
     for (size_t i = 0; i < std::size(kAnimPropNames); ++i)
         if (p == kAnimPropNames[i]) return tr(kLabels[i]);
     return p.c_str();
@@ -29,7 +40,10 @@ std::pair<const char*, const char*> startValues(const std::string& p) {
     if (p == "x") return {"-40", "0"};
     if (p == "y") return {"20", "0"};
     if (p == "scale") return {"0.8", "1"};
-    if (p == "rotation") return {"0", "360"};
+    if (p == "rotation" || p == "turn") return {"0", "360"};
+    if (p == "zoomX" || p == "zoomY") return {"0.8", "1"};
+    if (p == "skew") return {"-10", "0"};
+    if (p == "tiltX" || p == "tiltY") return {"180", "0"};
     if (p == "radius") return {"0", "12"};
     if (p == "brightness") return {"1", "1.3"};
     return {"0", "1"};
@@ -224,15 +238,17 @@ bool App::timelineKey(AnimationBlock& block) {
     ImGui::SetNextItemWidth(isColor(k.property) ? field * 1.8f : field);
     if (isColor(k.property)) changed |= colorValue("##value", k.value);
     else if (isNumber(k.value, v)) {
-        const bool pixels = k.property == "x" || k.property == "y" || k.property == "rotation" || k.property == "radius";
+        const bool pixels = k.property == "x" || k.property == "y" || k.property == "rotation" || k.property == "radius" || k.property == "turn" || k.property == "skew" || k.property == "tiltX" || k.property == "tiltY";
         if (ImGui::DragFloat("##value", &v, pixels ? 0.5f : 0.01f, 0.0f, 0.0f, "%g")) k.value = num(std::round(v * 100.0f) / 100.0f), changed = true;
     } else changed |= inputLine("##value", k.value) && words(k.value).size() == 1; // a $number
     ImGui::SameLine();
     ImGui::SetNextItemWidth(field * 1.5f);
-    if (ImGui::BeginCombo("##easing", k.easing.empty() ? tr("As the animation") : easingLabel(k.easing))) {
+    if (ImGui::BeginCombo("##easing", k.easing.empty() ? tr("As the animation") : easingLabel(k.easing), ImGuiComboFlags_HeightLargest)) {
         if (ImGui::Selectable(tr("As the animation"), k.easing.empty())) k.easing.clear(), changed = true;
-        for (const char* e : kEasings)
-            if (ImGui::Selectable(easingLabel(e), k.easing == e)) k.easing = e, changed = true;
+        for (const auto& [e, label] : kEasingChoices)
+            if (ImGui::Selectable(tr(label), k.easing == e)) k.easing = e, changed = true;
+        ImGui::SeparatorText(tr("Curve"));
+        changed |= curveEditor(k.easing);
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("How the value gets to this key from the one before"));
@@ -352,9 +368,11 @@ void App::drawTimeline(double dt) {
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(150.0f * d);
-    if (ImGui::BeginCombo("##ease", easingLabel(block.easing))) {
-        for (const char* e : kEasings)
-            if (ImGui::Selectable(easingLabel(e), block.easing == e || (block.easing.empty() && e == kEasings[0]))) block.easing = e, changed = true;
+    if (ImGui::BeginCombo("##ease", easingLabel(block.easing), ImGuiComboFlags_HeightLargest)) {
+        for (const auto& [e, label] : kEasingChoices)
+            if (ImGui::Selectable(tr(label), block.easing == e || (block.easing.empty() && &label == &kEasingChoices[0].label))) block.easing = e, changed = true;
+        ImGui::SeparatorText(tr("Curve"));
+        changed |= curveEditor(block.easing);
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("For the keys that have none of their own"));
@@ -396,7 +414,7 @@ void App::drawTimeline(double dt) {
 
     if (m_timeline.playing) {
         m_timeline.time += static_cast<f32>(dt);
-        const f32 length = block.duration * (block.loop == "pingpong" ? 2.0f : 1.0f);
+        const f32 length = block.duration * (block.loop.rfind("pingpong", 0) == 0 ? 2.0f : 1.0f);
         if (m_timeline.time >= length) {
             if (block.loop == "once") m_timeline.playing = false, m_timeline.time = 0.0f;
             else m_timeline.time = std::fmod(m_timeline.time, length);

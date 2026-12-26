@@ -25,14 +25,6 @@ struct Card {
     int width = 0, height = 0;
 };
 
-SDL_Texture* textureOf(SDL_Renderer* renderer, const Canvas& picture) {
-    SDL_Texture* t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, static_cast<int>(picture.width), static_cast<int>(picture.height));
-    if (!t) return nullptr;
-    SDL_UpdateTexture(t, nullptr, picture.pixels.data(), static_cast<int>(picture.width * 4));
-    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
-    return t;
-}
-ImTextureID imageOf(SDL_Texture* t) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(t)); }
 ImVec4 colorOf(u32 c) { return ImGui::ColorConvertU32ToFloat4(c); } // the same byte order
 
 bool isError(const CheckIssue& i) { return i.issue == Issue::Error; }
@@ -45,7 +37,8 @@ u64 diskStamp(const std::string& project, const std::string& file) {
         const auto t = std::filesystem::last_write_time(p, ec);
         stamp = (stamp ^ (ec ? 0ull : static_cast<u64>(t.time_since_epoch().count()))) * 1099511628211ull;
     };
-    for (const std::string& set : valueSetsOf(project, file)) add(valuesPath(project, file, set));
+    for (const std::filesystem::path& p : sampleFilesOf(project, file))
+        if (p.extension() == ".values") add(p);
     for (const CheckView& v : approvedViews(project, file)) add(approvedPath(project, v));
     std::vector<std::string> strings;
     listAssets(pathOf(project) / "assets" / "strings", "assets/strings/", {".txt"}, true, strings);
@@ -408,6 +401,7 @@ std::string issueText(const CheckIssue& i, const TextRules& rules, bool note) {
     case Issue::Edge: return tr("runs over the edge of the screen");
     case Issue::Small: return trf("%.0f px, under %.0f", static_cast<double>(f.size), static_cast<double>(rules.minSize));
     case Issue::Contrast: return note ? trf("contrast %.1f to %.1f depending on the game behind it, %.1f needed", contrast, best, needed) : trf("contrast %.1f, %.1f needed", best, needed);
+    case Issue::Label: return tr("a screen reader has no name for it: add a label");
     default: return i.text;
     }
 }

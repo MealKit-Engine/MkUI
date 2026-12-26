@@ -1,8 +1,13 @@
 #pragma once
 
+#include "mkui/Access.h"
+#include "mkui/Bidi.h"
 #include "mkui/Types.h"
+#include "mkui/Vector.h"
 
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 // .ui file (assets/ui/*.ui): one game screen. The same format the Penpot plugin will export later; for now written by hand (ROADMAP stage 1 "Game screen UI").
@@ -54,14 +59,18 @@ class Host;
 
 enum class NodeKind : u8 { Frame, Text, Image };
 enum class SizeMode : u8 { Fixed, Hug, Fill };
-enum class LayoutKind : u8 { None, Flex, Grid };
+enum class LayoutKind : u8 { None, Flex, Grid, Radial };
 enum class TrackKind : u8 { Fixed, Flex, Percent, Auto };
 enum class Justify : u8 { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
 enum class Align : u8 { Auto, Start, Center, End, Stretch };
 enum class Constraint : u8 { Start, End, Both, Center, Scale }; // horizontal: left/right/leftright/center/scale
-enum class PaintKind : u8 { None, Solid, Linear, Radial };
-enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput };
-enum class TextAlign : u8 { Left, Center, Right };
+enum class PaintKind : u8 { None, Solid, Linear, Radial, Conic };
+enum class StrokeSide : u8 { Inside, Center, Outside };
+enum class ImageFit : u8 { Fill, Contain, Cover };
+enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key };
+// Where a popup opens: beside the node that opened it (the other side when there is no room), at the pointer, or in the middle of the screen
+enum class PopupSide : u8 { Below, Above, Left, Right, Pointer, Center };
+enum class TextAlign : u8 { Left, Center, Right, Justify };
 enum class VerticalAlign : u8 { Top, Center, Bottom };
 enum class WrapMode : u8 { Word, Syllable, None };
 enum class TextTransform : u8 { None, Upper, Lower };
@@ -69,7 +78,8 @@ enum class TextTransform : u8 { None, Upper, Lower };
 // (the screen closes, "visible" turns off), which the node or screen keeps drawing until the blend is done
 // When0..3: the conditions of the node's "when" lines, in the order they first appear (kMaxWhen of them)
 // Dragged: a "drag" node while it is being carried. Drop: a "drop" node the carried one would go to
-enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Dragged, Drop, When0, When1, When2, When3, Count };
+// Invalid: a text input whose text isn't allowed yet (minLength, inputRange, not a number)
+enum class State : u8 { Normal, Hover, Pressed, Focus, Disabled, Checked, Show, Hide, Dragged, Drop, When0, When1, When2, When3, Invalid, Count };
 inline constexpr u32 kMaxWhen = 4;
 
 // "when {field} [== != < <= > >=] <value> <property line>": the line applies while the view model field holds. A field alone asks
@@ -84,21 +94,58 @@ struct WhenRule {
     std::string text;
 };
 
+// What a list shows of its array. Fields are those of a row unless they say otherwise
+struct ListView {
+    struct Sort {
+        std::string field;
+        bool descending = false;
+    };
+    std::vector<Sort> sort;
+    std::string sortField, sortDownField;  // "sortBy": view model fields: the name of the row field to sort by, and whether downwards
+    std::vector<WhenRule> filters;         // all of them must hold
+    std::string sameRow, sameField;        // "filterBy": rows whose field reads like this view model field (an empty one lets all pass)
+    std::string searchField;               // "search": a view model string ...
+    std::vector<std::string> searchIn;     // ... some of these row fields must contain
+    std::string group;                     // rows with the same value go together, in the order the values first appear
+    std::string rowKey;                    // what tells rows apart when the array changes (else their place in it)
+    bool any() const { return !sort.empty() || !sortField.empty() || !filters.empty() || !sameRow.empty() || !searchField.empty() || !group.empty() || !rowKey.empty(); }
+};
+enum class RowFor : u8 { Row, When, Header, Empty }; // any row, rows its condition holds for, before each group, instead of no rows
+
 // Color: sRGB RGBA8 (rgba()) or a theme token name
 struct ColorValue {
     u32 rgba = 0;
     std::string token; // if not empty, looked up in the theme
 };
 
+struct PaintStop {
+    f32 at = 0;
+    ColorValue color;
+};
 struct Paint {
     PaintKind kind = PaintKind::None;
     ColorValue c0, c1;
-    f32 p[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // linear: start xy, end xy / radial: center xy, radius xy (box 0..1)
+    f32 p[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // linear: start xy, end xy / radial: center xy, radius xy (box 0..1) / conic: center xy, start (degrees clockwise from the top)
+    // Gradients of more than two colors, with places of their own, or conic: every color. They are drawn into the image atlas once
+    // (System fills a box with that picture); two evenly spread ones are the quad's own gradient (c0, c1)
+    std::vector<PaintStop> stops;
 };
 
 struct Shadow {
     f32 dx = 0, dy = 0, blur = 0, spread = 0;
     ColorValue color;
+};
+
+// "shape <kind> ...": what a frame's fill, stroke and shadows follow instead of its box
+struct Shape {
+    enum class Kind : u8 { Box, Ellipse, Polygon, Star, Ring, Path };
+    Kind kind = Kind::Box;
+    f32 p[3] = {};             // polygon: corners, rounding / star: points, inner radius, rounding / ring: thickness, start, sweep
+    f32 w = 0, h = 0;          // path: the size its coordinates are for, stretched to the node's box
+    VectorPath path;
+    LineCap cap = LineCap::Butt;     // "strokeCap", also of dashes
+    LineJoin join = LineJoin::Miter; // "strokeJoin"
+    void outline(f32 boxW, f32 boxH, const f32 radii[4], VectorPath& out) const; // in a box of that size
 };
 
 // Drawing values that can change per state (hover, pressed ...)
@@ -113,13 +160,33 @@ struct Visual {
     ColorValue textColor; // text nodes: default color
     ColorValue tint;      // image nodes: color to multiply (default white)
     bool hasTextColor = false, hasTint = false;
+    std::vector<Shadow> innerShadows; // "innerShadow <dx> <dy> <blur> <spread> <color>"
+    StrokeSide strokeSide = StrokeSide::Inside; // "strokeAlign": on which side of the edge the stroke lies
+    f32 dash[2] = {}, dashSpeed = 0.0f; // "dash <drawn> <left out> [<units a second>]"
+    f32 backdropBlur = 0.0f;            // what is behind the node's box gets blurred (kQuadBackdrop, for renderers that know it)
+    // Move the node with everything in it, about its pivot. The layout doesn't change; a click lands where the node's own
+    // lines put it (what a state or an animation does to them only shows)
+    f32 turn = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // lean: "skew" of a frame or picture; tilt: around the x and y axis
 };
 
+// An easing is a kind (the low byte) and up to four numbers for it, packed in one value: compare and copy it like a number.
+// In .ui: a name (easeName), "bezier(0.2,0,0,1)" (the control points as in CSS), "spring(<swings>)" or "steps(<count>)", without spaces
+enum class Ease : u64 {
+    Linear, EaseIn, EaseOut, EaseInOut, // the plain ones are cubic
+    SineIn, SineOut, SineInOut, QuadIn, QuadOut, QuadInOut, ExpoIn, ExpoOut, ExpoInOut, BackIn, BackOut, BackInOut, ElasticOut, BounceIn, BounceOut,
+    Hold, // stays, then jumps at the end
+    Named, // how many have a plain name
+    Bezier = 32, Spring, Steps
+};
+Ease easeWith(Ease kind, f32 a = 0, f32 b = 0, f32 c = 0, f32 d = 0); // each number within -4..4 (Steps: a / 100)
+bool parseEase(const std::string& text, Ease& out);
+std::string easeName(Ease ease); // as in a .ui file
+f32 easeCurve(Ease ease, f32 t); // 0..1 in; Back, Elastic, Spring and Bezier may leave 0..1 on the way
+
 // How a state change blends: "transition <seconds> [ease] [delay <seconds>]" for every property, "transition <property> <seconds> ..."
-// for one (fill, stroke, radius, shadow, opacity, brightness, color, tint)
-enum class Ease : u8 { Linear, EaseIn, EaseOut, EaseInOut };
-inline constexpr u32 kTransitionProps = 8;
-inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint"};
+// for one (fill, stroke, radius, shadow, opacity, brightness, color, tint, transform: turn, zoom, shift, skew, tilt)
+inline constexpr u32 kTransitionProps = 9;
+inline constexpr const char* kTransitionPropNames[kTransitionProps] = {"fill", "stroke", "radius", "shadow", "opacity", "brightness", "color", "tint", "transform"};
 struct TransitionRule {
     u32 prop = 0; // index into kTransitionPropNames
     f32 time = 0.1f, delay = 0.0f;
@@ -133,15 +200,19 @@ f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 // one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it). A property has either a line "<property> <from> <to>"
 // or keys, "key <seconds> <property> <value> [easing]": the easing is how the value gets to that key from the one before (the animation's
 // when none is given), and it stays at the last key. x, y (logical units) and scale (about the centre) move the node with everything in it,
-// rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
-enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep };
-inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep"};
+// turn, zoomX, zoomY, skew, tiltX and tiltY move it with everything in it about its pivot, rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
+enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep, Turn, ZoomX, ZoomY, Skew, TiltX, TiltY };
+inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep", "turn", "zoomX", "zoomY", "skew", "tiltX", "tiltY"};
 inline constexpr bool isColorProp(AnimProp p) { return p == AnimProp::Fill || p == AnimProp::Color || p == AnimProp::Tint; }
 enum class AnimLoop : u8 { Once, Repeat, PingPong };
 struct AnimKey {
     f32 time = 0, value = 0;
     ColorValue color;
     Ease ease = Ease::Linear; // from the key before to this one
+};
+struct AnimEvent { // "event <seconds> <action>": fired when the animation gets there (sounds, the next step)
+    f32 time = 0;
+    std::string action;
 };
 struct AnimTrack {
     AnimProp prop = AnimProp::Opacity;
@@ -155,7 +226,19 @@ struct Animation {
     f32 duration = 1.0f;           // seconds from one end to the other
     Ease ease = Ease::Linear;
     AnimLoop loop = AnimLoop::Repeat;
+    u32 loops = 0;    // "loop loop 3": how many times, then it stays at its end (0: forever)
+    f32 delay = 0.0f; // "delay <seconds>": it stands at its start that long
+    std::vector<AnimEvent> events;
+    std::string endAction; // "onEnd <action>": when a "loop once" or counted one is over
+    // "path <x0> <y0> <x1> <y1> ... [turn]": moves the node along a smooth line through the points, at an even speed under the
+    // animation's easing. turn: and turns it the way it goes
+    std::vector<f32> path;
+    bool pathTurns = false;
+    bool ends() const { return loop == AnimLoop::Once || loops > 0; }
+    f32 length() const { return duration * static_cast<f32>(loop == AnimLoop::Once ? 1u : loops); } // after the delay; 0: it doesn't end
 };
+// A point of the path at 0..1 of its length, and its direction in degrees
+void animationPathPoint(const Animation& a, f32 at, f32& x, f32& y, f32& degrees);
 // 0..1 along the animation after t seconds: the loop shape, then the easing
 f32 animationPhase(const Animation& a, f32 t);
 // A property after t seconds: the number, or the two colors and how far it is between them
@@ -173,6 +256,17 @@ struct FieldRange {
     bool set = false;
     f64 apply(f64 v) const { return set ? std::min(std::max((v - min) / (max - min), 0.0), 1.0) : v; }
 };
+
+// What a text input takes. Number and Integer also work on number fields (the field gets every value that is in range)
+enum class InputType : u8 { Text, Integer, Number, Password };
+
+// "gesture <kind> <action>": besides a press. Double: two presses; Long: held still; Alt: the right button; the swipes: a quick stroke
+// over the node; Pinch: two fingers (Action::value is the change of their distance, 1 = none)
+enum class Gesture : u8 { Double, Long, Alt, SwipeLeft, SwipeRight, SwipeUp, SwipeDown, Pinch };
+inline constexpr const char* kGestureNames[] = {"double", "long", "alt", "swipeLeft", "swipeRight", "swipeUp", "swipeDown", "pinch"};
+
+// "scrollSnap items|pages|<size>": where a scroll area comes to rest
+enum class ScrollSnap : u8 { None, Items, Pages, Size };
 
 struct StateOverride {
     State state = State::Hover;
@@ -206,8 +300,21 @@ struct Track {
     f32 value = 0.0f; // fixed: logical units, Flex: fr, Percent: %
 };
 
+// "effect <kind> [<amount> [<speed>]]": letters that move by themselves
+enum class LetterEffect : u8 { None, Wave, Shake, Bounce, Swing, Pulse, Rainbow };
+inline constexpr const char* kLetterEffectNames[] = {"none", "wave", "shake", "bounce", "swing", "pulse", "rainbow"};
+struct LetterLook {
+    LetterEffect kind = LetterEffect::None;
+    f32 amount = 0.0f; // units (wave, shake, bounce), degrees (swing), share of the size (pulse), share of the color wheel from letter to letter (rainbow)
+    f32 speed = 1.0f;  // times the usual one
+};
+
 struct SpanStyle {
     u32 tag = 0; // <tag>…</tag>
+    LetterLook effect;
+    bool hasEffect = false;
+    ColorValue background; // "background <color>": behind its letters
+    bool hasBackground = false;
     // Overrides only what's set
     std::string font;
     f32 size = 0.0f;
@@ -215,6 +322,17 @@ struct SpanStyle {
     bool hasColor = false;
     i32 underline = -1, strike = -1;
     f32 letterSpacing = -1e9f;
+};
+
+// "setLocal tab 2", "setLocal open toggle", "setLocal page +=1": only values the screen declares with "local", so a press never
+// writes the game's data
+struct LocalSet {
+    enum class Op : u8 { Set, Add, Toggle };
+    std::string name;
+    Op op = Op::Set;
+    WhenValue kind = WhenValue::Number;
+    f64 number = 0;
+    std::string text;
 };
 
 struct Node {
@@ -232,11 +350,22 @@ struct Node {
     f32 margin[4] = {}; // top, right, bottom, left
     bool absolute = false;
     Constraint ch = Constraint::Start, cv = Constraint::Start;
-    f32 rotation = 0.0f; // degrees
+    f32 rotation = 0.0f; // degrees; only the node's own shape or picture ("turn" takes what is in it along)
+    std::string turnField;       // adds a number field (degrees) to "turn"
+    f32 pivot[2] = {0.5f, 0.5f}; // "pivot <x> <y>": what turn, zoom, skew and tilt go around, as fractions of the box
+    bool backHidden = false;     // "backHidden": not drawn while it is tilted so far that its back shows (the two sides of a card)
+    Shape shape;
     bool hidden = false, clip = false;
     bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
     std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
-    bool invert = false;     // "blend invert": the node's own shape, picture or text turns what is behind it to its negative (white: all of it)
+    BlendMode blend = BlendMode::Normal; // "blend <mode>": the node's own shape, picture or text, not its shadow or children
+    bool hasVisibleWhen = false; // "visible {field} [<op> <value>]"
+    WhenRule visibleWhen;
+    f32 radialRadius = 100.0f, radialStart = 0.0f, radialSweep = 360.0f; // "layout radial <radius> [<start> <sweep>]": degrees clockwise from the top
+    std::string widthGroup;  // "sameWidth <group>": as wide as the widest of the group on the screen (the cells of a table's column)
+    std::string indentField; // "indent <field> <units>": the left edge moves in by field times units (the rows of a tree)
+    f32 indentUnits = 0.0f;
+    std::string hsv[3];      // "fillHsv <h> <s> <v>": fields or numbers; h 0 to 360, s and v 0 to 1
     bool safeArea = false;   // children are laid out inside what the screen shows safely (notch, TV edge); the node itself still fills
     bool bleed = false;      // a child of a safeArea node (outside its layout) that goes to the edges all the same: a background
     std::vector<AtRule> ats; // see applyAtRules
@@ -265,6 +394,10 @@ struct Node {
     std::vector<StateOverride> states;
     f32 transition = 0.1f; // blend time when the state changes (seconds)
     FieldRange widthRatioRange, opacityRange;
+    f32 playDelay = 0.0f, playStagger = 0.0f; // "playDelay <seconds> [<more per row or sibling>]": before its animation and its show look start
+    f32 moveTime = 0.0f; // "moveTransition <seconds> [easing]": glides when the layout puts it elsewhere in its parent
+    Ease moveEase = Ease::EaseOut;
+    f32 countTime = 0.0f; // text: "countUp <seconds>": numbers in it run to their new value
     std::string play; // "play <animation>": runs while the node is shown ("play none" and no line are the same)
     bool hasPlay = false, playInStates = false; // a play line of the node itself / in an "on" or "when" line
     std::vector<WhenRule> whens; // slot i is State::When0 + i in states
@@ -295,6 +428,15 @@ struct Node {
     f32 outline = 0.0f;
     ColorValue outlineColor;
     bool hasOutlineColor = false;
+    LetterLook effect;
+    f32 typeSpeed = 0.0f, typePause = 0.0f, typeFade = 0.0f; // "typewriter <letters a second> [pause <seconds>] [fade <seconds>]"; pause: after . , ! ?
+    std::string typedAction;                                 // "typedAction <action>": the last letter has appeared
+    f32 fitMin = 0.0f, fitMax = 0.0f; // "autoSize <smallest> [<largest>]": the font size that fills the box (largest 0: fontSize)
+    f32 curve = 0.0f;                 // "curve <degrees>": the line lies on an arc that turns this much (positive: its middle is up)
+    bool vertical = false;            // "writing vertical": lines go down, the first one at the right
+    TextDirection direction = TextDirection::Auto; // "direction auto|ltr|rtl"
+    Paint textFill;                   // "textFill linear ...": over all of the text; it replaces the color (not that of a span)
+    std::string linkAction;           // "linkAction <action>": <link:name> fires this with the name as its field; without it the name is the action
 
     // Bindings (view model field paths, ! in front inverts)
     std::string visibleField, disabledField, widthRatioField, colorField;
@@ -317,18 +459,64 @@ struct Node {
     f32 skew = 0.0f;
     std::string skewField;
 
+    // Image: how the picture fills the box ("fit"), and repeated instead ("tile [<w> <h>]", logical units, 0: its own size)
+    ImageFit fit = ImageFit::Fill;
+    bool tile = false;
+    f32 tileSize[2] = {}, tileSpeed[2] = {}; // "tileSpeed <x> <y>": units a second
+
     // Image: mirror the picture (flip horizontal / vertical)
     bool flipX = false, flipY = false;
 
     // Widgets
     WidgetKind widget = WidgetKind::None;
+    std::vector<LocalSet> localSets; // "setLocal <name> <value>": what a press does to the screen's "local" values
     std::string action; // buttons: action to fire, input widgets: action fired on change ("changed" if empty)
     std::string field;  // toggles/sliders/selects/lists: view model field
     f32 sliderMin = 0, sliderMax = 1, sliderStep = 0;
     std::vector<std::string> options; // select boxes: string table keys
     std::string placeholderKey;       // text input: string table key shown dimmed when empty
     u32 maxLength = 64;               // text input: max character count
+    InputType inputType = InputType::Text; // "inputType text|integer|number|password"
+    bool multiline = false, enterSubmits = false; // "multiline [submit]": Enter starts a line (submit: Shift+Enter does, Enter submits)
+    u32 minLength = 0;                // text input: fewer characters are "on invalid", and Enter does nothing
+    f32 inputMin = -1e9f, inputMax = 1e9f; // "inputRange <min> <max>": the same for a number outside
+    std::string inputAction;          // "inputAction <action>": fired each time typing changes the text
+    std::vector<std::pair<Gesture, std::string>> gestures; // gesture -> action
+    bool repeat = false;              // "repeat [<delay> <interval>]": a held button fires again and again
+    f32 repeatDelay = 0.4f, repeatEvery = 0.1f;
+    f32 scrollSmooth = 0.0f;          // "scrollSmooth [seconds]": the wheel glides to where it scrolls
+    bool scrollBounce = false;        // "scrollBounce": a finger can pull past the ends, it springs back
+    ScrollSnap scrollSnap = ScrollSnap::None;
+    f32 snapSize = 0.0f;
+    std::string refreshAction;        // "refresh <action>": pulling the start of a scrollBounce area far and letting go
+    std::string pageField;            // "pageField <field>": the page (from 0) a scroll area is on, both ways: writing it scrolls there
+    WhenRule pick;                    // "radio <field> <value|row>": what a press writes; checked while the field has it
+    bool pickRow = false;             // the value is the row's number in its list
+    f32 stepBy = 1.0f, stepMin = -1e9f, stepMax = 1e9f; // "step <field> <amount> [<min> <max>] [wrap]"
+    bool stepWraps = false;
+    std::string fieldY;               // "pad <field x> <field y>": a point dragged in a box
+    f32 padRange[4] = {0, 1, 0, 1};   // "padRange <left> <right> <top> <bottom>"
+    std::string keyText, keyShifted;  // "typeKey <text> [with shift]": a key of an on-screen keyboard, for the text input being typed in
+    std::string opens;                // "opens <frame> [side] [alt]": a press (alt: the right button) shows that frame as a popup
+    PopupSide opensAt = PopupSide::Below;
+    bool opensAlt = false;
+    bool closes = false, closesAll = false; // "closes [all]": a press closes the popup it is in
+    bool popup = false;               // "popup": only shows when opened (System::openPopup; a frame some "opens" names is one anyway)
+    bool modal = false;               // "modal [color]": a popup that a press outside doesn't close; the color covers what is behind it
+    ColorValue shade;
+    bool radialPick = false;          // "radialPick": the pointer or stick chooses among the children by its direction from the middle
     bool scrollHorizontal = false;
+    std::string label, hint;  // "label", "hint" (strings key or text): what a screen reader says for it
+    AccessRole role = AccessRole::None; // "role": other than its widget's
+    bool unread = false;      // "unread": a screen reader passes over it and what is in it
+    bool live = false, liveNow = false; // "live [now]": said when it changes
+    enum class MirrorMode : u8 { Follow, Off, Picture } mirror = MirrorMode::Follow; // "mirror off|picture"
+    bool ownTextSize = false; // "textScale off"
+    bool keepMotion = false;  // "keepMotion": moves with reduced motion too
+    ListView view;            // on a list: which rows show, and in what order
+    RowFor rowFor = RowFor::Row; // on a child of a list: the rows it is the template of
+    WhenRule rowWhen;            // RowFor::When
+    f32 leaveTime = 0.0f, leaveShift[2] = {}; // "leave": a row that went away fades this long, moving by this much
     bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
     std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused
     std::string dragGroup, dragField; // "drag <group> [field]": can be carried to a "drop" node of the group (while the field holds)
@@ -352,7 +540,38 @@ struct Param {
     bool required = false;   // no default
 };
 
+// "local <name> <value>" above the board: a value of the screen itself (an open tab, a fold), kept by the runtime. Bindings and
+// widgets use it like a view model field; the view model's own field of that name comes first
+struct LocalValue {
+    std::string name;
+    WhenValue kind = WhenValue::Number;
+    f64 number = 0; // Bool: 0 or 1
+    std::string text;
+};
+
+// "machine <name>" ... "end" above the board: named states a screen is in, one at a time. Lines:
+//   state <name> [<action>]                       the first one is where it starts; the action is fired on the way in
+//   go <from|any> <to> on <action>                when a node of the screen or System::trigger fires the action
+//   go <from|any> <to> when {field} [<op> <value>]
+//   go <from|any> <to> after <seconds>
+// {machine.<name>} is the state's name: "when {machine.door} == open play swing"
+struct MachineStep {
+    i32 from = -1; // -1: any other state
+    u32 to = 0;
+    std::string action;
+    bool hasWhen = false;
+    WhenRule when;
+    f32 after = -1.0f;
+};
+struct Machine {
+    std::string name;
+    std::vector<std::string> states, enter; // enter: the action fired on the way in (empty: none)
+    std::vector<MachineStep> steps;
+};
+
 struct Document {
+    std::vector<LocalValue> locals;
+    std::vector<Machine> machines; // this file's own, then those of the components it uses
     std::string path;     // relative to assets
     bool exported = false; // exported by the Penpot plugin (not edited by hand)
     f32 boardW = 1920, boardH = 1080;
@@ -396,11 +615,13 @@ struct Theme {
     std::vector<Resource> resources;
     std::vector<Animation> animations;
     std::vector<Style> styles;
+    std::vector<std::string> variants; // the names its "variant" lines have
     u32 color(const ColorValue& c, u32 fallback = 0xFFFFFFFFu) const;
     bool number(const std::string& name, f32& out) const;
 };
 inline constexpr const char* kThemeFile = "ui/theme.ui"; // relative to assets
-bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors = nullptr);
+// variants: whose "variant <name> ..." lines count, a later one over an earlier one
+bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors = nullptr, const std::vector<std::string>& variants = {});
 
 // Reads a .ui at a path relative to assets (use rereads that file and inserts it as a subtree). Even on failure uses what was read and puts line numbers in errors.
 bool loadDocument(const std::string& assetPath, Document& out, Host& host, const Theme* theme = nullptr);

@@ -12,7 +12,7 @@
 //   2. tessellate() into a plain triangle list for any 2D renderer: draw each DrawCommand with its texture and scissor rect,
 //      blend SrcAlpha / OneMinusSrcAlpha (straight alpha). Edges are feathered over one pixel.
 //      DrawTexture::Glyphs is the SDF glyph atlas (R8): alpha = smoothstep around 0.5, or an alpha test at 0.5, times the vertex color.
-//      Approximations: shadows fall off linearly, radial gradients are interpolated across a fan, image brightness isn't applied.
+//      Approximations: shadows fall off linearly, radial gradients are interpolated across a fan, image brightness and backdrop blur aren't applied.
 namespace mkui {
 
 enum class DrawTexture : u8 {
@@ -31,7 +31,8 @@ static_assert(sizeof(DrawVertex) == 20, "DrawVertex is 20 bytes");
 struct DrawCommand {
     DrawTexture texture = DrawTexture::None;
     u32 firstIndex = 0, indexCount = 0;
-    bool invert = false; // kQuadInvert: blend OneMinusDstColor / OneMinusSrcColor with premultiplied colors (or draw it like the others)
+    BlendMode blend = BlendMode::Normal; // Ui.h, kQuadBlendShift: the factors are for premultiplied colors (or draw it like the others)
+    bool invert = false;                 // blend is Invert
     f32 clip[4] = {}; // scissor x0, y0, x1, y1 in pixels (may be far outside the screen: clamp it)
 };
 
@@ -46,6 +47,26 @@ struct DrawList {
 // Rounded and sweep masks cut the triangles (a hard edge); a picture mask only cuts to its box
 void tessellate(const Quad* quads, size_t count, DrawList& out);
 inline void tessellate(const std::vector<Quad>& quads, DrawList& out) { tessellate(quads.data(), quads.size(), out); }
+
+// Panels in the world (System::drawPanel). x to w are clip space: give them to the vertex shader as they are, with the depth test the panel
+// asks for. No command has a clip rect: the triangles are cut to it
+struct PanelVertex {
+    f32 x, y, z, w;
+    f32 u, v;
+    u32 color;
+};
+struct PanelList {
+    std::vector<PanelVertex> vertices;
+    std::vector<u32> indices;
+    std::vector<DrawCommand> commands;
+    DrawList flat; // the same triangles in panel pixels: scratch
+};
+// grid > 0: no triangle is wider or taller than that many panel pixels, for a renderer that can't correct textures for perspective
+void tessellatePanel(const PanelDraw& panel, PanelList& out, f32 grid = 0.0f);
+// A point of the panel (panel pixels) in clip space, the bend included
+void panelPoint(const PanelDraw& panel, f32 x, f32 y, f32 clip[4]);
+// How many columns of 6 vertices shaders/mkui_quad.hlsl's VSPanel needs for each quad of it
+u32 panelColumns(const PanelDraw& panel);
 
 // What a host implements to draw. Override drawQuads to use the SDF shader, or only drawList to get triangles
 class DrawBackend {

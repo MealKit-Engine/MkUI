@@ -212,7 +212,7 @@ bool parseSource(const std::string& text, Source& out, std::string* error) {
             const bool closes = !words.empty() && words[0] == "end";
             top.items.push_back({closes || line.empty() ? line : "  " + line, -1});
             if (closes) styleLine = 0;
-        } else if (!words.empty() && (words[0] == "style" || words[0] == "animate") && stack.size() == 1) {
+        } else if (!words.empty() && (words[0] == "style" || words[0] == "animate" || words[0] == "machine") && stack.size() == 1) {
             styleLine = lineNo;
             top.items.push_back({line, -1});
         } else if (!words.empty() && isHead(words[0])) {
@@ -233,7 +233,7 @@ bool parseSource(const std::string& text, Source& out, std::string* error) {
             top.items.push_back({line, -1});
         }
     }
-    if (styleLine) return fail("style or animate without end (opened on line " + std::to_string(styleLine) + ")");
+    if (styleLine) return fail("style, animate or machine without end (opened on line " + std::to_string(styleLine) + ")");
     if (stack.size() != 1) return fail("missing end (" + std::to_string(stack.size() - 1) + " node(s) open)");
     if (out.root.children.empty()) return fail("no board");
     return true;
@@ -281,7 +281,7 @@ bool getProperty(const SourceNode& node, const std::string& key, std::string& va
     return false;
 }
 
-bool getStyledProperty(const SourceNode& node, const std::string& key, const Document& doc, const Theme& theme, std::string& value) {
+std::vector<std::string> styledLines(const SourceNode& node, const Document& doc, const Theme& theme) {
     std::vector<std::string> lines;
     bool styled = false;
     for (const SourceItem& item : node.items)
@@ -289,9 +289,14 @@ bool getStyledProperty(const SourceNode& node, const std::string& key, const Doc
             lines.push_back(item.line);
             styled = styled || matches(item.line, {"style"});
         }
+    return styled ? expandStyles(lines, doc.styles, &theme) : lines;
+}
+
+bool getStyledProperty(const SourceNode& node, const std::string& key, const Document& doc, const Theme& theme, std::string& value) {
+    const bool styled = std::any_of(node.items.begin(), node.items.end(), [](const SourceItem& item) { return isProperty(item) && matches(item.line, {"style"}); });
     if (!styled || key == "style") return getProperty(node, key, value);
     const std::vector<std::string> k = split(key);
-    for (const std::string& line : expandStyles(lines, doc.styles, &theme))
+    for (const std::string& line : styledLines(node, doc, theme))
         if (matches(line, k)) {
             value = rest(line, k.size());
             return true;
@@ -552,10 +557,10 @@ void makeNamesUnique(const Source& source, std::vector<SourceNode>& nodes) {
         void references(SourceNode& n) const {
             for (SourceItem& item : n.items) {
                 const std::vector<std::string> words = split(item.line);
-                if (words.size() >= 2 && words[0] == "tooltip") { // a text may follow the frame's name
+                if (words.size() >= 2 && (words[0] == "tooltip" || words[0] == "opens")) { // a text may follow the frame's name
                     for (const auto& [from, to] : renamed)
                         if (words[1] == from) {
-                            item.line.replace(item.line.find(from, 7), from.size(), to);
+                            item.line.replace(item.line.find(from, words[0].size()), from.size(), to);
                             break;
                         }
                     continue;

@@ -129,6 +129,13 @@ bool DesignerHost::actionInputs(const std::string& action, std::string& inputs) 
     return true;
 }
 
+bool DesignerHost::clipboard(std::string& text) {
+    const char* held = ImGui::GetClipboardText();
+    text = held ? held : "";
+    return !text.empty();
+}
+void DesignerHost::setClipboard(const std::string& text) { ImGui::SetClipboardText(text.c_str()); }
+
 bool DesignerHost::loadStrings(const std::string& language) {
     strings.clear();
     if (language.empty()) return false;
@@ -194,6 +201,8 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
 void App::shutdown() {
     m_recovery.close();
     closeChecks();
+    closeScreens();
+    dropBefore();
     m_icons.clear();
     m_penpot.stop();
     if (m_ui) m_ui->closeAll();
@@ -202,7 +211,7 @@ void App::shutdown() {
     for (const MaskedRun& r : m_maskedRuns)
         if (r.texture) SDL_DestroyTexture(r.texture);
     m_maskedRuns.clear();
-    for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture})
+    for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture, m_backdrop.texture})
         if (t) SDL_DestroyTexture(t);
 }
 
@@ -248,9 +257,14 @@ bool App::openProject(const std::string& dir) {
         return false;
     }
     closeChecks();
+    closeScreens();
+    dropBefore();
+    m_pen.path.subs.clear(), m_pen.drawing = false, m_pen.anchor = -1;
+    m_flowTrail.clear(), m_flowNext.clear();
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     m_project = dir;
+    loadFlow();
     mkcontract::readProject(dir, m_info); // without mealkit.project the folder's name is shown
     if (m_remember && m_info.valid) mkcontract::addRecentProject(dir);
     m_host.assets = assets;
@@ -269,6 +283,9 @@ bool App::openProject(const std::string& dir) {
     m_timeline = {};
     loadThemeFile();
     m_ui = std::make_unique<System>(m_host, valueBinder());
+    m_ui->setLocale(localeOf(m_language));
+    m_eyes.variants.clear();
+    applyEyes();
     scanFiles();
     startPenpot();
     m_recovery.open(m_userDir, m_project);
@@ -363,6 +380,7 @@ bool App::openFile(const std::string& uiPath) {
     m_externalChange = false;
     m_history.clear();
     clearSelection();
+    m_pen.path.subs.clear(), m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1;
     m_actions.clear();
     m_screen = m_ui->open(uiPath);
     loadValues();
@@ -487,11 +505,12 @@ void App::frame(double dt) {
         else scanFiles();
     }
     {
-        std::string picked;
+        std::string picked, drawing;
         {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
-            picked.swap(m_dialogProject);
+            picked.swap(m_dialogProject), drawing.swap(m_dialogImport);
         }
+        if (!drawing.empty()) importFile(drawing);
         if (!picked.empty()) {
             m_pendingProject = picked;
             if (guardUnsaved(3)) openProject(picked);
@@ -528,6 +547,9 @@ void App::frame(double dt) {
         drawProblems();
         drawValues();
         drawTimeline(dt);
+        drawMachines();
+        drawRuntime();
+        drawScreens();
         drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
@@ -566,8 +588,11 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Source", rightBottom);
     ImGui::DockBuilderDockWindow("###Problems", bottom);
     ImGui::DockBuilderDockWindow("###Timeline", bottom);
+    ImGui::DockBuilderDockWindow("###Machines", bottom);
+    ImGui::DockBuilderDockWindow("###Runtime", bottom);
     ImGui::DockBuilderDockWindow("###Preview", center);
     ImGui::DockBuilderDockWindow("###Checks", center);
+    ImGui::DockBuilderDockWindow("###Screens", center);
     ImGui::DockBuilderFinish(dockspace);
 }
 
@@ -578,7 +603,7 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .enabled = project, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     using namespace mkkit::keys;
-    const auto here = [this] { return m_treeFocused || m_previewHovered; }; // the keys that act on nodes
+    const auto here = [this] { return !m_typing && (m_treeFocused || m_previewHovered); }; // the keys that act on nodes
     const auto selected = [this] { return canEditNode(); };
     const auto alignCommand = [this](const char* name, int what) {
         return mkkit::Command{.name = name, .enabled = [this, what] { return canEditNode() && movableCount() >= (what >= 6 ? 3 : 1); },
@@ -587,6 +612,7 @@ void App::buildCommands(const std::string& userDir) {
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
+        {.name = trn("Import SVG or Figma file..."), .enabled = project, .run = [this] { importDialog(); }, .section = trn("File")},
         {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
@@ -598,16 +624,16 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
-         .section = trn("Edit"), .flags = mkkit::kRepeat},
+         .section = trn("Edit"), .flags = mkkit::kRepeat, .keysApply = [this] { return !m_typing; }},
         {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
-         .section = trn("Edit"), .flags = mkkit::kRepeat},
+         .section = trn("Edit"), .flags = mkkit::kRepeat, .keysApply = [this] { return !m_typing; }},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
              m_shell.dock.show("Files");
              m_focusFileSearch = true;
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
-        {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode(); }, .run = [this] { deleteNode(); },
+        {.name = trn("Delete node"), .chord = kDelete, .enabled = [this] { return canEditNode() || m_pen.drawing; }, .run = [this] { if (!penDelete()) deleteNode(); },
          .section = trn("Edit"), .keysApply = here},
         {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected,
          .run = [this] {
@@ -638,11 +664,28 @@ void App::buildCommands(const std::string& userDir) {
          },
          .run = [this] { m_nameDialog = 2; }, .section = trn("Edit")},
         {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
-         .section = trn("View"), .keysApply = [this] { return m_previewHovered; }},
+         .section = trn("View"), .keysApply = [this] { return m_previewHovered && !m_typing; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
+        {.name = trn("Pen"), .chord = ImGuiKey_P, .enabled = open, .run = [this] { m_pen.on = !m_pen.on, m_pen.drawing = false, m_pen.drag = 0, m_pen.anchor = -1; m_pen.path.subs.clear(); },
+         .section = trn("Edit"), .keysApply = [this] { return m_previewHovered && !m_interact; }},
+        {.name = trn("Compare with the saved file"), .enabled = open,
+         .run = [this] {
+             const bool on = !(m_before.on && m_before.pinned.empty());
+             dropBefore();
+             m_before.on = on, m_before.file = m_file;
+         },
+         .section = trn("View")},
+        {.name = trn("Compare with how it is now"), .enabled = open,
+         .run = [this] {
+             dropBefore();
+             m_before.on = true, m_before.file = m_file, m_before.pinned = m_text;
+         },
+         .section = trn("View")},
+        {.name = trn("Follow the flow map"), .enabled = open, .run = [this] { m_followFlow = !m_followFlow; }, .section = trn("View")},
         {.name = trn("Show gamepad focus"), .enabled = open, .run = [this] { m_showFocus = !m_showFocus; }, .section = trn("View")},
         {.name = trn("Gamepad prompts"), .enabled = open, .run = [this] { m_host.gamepad = !m_host.gamepad; }, .section = trn("View")},
         {.name = trn("Show covered edges"), .enabled = open, .run = [this] { m_showSafe = !m_showSafe; }, .section = trn("View")},
+        {.name = trn("Show the game behind it"), .enabled = open, .run = [this] { m_backdrop.on = !m_backdrop.on; }, .section = trn("View")},
         {.name = trn("Smart guides"), .enabled = open, .run = [this] { m_guides = !m_guides; }, .section = trn("View")},
         window(trn("Files")),
         window(trn("Library")),
@@ -655,6 +698,9 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Preview")),
         window(trn("Checks")),
         window(trn("Timeline")),
+        window(trn("Machines")),
+        window(trn("Runtime")),
+        window(trn("Screens")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
@@ -702,6 +748,7 @@ void App::drawMenu() {
     if (ImGui::BeginMenu(tr("File"))) {
         c.menuItem("Open project folder...");
         c.menuItem("New screen...");
+        c.menuItem("Import SVG or Figma file...");
         c.menuItem("Save");
         c.menuItem("Reload from disk");
         c.menuItem("Refresh");
@@ -738,12 +785,19 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Fit preview");
         c.menuItem("Interact", m_interact);
+        c.menuItem("Pen", m_pen.on);
+        c.menuItem("Compare with the saved file", m_before.on && m_before.pinned.empty());
+        c.menuItem("Compare with how it is now", m_before.on && !m_before.pinned.empty());
+        c.menuItem("Follow the flow map", m_followFlow);
         c.menuItem("Show gamepad focus", m_showFocus);
         c.menuItem("Gamepad prompts", m_host.gamepad);
         c.menuItem("Show covered edges", m_showSafe);
+        c.menuItem("Show the game behind it", m_backdrop.on && m_backdrop.texture);
         c.menuItem("Smart guides", m_guides);
+        drawSpaceMenu();
+        drawEyesMenu();
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
@@ -754,10 +808,68 @@ void App::drawMenu() {
     ImGui::EndMainMenuBar();
 }
 
+void App::drawSpaceMenu() {
+    if (!ImGui::BeginMenu(tr("In 3D"), m_ui != nullptr)) return;
+    ImGui::MenuItem(tr("On a panel in the world"), nullptr, &m_space.on);
+    ImGui::SetItemTooltip("%s", tr("Shows the screen as System::drawPanel does. Drag to turn it; with Interact on, the mouse points at it"));
+    ImGui::BeginDisabled(!m_space.on);
+    const float wide = 180.0f * ImGui::GetStyle().FontScaleDpi;
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Turned"), &m_space.yaw, -80.0f, 80.0f, "%.0f°");
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Tipped"), &m_space.pitch, -80.0f, 80.0f, "%.0f°");
+    ImGui::SetNextItemWidth(wide);
+    ImGui::SliderFloat(tr("Bent"), &m_space.curve, 0.0f, 170.0f, "%.0f°");
+    if (ImGui::Selectable(tr("Straight ahead"), false, ImGuiSelectableFlags_NoAutoClosePopups)) m_space.yaw = m_space.pitch = 0.0f;
+    ImGui::EndDisabled();
+    ImGui::EndMenu();
+}
+
+void App::applyEyes() {
+    m_ui->setTextScale(m_eyes.textScale);
+    m_ui->setReducedMotion(m_eyes.calm);
+    m_ui->setMirrored(m_eyes.mirrored);
+    m_ui->setThemeVariants(m_eyes.variants);
+    m_ui->setHighContrast(m_eyes.contrast);
+    m_ui->setColorVision(m_eyes.vision);
+}
+
+void App::drawEyesMenu() {
+    if (!ImGui::BeginMenu(tr("Accessibility"), m_ui != nullptr)) return;
+    bool changed = false;
+    ImGui::TextDisabled("%s", tr("Text size"));
+    for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f})
+        if (ImGui::MenuItem((std::to_string(static_cast<int>(scale * 100.0f)) + "%").c_str(), nullptr, m_eyes.textScale == scale)) m_eyes.textScale = scale, changed = true;
+    ImGui::Separator();
+    changed |= ImGui::MenuItem(tr("Reduced motion"), nullptr, &m_eyes.calm);
+    changed |= ImGui::MenuItem(tr("Mirrored (right to left)"), nullptr, &m_eyes.mirrored);
+    ImGui::SetItemTooltip("%s", tr("How the game shows for Arabic and Hebrew. Nodes can't be dragged while it is on"));
+    changed |= ImGui::MenuItem(tr("High contrast"), nullptr, &m_eyes.contrast, std::find(m_theme.variants.begin(), m_theme.variants.end(), "contrast") != m_theme.variants.end());
+    ImGui::SetItemTooltip("%s", tr("The theme's \"variant contrast ...\" lines"));
+    for (const std::string& name : m_theme.variants) {
+        if (name == "contrast") continue;
+        const auto at = std::find(m_eyes.variants.begin(), m_eyes.variants.end(), name);
+        const bool on = at != m_eyes.variants.end();
+        if (!ImGui::MenuItem(trf("Theme variant: %s", name.c_str()).c_str(), nullptr, on)) continue;
+        if (on) m_eyes.variants.erase(at);
+        else m_eyes.variants.push_back(name);
+        changed = true;
+        break; // the list being walked may belong to a theme that is read again
+    }
+    ImGui::Separator();
+    static constexpr const char* kEyes[] = {trn("Normal color vision"), trn("Red-blind (protanopia)"), trn("Green-blind (deuteranopia)"), trn("Blue-blind (tritanopia)"), trn("No colors")};
+    for (size_t i = 0; i < std::size(kEyes); ++i)
+        if (ImGui::MenuItem(tr(kEyes[i]), nullptr, static_cast<size_t>(m_eyes.vision) == i)) m_eyes.vision = static_cast<ColorVision>(i), changed = true;
+    if (changed) applyEyes();
+    ImGui::EndMenu();
+}
+
 void App::setGameLanguage(const std::string& language) {
     m_language = language;
     m_host.loadStrings(language);
+    m_ui->setLocale(localeOf(language));
     m_ui->reload();
+    loadValues();
     textChanged(); // {field} in the new language's texts
 }
 
@@ -875,8 +987,12 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     if (node.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
     if (selected) flags |= ImGuiTreeNodeFlags_Selected;
     ImGui::PushID(static_cast<int>(path.empty() ? -1 : static_cast<int>(path.back())));
-    const bool open = ImGui::TreeNodeEx("##n", flags, "%s", node.name.empty() ? node.kind.c_str() : node.name.c_str());
+    const std::string label = iconRoom() + (node.name.empty() ? node.kind : node.name);
+    const bool open = ImGui::TreeNodeEx("##n", flags, "%s", label.c_str());
     const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+    if (ImGui::IsItemVisible())
+        drawWidgetIcon(ImGui::GetWindowDrawList(), iconOf(node, m_doc, m_theme),
+                       ImVec2(rowMin.x + ImGui::GetTreeNodeToLabelSpacing(), (rowMin.y + rowMax.y - ImGui::GetFontSize()) * 0.5f), ImGui::GetFontSize());
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         if (ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl) toggleSelect(path);
         else if (selected && !m_also.empty()) m_pressed = path, m_hasPressed = true; // maybe the start of a drag of them all
@@ -924,7 +1040,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     }
     if (!node.name.empty()) { // the kind (frame, text, ...) in secondary gray at the right end of the row, where the name leaves room
         const float x = rowMax.x - ImGui::CalcTextSize(node.kind.c_str()).x - ImGui::GetStyle().FramePadding.x;
-        const float nameEnd = rowMin.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(node.name.c_str()).x;
+        const float nameEnd = rowMin.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(label.c_str()).x;
         if (x > nameEnd + ImGui::GetStyle().ItemSpacing.x) ImGui::GetWindowDrawList()->AddText(ImVec2(x, rowMin.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), node.kind.c_str());
     }
     if (open) {
