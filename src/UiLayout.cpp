@@ -938,7 +938,7 @@ bool System::Impl::pressOutside(Screen& s, f32 x, f32 y) {
     bool any = false;
     for (const Popup* p = topPopup(s); p; p = topPopup(s)) {
         any = true;
-        if (s.doc.nodes[p->src].modal || (p->node >= 0 && s.nodes[static_cast<size_t>(p->node)].rect.contains(x, y))) break;
+        if (s.doc.nodes[p->src].modal || (p->node >= 0 && inBox(s, p->node, x, y))) break;
         closeTop(s, false);
     }
     return any;

@@ -117,7 +117,7 @@ void System::Impl::prepareNodes(Screen& s) {
     for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
         Node& d = s.doc.nodes[i];
         s.hasLeave |= d.leaveTime > 0.0f;
-        s.bends |= movesPoints(d) || d.mirror == Node::MirrorMode::Off;
+        s.bends |= movesPoints(d) || d.mirror == Node::MirrorMode::Off || d.hasPlay || d.playInStates || d.moveTime > 0.0f;
         maxDepth = std::max(maxDepth, d.depth);
         resolveVisual(d.visual, theme);
         if (d.states.empty()) continue;
@@ -128,6 +128,7 @@ void System::Impl::prepareNodes(Screen& s) {
                 if (static_cast<int>(o.state) == st)
                     for (const std::string& line : o.lines) applyProperty(copy, line, &theme);
             resolveVisual(copy.visual, theme);
+            s.bends |= !movedByPointer(static_cast<State>(st)) && !sameMove(copy.visual, d.visual);
             visuals[static_cast<size_t>(st)] = copy.visual;
         }
         s.stateIndex[i] = static_cast<i32>(s.stateVisuals.size());
@@ -358,8 +359,9 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
             if (s.previewNode == static_cast<i32>(n.src)) target[static_cast<int>(s.previewState)] = true;
             if (d.hasPlay || d.playInStates) { // the animation of the last state holding a play line, else the node's own
                 const std::string* name = d.hasPlay ? &d.play : nullptr;
+                n.pointerPlays = false;
                 for (const StateOverride& o : d.states)
-                    if (o.hasPlay && target[static_cast<size_t>(o.state)]) name = &o.play;
+                    if (o.hasPlay && target[static_cast<size_t>(o.state)]) name = &o.play, n.pointerPlays = movedByPointer(o.state);
                 static const std::string kNone;
                 if (n.visible) playOn(s, static_cast<i32>(i), name ? *name : kNone, static_cast<f32>(dt));
             }

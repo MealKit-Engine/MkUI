@@ -2736,6 +2736,98 @@ void testTransforms() {
     check(hover.is(80, 150, 255, 255, 255) && hover.is(70, 150, 0, 0, 0), "on hover zoom");
 }
 
+// A click lands where the node is drawn, whatever moved it there, except what the pointer itself does to it
+void testMovedClicks() {
+    const auto press = [](Painter& p, float x, float y, const char* action) {
+        p.in.mouse = true, p.in.mouseX = x, p.in.mouseY = y, p.in.mouseDown = p.in.mousePressed = true;
+        p.frame(0.0);
+        p.in.mouseDown = p.in.mousePressed = false;
+        p.frame(0.0);
+        for (const mkui::Action& a : p.ui.actions())
+            if (a.name == action) return true;
+        return false;
+    };
+    const std::string button = "  frame b\n    pos 100 100\n    size 40 40\n    fill #FFFFFF\n    button b\n";
+    const auto animated = [&](Painter& p, const std::string& lines, const std::string& more = {}) {
+        p.host.files["ui/t.ui"] = "@format ui 1\nanimate go\n  duration 1\n  " + lines + "\n  loop once\nend\nboard t 400 400\n" + button + "    play go\n" + more + "  end\nend\n";
+        p.screen = p.ui.open("ui/t.ui");
+        p.ui.bind(p.screen, p.vm.model());
+        p.frame(0.0);
+        for (int i = 0; i < 80; ++i) p.frame();
+    };
+    {
+        Painter p;
+        animated(p, "x 0 200");
+        check(p.is(320, 120, 255, 255, 255) && press(p, 320, 120, "b") && !press(p, 120, 120, "b"), "a click follows an animation's x");
+    }
+    {
+        Painter p;
+        animated(p, "scale 1 3", "    frame inner\n      size 40 40\n      button inner\n    end\n");
+        check(press(p, 65, 65, "inner") && !press(p, 55, 55, "inner"), "a click follows an animation's scale, in the children too");
+    }
+    {
+        Painter p;
+        animated(p, "turn 0 90", "    frame inner\n      pos 100 0\n      size 40 40\n      button inner\n    end\n");
+        check(press(p, 120, 220, "inner") && !press(p, 220, 120, "inner"), "a click follows an animation's turn");
+    }
+    {
+        Painter p;
+        p.ui.setMirrored(true);
+        animated(p, "x 0 100");
+        check(p.is(180, 120, 255, 255, 255) && press(p, 180, 120, "b") && !press(p, 280, 120, "b"), "a click follows an animation on a mirrored screen");
+    }
+    {
+        Painter p;
+        p.ui.setReducedMotion(true);
+        animated(p, "x 0 200");
+        check(press(p, 120, 120, "b") && !press(p, 320, 120, "b"), "with reduced motion the click stays with the node");
+    }
+    {
+        Painter p; // a card that turned over: only the side that is seen takes the click
+        p.host.files["ui/t.ui"] = "@format ui 1\nanimate go\n  duration 1\n  tiltY 0 180\n  loop once\nend\nboard t 400 400\n  frame card\n    pos 100 100\n    size 100 100\n    play go\n"
+                                  "    frame back\n      size 100 100\n      fill #0000FF\n      tilt 0 180\n      backHidden\n      button back\n    end\n"
+                                  "    frame front\n      size 100 100\n      fill #00FF00\n      backHidden\n      button front\n    end\n  end\nend\n";
+        p.screen = p.ui.open("ui/t.ui");
+        p.frame(0.0);
+        const bool before = press(p, 150, 150, "front");
+        for (int i = 0; i < 80; ++i) p.frame();
+        check(before && p.is(150, 150, 0, 0, 255) && press(p, 150, 150, "back") && !press(p, 150, 150, "front"), "a card's hidden side takes no clicks");
+    }
+    {
+        Painter p; // a value of the game moves it
+        p.vm.set("open", true);
+        p.open(button + "    when {open} shift 200 0\n  end\n");
+        for (int i = 0; i < 20; ++i) p.frame();
+        check(press(p, 320, 120, "b") && !press(p, 120, 120, "b"), "a click follows a state of the game's values");
+    }
+    for (const char* lines : {"    on hover shift 100 0\n", "    on hover play away\n"}) { // or it would jump back and forth under the pointer
+        Painter p;
+        p.host.files["ui/t.ui"] = std::string("@format ui 1\nanimate away\n  duration 0.1\n  x 0 100\n  loop once\nend\nboard t 400 400\n") + button + lines + "  end\nend\n";
+        p.screen = p.ui.open("ui/t.ui");
+        p.in.mouse = p.in.mouseMoved = true, p.in.mouseX = p.in.mouseY = 120;
+        for (int i = 0; i < 40; ++i) p.frame();
+        check(p.is(220, 120, 255, 255, 255) && p.is(120, 120, 0, 0, 0) && press(p, 120, 120, "b"), "what hovering does to a node leaves its click area");
+    }
+    {
+        Painter p; // a popup isn't drawn with the frame it is written in, a scroll area is
+        p.host.files["ui/t.ui"] = "@format ui 1\nanimate go\n  duration 1\n  x 0 200\n  loop once\nend\nboard t 400 400\n  frame panel\n    pos 0 100\n    size 100 100\n    play go\n"
+                                  "    frame area\n      size 100 100\n      clip\n      scroll\n      layout column\n      frame long\n        size 100 400\n        fill #FF0000\n      end\n    end\n"
+                                  "    frame menu\n      pos 0 250\n      size 50 50\n      popup\n      frame item\n        size 50 50\n        button item\n      end\n    end\n  end\nend\n";
+        p.screen = p.ui.open("ui/t.ui");
+        p.frame(0.0);
+        for (int i = 0; i < 80; ++i) p.frame();
+        const auto top = [&] { for (const mkui::NodeBox& b : p.ui.boxes(p.screen)) if (std::fabs(b.h - 400.0f) < 1.0f && b.w < 101.0f) return b.y; return 0.0f; };
+        const float before = top();
+        p.in.mouse = true, p.in.mouseX = 250, p.in.mouseY = 150, p.in.wheel = -1.0f;
+        p.frame(0.0);
+        const float after = top();
+        p.in.mouseX = 50;
+        p.frame(0.0);
+        p.in.wheel = 0.0f;
+        check(after < before && top() == after, "the wheel finds a scroll area where it is drawn");
+    }
+}
+
 
 void testBidi() {
     using namespace mkui;
@@ -3351,6 +3443,7 @@ int main() {
     testLargeShapes();
     testDrawing();
     testTransforms();
+    testMovedClicks();
     testChoices();
     testPopups();
     testPadAndRadial();
