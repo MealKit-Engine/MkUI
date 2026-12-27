@@ -253,6 +253,7 @@ bool App::openProject(const std::string& dir) {
     if (m_ui) m_ui->closeAll();
     m_ui.reset();
     m_project = dir;
+    mkkit::crashInfo("project", dir);
     loadFlow();
     mkcontract::readProject(dir, m_info); // without mealkit.project the folder's name is shown
     if (m_remember && m_info.valid) mkcontract::addRecentProject(dir);
@@ -549,6 +550,7 @@ void App::frame(double dt) {
         drawMachines();
         drawRuntime();
         drawScreens();
+        drawHistory();
         drawChecks(); // before Preview: of two new tabs the later one is in front
         drawPreview(dt);
     }
@@ -563,6 +565,19 @@ void App::frame(double dt) {
         m_showWindow.clear();
     }
 }
+
+void App::drawHistory() {
+    const auto describe = [](const Snapshot& before, const Snapshot& after) {
+        if (before.rename) return "theme  " + before.rename->from + " → " + before.rename->to;
+        if (before.text != after.text) return mkkit::describeTextChange(before.text, after.text);
+        const std::string change = mkkit::describeTextChange(before.theme, after.theme);
+        return change.empty() ? change : "theme  " + change;
+    };
+    const auto names = [&] { return m_history.names({m_text, m_themeText, {}}, describe); };
+    for (int n = mkkit::historyPanel(m_shell.dock, "Files", m_history.steps(true), names); n != 0; n += n < 0 ? 1 : -1) undo(n > 0);
+}
+
+void App::showCrash(const std::string& report) { mkkit::crashNotice(m_notices, "MkUI", report); }
 
 void App::layoutDocks(unsigned dockspace) {
     if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Files")))
@@ -580,6 +595,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.55f, nullptr, &right);
     ImGui::DockBuilderDockWindow("###Files", left);
     ImGui::DockBuilderDockWindow("###Library", left);
+    ImGui::DockBuilderDockWindow("###History", left);
     ImGui::DockBuilderDockWindow("###Tree", leftBottom);
     ImGui::DockBuilderDockWindow("###Properties", right);
     ImGui::DockBuilderDockWindow("###Values", right);
@@ -700,6 +716,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Machines")),
         window(trn("Runtime")),
         window(trn("Screens")),
+        window(trn("History")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
@@ -796,7 +813,7 @@ void App::drawMenu() {
         drawSpaceMenu();
         drawEyesMenu();
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens", "History"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");

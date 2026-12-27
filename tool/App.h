@@ -16,6 +16,7 @@
 #include "mkui/Values.h"
 
 #include <mkkit/ProjectIcons.h>
+#include <mkkit/KeyPoints.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
@@ -100,6 +101,7 @@ public:
     };
     bool init(SDL_Renderer* renderer, const std::string& projectDir, const std::string& file, int resolution, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
+    void showCrash(const std::string& report); // of MkUI itself, the last time it ran (mkkit/CrashNotice.h)
     void shutdown();
     void frame(double dt); // between ImGui NewFrame and Render
     void requestQuit() { m_quitAsked = true; }
@@ -140,6 +142,7 @@ private:
     void snapshot();     // an undo step back to the screen and theme as they are now
     void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText, {}}); } // before: the screen's text
     void undo(bool redo);
+    void drawHistory();
     bool guardUnsaved(int next); // true if there's nothing to lose; otherwise asks and remembers what to do next
 
     // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
@@ -197,6 +200,12 @@ private:
     void refreshAssets(); // m_imageFiles, m_fontFiles
     // A color as the file writes it: "#RRGGBB[AA]" in a color field, "$name" as the theme's color; the button at the end picks one
     bool colorValue(const char* id, std::string& value);
+    struct GradientStop {
+        std::string color, at; // as the file has them; at "": evenly between its neighbors
+    };
+    static std::vector<float> stopPlaces(const std::vector<GradientStop>& stops); // where the game puts them
+    bool gradientStops(std::vector<GradientStop>& stops);                         // the bar (mkkit/Gradient.h)
+    mkkit::PointPick m_stopPicked;
     // Checks panel (tool/AppCheck.cpp)
     struct ChecksPanel;
     void drawChecks();
