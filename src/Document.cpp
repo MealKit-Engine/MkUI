@@ -1,5 +1,6 @@
 #include "mkui/Document.h"
 
+#include "mkui/Format.h"
 #include "mkui/Host.h"
 
 #include "mkcontract/Text.h"
@@ -18,7 +19,6 @@ namespace mkui {
 namespace {
 
 constexpr f32 kLargestNumber = 1e9f;
-constexpr u32 kFormatVersion = 1; // "@format ui 1" (only version 1 for now, so no migrate)
 
 // Format line: true if the line is one (warns about other kinds/newer versions/wrong shapes through the host)
 bool formatLine(const std::string& line, const std::string& path, Host& host) {
@@ -32,9 +32,9 @@ bool formatLine(const std::string& line, const std::string& path, Host& host) {
     }
     if (f.kind != "ui")
         host.log(LogLevel::Warn, path + ": this is a '" + f.kind + "' file, expected 'ui'");
-    else if (f.version > kFormatVersion)
+    else if (f.version > kUiFormat)
         host.log(LogLevel::Warn, path + ": written in ui format " + std::to_string(f.version) + ", this engine reads up to " +
-                                     std::to_string(kFormatVersion) + " - unknown keys are ignored (update the engine)");
+                                     std::to_string(kUiFormat) + " - unknown keys are ignored (update the engine)");
     return true;
 }
 
@@ -596,6 +596,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
     const std::string path = std::string("assets/") + kThemeFile;
     std::string text;
     if (!host.readFile(kThemeFile, text)) return false;
+    readAsCurrent(text);
     u32 lineNo = 0;
     size_t pos = 0;
     auto report = [&](u32 at, const std::string& message) {
@@ -2312,7 +2313,10 @@ bool parseNested(const std::string& text, const std::string& assetPath, Document
     out = {};
     out.path = assetPath;
     Parser p{out, host, theme, assetPath, {}, depth, args};
-    const bool ok = p.parse(text);
+    std::string older; // of an older format, rewritten
+    const u32 format = uiFormatOf(text);
+    if (format != 0 && format < kUiFormat) older = text, readAsCurrent(older);
+    const bool ok = p.parse(older.empty() ? text : older);
     if (out.nodes.empty()) out.errors.push_back(assetPath + ": no board");
     computeEnds(out);
     for (const Node& n : out.nodes) out.hasAt |= !n.ats.empty();

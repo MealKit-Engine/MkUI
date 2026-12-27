@@ -62,7 +62,7 @@ MadeUp madeUpOf(const Document& doc, const std::vector<NodeBox>& boxes) {
         for (i32 p = parent; p >= 0; p = doc.nodes[static_cast<size_t>(p)].parent) {
             const Node& up = doc.nodes[static_cast<size_t>(p)];
             if (up.widget == WidgetKind::List) {
-                if (s.list.empty()) s.list = up.field;
+                if (s.list.empty()) s.list = listAround(doc, p);
                 same = false;
             }
             if (same && !up.visibleField.empty() && up.visibleField[0] != '!') {
@@ -144,7 +144,15 @@ MadeUp madeUpOf(const Document& doc, const std::vector<NodeBox>& boxes) {
                     const std::vector<std::string>& page = pages[static_cast<size_t>(r) % pages.size()].second;
                     on = on && std::find(page.begin(), page.end(), f) != page.end();
                 }
-                if (!on) base[list + "[" + std::to_string(r) + "]." + f] = "false";
+                if (on) continue;
+                std::vector<std::string> keys{list}; // a list in the rows of another one: the same in each of those
+                for (size_t open; (open = keys.front().find("[]")) != std::string::npos;) {
+                    std::vector<std::string> each;
+                    for (const std::string& k : keys)
+                        for (int outer = 0; outer < kRows; ++outer) each.push_back(k.substr(0, open + 1) + std::to_string(outer) + k.substr(open + 1));
+                    keys = std::move(each);
+                }
+                for (const std::string& k : keys) base[k + "[" + std::to_string(r) + "]." + f] = "false";
             }
     }
     for (const auto& [name, on] : pagesOf({}, flags)) {

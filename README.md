@@ -187,7 +187,9 @@ All but `pivot` work in `on <state>` lines and blend with `transition transform 
 | `zoom <times> [<times down>]`, `shift <x> <y>`, `skew <degrees>` | `skew` on a text slants only its letters |
 | `tilt <around x> <around y>`, `backHidden` | Turns it over, without perspective. A card: two sides with `backHidden`, the back with `tilt 0 180`, and an animation of `tiltY` |
 
-A click lands where the node's own lines put it; what states and animations do to it only shows. In `animate` they are `turn`, `zoomX`, `zoomY`,
+A click lands where the node is drawn, also while a state (`on checked`), a `when` line, `moveTransition` or an animation moves it, and a side
+`backHidden` hides takes none. Only what the pointer itself causes (`on hover`, `pressed`, `focus`, `dragged`, `drop`, and an animation one of those
+plays) doesn't move the click area: the node would slip away from under it. In `animate` they are `turn`, `zoomX`, `zoomY`,
 `skew`, `tiltX` and `tiltY`.
 
 **Text.** Tags in a text: `<1>...</1>` is `span 1`, `<img:ui/a.png>`, `<cap:E>` and `<action:name>` as above, and
@@ -256,7 +258,8 @@ Two ways (`mkui/Draw.h`):
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).
-  Edges are feathered over one pixel; shadows fall off linearly and image brightness isn't applied.
+  Edges are feathered over one pixel; shadows follow the shader's falloff in a few straight pieces. An image is made darker (`brightness`
+  below 0) but not brighter: draw such quads with `mkui/Raster.h` if you need them.
 
 Or derive from `mkui::DrawBackend` and override `drawQuads` (SDF) or only `drawList` (triangles), then `mkui::draw(ui, backend)`.
 
@@ -330,7 +333,8 @@ files the game reads as they are.
 - **Theme** edits `ui/theme.ui`: colors, numbers, shadows (with layers), styles (the same rows as Properties), gradients, fonts and
   pictures. The screen follows while a value is dragged. The number at the end of a row is how often it is used: click it for the places
   (a click opens the screen at that node), to rename it in the theme and every screen at once, or to remove it when nothing
-  uses it. Renaming needs saved files, can't be undone and is refused when a module's screen uses the name. Other open work keeps the
+  uses it. Renaming needs saved files and is refused when a module's screen uses the name. Undo takes the name back in every file it changed
+  (work saved since then stays), until another screen is opened. Other open work keeps the
   theme's unsaved edits; Ctrl+S saves the screen and the theme.
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
   theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), smart guides snap to the edges, centers and equal gaps of the nodes beside it and to the parent (Ctrl: off for this drag, **View > Smart guides**: off), Shift snaps to 10 units, one drag is one undo step. With
@@ -401,7 +405,7 @@ files the game reads as they are.
 - **From a running game** (bottom of Values): a game or editor of the same project started with the live connection
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
   bound to this screen, **Follow** keeps copying twice a second. `MkUI --take [<set>]` does the same without a window, for one screen
-  (`--file`) or all the game has open: real names, pictures and lengths to design with. Saved `.ui` files reload in the running game by themselves.
+  (`--file`) or all the game has open, with the lists inside rows: real names, pictures and lengths to design with. Saved `.ui` files reload in the running game by themselves.
 - A file changed on disk reloads by itself when there are no edits. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo and redo.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
@@ -412,6 +416,7 @@ MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 
 MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window: "FOCUS ok|FAIL|off <screen> (<value set>)", every set checked, exit 1 when a gamepad can't get to a widget or back
 MkUI --take-backdrop [<set>] --project <project folder> --file ui/menu.ui   # no window: a running game's picture without its UI, shown behind the screen in Preview
 MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
+MkUI --convert [--dry-run] --project <project folder>   # no window: writes older `.ui` files, the modules' too, in today's version of the format (`include/mkui/Format.h`); exit 1 when one can't be read
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures
@@ -420,8 +425,8 @@ MkUI --image-check --approve --project <project folder>   # what the screens loo
 `--image-check` writes changed pictures and their differences to `<project>/build/ui-check` (`--out <folder>`). A view without an approved
 picture is listed and doesn't fail.
 
-The preview is close to the engine's SDF look but not the same (linear shadow falloff, image brightness not applied, a
-fixed glyph edge). MkEditor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
+The preview is close to the engine's SDF look but not the same (a fixed glyph edge, shadows within a few percent). `backdropBlur` isn't
+shown: the engine doesn't draw it yet either. MkEditor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
 `build/<os>/bin`) are in `%LOCALAPPDATA%\MealKit\tools\ui\`, or with `--tool-path build/<os>/bin`. `-DMKUI_BUILD_TOOL=OFF` skips it.
 
 
@@ -449,4 +454,4 @@ point to the including side's copies (defaults: `third_party/`). If an `mkcontra
 Implemented in `src/Document.cpp` and `src/Ui*.cpp` (`Ui.cpp` has a frame's course; `UiBind`, `UiLayout`, `UiDraw`, `UiInput`, `UiEdit` and `UiAccess` its parts, declared in `UiImpl.h`; see `tests/UiTests.cpp`): named styles; the theme's resource dictionary (`paint`/`shadow`/`font`/`image <name> ...` lines in `theme.ui`, used as `fill $name`, `shadow $name`, `font $name`, `src $name`); state transitions with easing, delay and per-property times (`transition fill 0.25 easeOut delay 0.05`); `on show` / `on hide` looks for nodes and screens; `when {field} < 0.25 fill #C03030` conditions; `animate <name>` ... `end` and `play <name>`; value conversions on the view side (`map <name> <value> <result>` with `{field:map name}`, `{field|fallback}`, `widthRatio hp range 0 100`); component parameters (`param <name> [default]` in a component, `with <name> <value>` after `use`, `@name` in its text), `slot` (where the children of a `use` block go) and `thumb` (a slider's thumb, a scroll bar's thumb). Later additions are in "Screens, prompts and interaction".
 Own format; no `.xaml` compatibility is promised.
 
-Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), Fluent UI System Icons (MIT), Pretendard (OFL-1.1), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).
+Third-party code in `third_party/`: stb_truetype (public domain / MIT), mkcontract (MIT); for the Designer only, stb_image (public domain / MIT; the engine's copy, so PNG and JPEG read the same), [MkKit](https://github.com/MealKit-Engine/MkKit) (MIT, the suite's theme, widgets and strings), Fluent UI System Icons (MIT), Pretendard (OFL-1.1), SDL 3.4.18 (Zlib) and Dear ImGui v1.92.9b-docking (MIT).

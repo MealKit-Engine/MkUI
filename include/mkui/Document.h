@@ -164,8 +164,8 @@ struct Visual {
     StrokeSide strokeSide = StrokeSide::Inside; // "strokeAlign": on which side of the edge the stroke lies
     f32 dash[2] = {}, dashSpeed = 0.0f; // "dash <drawn> <left out> [<units a second>]"
     f32 backdropBlur = 0.0f;            // what is behind the node's box gets blurred (kQuadBackdrop, for renderers that know it)
-    // Move the node with everything in it, about its pivot. The layout doesn't change; a click lands where the node's own
-    // lines put it (what a state or an animation does to them only shows)
+    // Move the node with everything in it, about its pivot. The layout doesn't change; a click lands where the node is
+    // drawn, except for what the pointer itself does to it (hover, pressed, focus, dragged, drop: it would slip away from under it)
     f32 turn = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // lean: "skew" of a frame or picture; tilt: around the x and y axis
 };
 
@@ -200,7 +200,7 @@ f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 // one with "play <name>" (also in "on <state>" and "when" lines; "play none" stops it). A property has either a line "<property> <from> <to>"
 // or keys, "key <seconds> <property> <value> [easing]": the easing is how the value gets to that key from the one before (the animation's
 // when none is given), and it stays at the last key. x, y (logical units) and scale (about the centre) move the node with everything in it,
-// turn, zoomX, zoomY, skew, tiltX and tiltY move it with everything in it about its pivot, rotation (degrees) turns only the node's own shape or picture; they change the drawing, not the layout or where a click lands
+// turn, zoomX, zoomY, skew, tiltX and tiltY move it with everything in it about its pivot, rotation (degrees) turns only the node's own shape or picture; they don't change the layout; a click lands where the node is drawn
 enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep, Turn, ZoomX, ZoomY, Skew, TiltX, TiltY };
 inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep", "turn", "zoomX", "zoomY", "skew", "tiltX", "tiltY"};
 inline constexpr bool isColorProp(AnimProp p) { return p == AnimProp::Fill || p == AnimProp::Color || p == AnimProp::Tint; }

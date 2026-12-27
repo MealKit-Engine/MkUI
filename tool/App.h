@@ -1,11 +1,13 @@
 #pragma once
 
 #include "PenpotServer.h"
+#include "ThemeRename.h"
 #include "mkui/AnimationSource.h"
 #include "mkui/Arrange.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Flow.h"
+#include "mkui/Format.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
 #include "mkui/Source.h"
@@ -91,7 +93,7 @@ class App {
 public:
     struct FakeField {   // a view-model field the open screen uses
         std::string path; // "score", "stats.hp"; relative to the row for fields under a list
-        std::string list; // the list field whose rows hold it (empty: the screen's model)
+        std::string list; // the list whose rows hold it (empty: the screen's model); for a list in the rows of another one "squads[].members"
         ValueKind kind;
         bool image = false; // the picture of an image node ("src {field}")
         bool blank = false; // starts empty: a search or filter text would hide every row
@@ -136,7 +138,7 @@ private:
     void textChanged();  // m_text was edited: parse it again, give it to the preview
     void sourceEdited(); // m_source was edited: write it into m_text
     void snapshot();     // an undo step back to the screen and theme as they are now
-    void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText}); } // before: the screen's text
+    void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText, {}}); } // before: the screen's text
     void undo(bool redo);
     bool guardUnsaved(int next); // true if there's nothing to lose; otherwise asks and remembers what to do next
 
@@ -190,6 +192,7 @@ private:
     void changeTheme(std::string before);    // one undo step per drag or typed value, then themeEdited
     void addTheme(ThemeKind kind, const std::string& name);
     bool renameTheme(ThemeKind kind, const std::string& from, const std::string& to);
+    void renamedOnDisk(const ThemeRename& rename, bool done);
     void goTo(const std::string& file, u32 line);
     void refreshAssets(); // m_imageFiles, m_fontFiles
     // A color as the file writes it: "#RRGGBB[AA]" in a color field, "$name" as the theme's color; the button at the end picks one
@@ -293,7 +296,7 @@ private:
 
     void renderPreview(int width, int height);
     void drawList();     // m_list into the current target
-    void drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index); // quads under a picture mask, drawn by the CPU
+    void drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index); // quads under a picture mask and brightened images, drawn by the CPU
     // The "at" line that gives a node its value for this property on the preview's screen shape; nullptr without one
     SourceItem* atLine(SourceNode& node, const char* key, std::string* value = nullptr, std::string* head = nullptr) const;
     void setPlaced(SourceNode& node, const char* key, const std::string& value); // into that line, else the node's own
@@ -442,6 +445,7 @@ private:
 
     struct Snapshot {
         std::string text, theme;
+        std::shared_ptr<ThemeRename> rename; // the step between this and the next state renamed a theme entry in the project's files
         bool operator==(const Snapshot&) const = default;
     };
     mkkit::History<Snapshot> m_history; // of the open screen and the theme together

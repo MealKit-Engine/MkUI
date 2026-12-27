@@ -98,8 +98,9 @@ void App::renderPreview(int width, int height) {
     if (SDL_FRect part; backdropPart(width, height, part)) SDL_RenderTexture(m_renderer, m_backdrop.texture, &part, nullptr);
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     drawPanels();
-    // Triangles know boxes, corners and sweeps; what is under a picture mask is drawn by the CPU, in its place between the others
+    // Triangles know boxes, corners and sweeps; what is under a picture mask and brightened images are drawn by the CPU, in their place between the others
     const auto pictured = [&](const Quad& q) {
+        if ((q.flags & kQuadKinds) == kQuadImage && (q.color1 & 0xFFFFFFu) && (q.color1 >> 24)) return true;
         u32 n = (q.flags & kQuadKinds) == kQuadMask ? 0 : quadMask(q.flags);
         for (u32 depth = 0; n && n <= quads.size() && depth < kMaxMaskDepth; ++depth) {
             if ((quads[n - 1].flags & (3u << 4)) == kMaskPicture) return true;
@@ -146,7 +147,7 @@ void App::renderPreview(int width, int height) {
 }
 
 void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index) {
-    // The part of the screen the masks leave
+    // The part of the screen the masks leave, or an unmasked quad's own box
     float x0 = static_cast<float>(m_targetW), y0 = static_cast<float>(m_targetH), x1 = 0.0f, y1 = 0.0f;
     u64 stamp = 14695981039346656037ull ^ m_atlasStamp;
     const auto mix = [&](const Quad& q) {
@@ -155,8 +156,10 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
     };
     for (size_t i = first; i < last; ++i) {
         mix(quads[i]);
-        const Quad& m = quads[quadMask(quads[i].flags) - 1];
-        const float reach = m.rotation != 0.0f ? std::sqrt(m.rect[2] * m.rect[2] + m.rect[3] * m.rect[3]) * 0.5f : 0.0f;
+        const u32 mask = quadMask(quads[i].flags);
+        const Quad& m = mask && mask <= quads.size() ? quads[mask - 1] : quads[i];
+        const float across = m.rect[2] + std::fabs(quadShear(m.flags)) * m.rect[3];
+        const float reach = m.rotation != 0.0f || across != m.rect[2] ? std::sqrt(across * across + m.rect[3] * m.rect[3]) * 0.5f : 0.0f;
         const float cx = m.rect[0] + m.rect[2] * 0.5f, cy = m.rect[1] + m.rect[3] * 0.5f;
         const float hx = std::max(reach, m.rect[2] * 0.5f) + 1.0f, hy = std::max(reach, m.rect[3] * 0.5f) + 1.0f;
         x0 = std::min(x0, cx - hx), y0 = std::min(y0, cy - hy), x1 = std::max(x1, cx + hx), y1 = std::max(y1, cy + hy);
@@ -166,9 +169,11 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
     if (x1 <= x0 || y1 <= y0) return;
     for (const Quad& q : quads)
         if ((q.flags & kQuadKinds) == kQuadMask) mix(q);
+    // "blend add" and the others need what is drawn so far: read back, drawn over and put in its place
+    const bool blended = std::any_of(quads.begin() + static_cast<std::ptrdiff_t>(first), quads.begin() + static_cast<std::ptrdiff_t>(last), [](const Quad& q) { return quadBlend(q.flags) != BlendMode::Normal; });
     if (m_maskedRuns.size() <= index) m_maskedRuns.resize(index + 1);
     MaskedRun& r = m_maskedRuns[index];
-    if (!r.texture || r.stamp != stamp) {
+    if (!r.texture || r.stamp != stamp || blended) {
         std::vector<Quad> part;
         for (size_t i = 0; i < last; ++i) {
             if (i < first && (quads[i].flags & kQuadKinds) != kQuadMask) continue;
@@ -178,6 +183,15 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
         }
         Canvas canvas;
         canvas.clear(static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0));
+        if (blended) {
+            const SDL_Rect from{static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(canvas.width), static_cast<int>(canvas.height)};
+            SDL_Surface* read = SDL_RenderReadPixels(m_renderer, &from);
+            SDL_Surface* behind = read ? SDL_ConvertSurface(read, SDL_PIXELFORMAT_RGBA32) : nullptr;
+            if (behind && behind->w == from.w && behind->h == from.h)
+                for (int y = 0; y < behind->h; ++y)
+                    std::memcpy(&canvas.pixels[static_cast<size_t>(y) * canvas.width * 4], static_cast<const u8*>(behind->pixels) + static_cast<size_t>(y) * static_cast<size_t>(behind->pitch), static_cast<size_t>(canvas.width) * 4);
+            SDL_DestroySurface(behind), SDL_DestroySurface(read);
+        }
         drawQuads(part, {m_host.glyphs.data(), m_host.images.data()}, canvas);
         const int w = static_cast<int>(canvas.width), h = static_cast<int>(canvas.height);
         if (r.texture && (r.w != w || r.h != h)) SDL_DestroyTexture(r.texture), r.texture = nullptr;

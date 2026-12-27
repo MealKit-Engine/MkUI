@@ -79,9 +79,7 @@ void setValue(ValueModel& m, const std::string& path, ValueKind kind, const std:
 
 constexpr int kMostRows = 1000; // of a list: a game may draw its pictures from parts
 
-std::string valueKey(const App::FakeField& f, int row) {
-    return f.list.empty() ? f.path : f.list + "[" + std::to_string(row) + "]." + f.path;
-}
+std::string rowKey(const std::string& list, int row) { return list + "[" + std::to_string(row) + "]."; }
 
 // Stored or default
 const std::string& valueOf(Values& values, const std::string& key, const App::FakeField& f) {
@@ -93,16 +91,20 @@ const std::string& valueOf(Values& values, const std::string& key, const App::Fa
 
 } // namespace
 
+std::string listOf(const App::FakeField& array) { return array.list.empty() ? array.path : array.list + "[]." + array.path; }
+
+std::string listAround(const Document& doc, i32 node) {
+    std::string list;
+    for (; node >= 0; node = doc.nodes[static_cast<size_t>(node)].parent)
+        if (const Node& n = doc.nodes[static_cast<size_t>(node)]; n.widget == WidgetKind::List) list = list.empty() ? n.field : n.field + "[]." + list;
+    return list;
+}
+
 std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
     std::vector<App::FakeField> fields;
     for (size_t i = 0; i < doc.nodes.size(); ++i) {
         const Node& n = doc.nodes[i];
-        std::string list; // the nearest list above (its rows hold this node's fields)
-        for (i32 p = n.parent; p >= 0; p = doc.nodes[static_cast<size_t>(p)].parent)
-            if (doc.nodes[static_cast<size_t>(p)].widget == WidgetKind::List) {
-                list = doc.nodes[static_cast<size_t>(p)].field;
-                break;
-            }
+        const std::string list = listAround(doc, n.parent); // its rows hold this node's fields
         for (const std::string* f : {&n.visibleField, &n.disabledField, &n.dragField}) addField(fields, *f, list, ValueKind::Bool);
         addField(fields, n.outlineColorField, list, ValueKind::Color);
         addField(fields, n.gradientField, list, ValueKind::String);
@@ -146,6 +148,7 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
         if (n.rowFor == RowFor::When) condition(n.rowWhen);
         if (n.widget == WidgetKind::List) { // what its view asks for, of the screen and of its rows
             const ListView& view = n.view;
+            const std::string rows = list.empty() ? n.field : list + "[]." + n.field;
             for (const std::string* f : {&view.sortField, &view.sameField, &view.searchField}) {
                 if (f->empty() || own(*f)) continue;
                 addField(fields, *f, list, ValueKind::String);
@@ -153,11 +156,11 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
                     if (g.path == *f && g.list == list) g.blank = true;
             }
             if (!own(view.sortDownField)) addField(fields, view.sortDownField, list, ValueKind::Bool);
-            for (const ListView::Sort& by : view.sort) addField(fields, by.field, n.field, ValueKind::String);
-            for (const std::string& f : view.searchIn) addField(fields, f, n.field, ValueKind::String);
-            for (const std::string* f : {&view.sameRow, &view.group, &view.rowKey}) addField(fields, *f, n.field, ValueKind::String);
+            for (const ListView::Sort& by : view.sort) addField(fields, by.field, rows, ValueKind::String);
+            for (const std::string& f : view.searchIn) addField(fields, f, rows, ValueKind::String);
+            for (const std::string* f : {&view.sameRow, &view.group, &view.rowKey}) addField(fields, *f, rows, ValueKind::String);
             for (const WhenRule& w : view.filters)
-                if (!own(w.field)) addField(fields, w.field, n.field, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
+                if (!own(w.field)) addField(fields, w.field, rows, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
         }
         textFields(fields, !n.textKey.empty() ? host.text(n.textKey) : n.textContent, list);
         if (!n.tooltipKey.empty()) textFields(fields, host.text(n.tooltipKey), list);
@@ -168,23 +171,29 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
     return fields;
 }
 
-ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values) {
-    ValueModel model;
+namespace {
+
+void fillModel(ValueModel& model, const std::vector<App::FakeField>& fields, Values& values, const std::string& list, const std::string& at) {
     for (const App::FakeField& f : fields) {
-        if (!f.list.empty()) continue;
-        if (f.kind == ValueKind::Array) {
-            const int rows = std::clamp(std::atoi(valueOf(values, f.path, f).c_str()), 0, kMostRows);
-            std::string leaf;
-            std::vector<ValueModel>& items = childAt(model, f.path, leaf).list(leaf);
-            items.resize(static_cast<size_t>(rows));
-            for (int r = 0; r < rows; ++r)
-                for (const App::FakeField& c : fields)
-                    if (c.list == f.path && c.kind != ValueKind::Array)
-                        setValue(items[static_cast<size_t>(r)], c.path, c.kind, valueOf(values, valueKey(c, r), c));
+        if (f.list != list) continue;
+        const std::string key = at + f.path;
+        if (f.kind != ValueKind::Array) {
+            setValue(model, f.path, f.kind, valueOf(values, key, f));
             continue;
         }
-        setValue(model, f.path, f.kind, valueOf(values, f.path, f));
+        const int rows = std::clamp(std::atoi(valueOf(values, key, f).c_str()), 0, kMostRows);
+        std::string leaf;
+        std::vector<ValueModel>& items = childAt(model, f.path, leaf).list(leaf);
+        items.resize(static_cast<size_t>(rows));
+        for (int r = 0; r < rows; ++r) fillModel(items[static_cast<size_t>(r)], fields, values, listOf(f), rowKey(key, r));
     }
+}
+
+} // namespace
+
+ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values) {
+    ValueModel model;
+    fillModel(model, fields, values, {}, {});
     return model;
 }
 
@@ -549,21 +558,24 @@ void App::drawValues() {
         }
         ImGui::PopID();
     };
-    for (const FakeField& f : m_fields) {
-        if (!f.list.empty()) continue;
-        edit(f, f.path, f.path.c_str());
-        if (f.kind != ValueKind::Array) continue;
-        const int rows = std::clamp(std::atoi(m_values[f.path].c_str()), 0, kMostRows);
-        ImGui::Indent();
-        for (int r = 0; r < rows; ++r) {
-            const std::string row = f.path + "[" + std::to_string(r) + "]";
-            if (!ImGui::TreeNodeEx(row.c_str(), r == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
-            for (const FakeField& c : m_fields)
-                if (c.list == f.path && c.kind != ValueKind::Array) edit(c, valueKey(c, r), c.path.c_str());
-            ImGui::TreePop();
+    const std::function<void(const std::string&, const std::string&)> editAll = [&](const std::string& list, const std::string& at) {
+        for (const FakeField& f : m_fields) {
+            if (f.list != list) continue;
+            const std::string key = at + f.path;
+            edit(f, key, f.path.c_str());
+            if (f.kind != ValueKind::Array) continue;
+            const int rows = std::clamp(std::atoi(m_values[key].c_str()), 0, kMostRows);
+            ImGui::Indent();
+            for (int r = 0; r < rows; ++r) {
+                const std::string row = f.path + "[" + std::to_string(r) + "]";
+                if (!ImGui::TreeNodeEx((row + "##" + key).c_str(), r == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
+                editAll(listOf(f), rowKey(key, r));
+                ImGui::TreePop();
+            }
+            ImGui::Unindent();
         }
-        ImGui::Unindent();
-    }
+    };
+    editAll({}, {});
     ImGui::EndDisabled();
     if (changed) buildModel();
     if (commit) saveValues();
@@ -572,6 +584,43 @@ void App::drawValues() {
 }
 
 // ---------------------------------------------------------------- Live connection (real view-model values)
+
+namespace {
+
+// How many rows a list has in what was sent: "<list>Count", as its arrays are fixed slots, else all of them. -1: there is no such list
+int rowsSent(const Values& sent, const std::string& list, const std::string& count) {
+    const std::string first = list + "[";
+    int rows = -1;
+    for (auto it = sent.lower_bound(first); it != sent.end() && it->first.rfind(first, 0) == 0; ++it) rows = std::max(rows, std::atoi(it->first.c_str() + first.size()) + 1);
+    if (const auto it = sent.find(count); it != sent.end()) return std::max(std::atoi(it->second.c_str()), 0);
+    return rows;
+}
+
+// list, at: the rows the fields are in and the key of the one that is filled; from: where the game has that row
+int takeRows(const Values& sent, const std::vector<App::FakeField>& fields, Values& values, const std::string& list, const std::string& at, const std::string& from) {
+    int taken = 0; // only what the screen shows: the game sends every field and every free slot of its lists
+    for (const App::FakeField& f : fields) {
+        if (f.list != list) continue;
+        const std::string key = at + f.path;
+        if (f.kind != ValueKind::Array) { // the runtime looks in the row, then in the screen's view model
+            auto it = sent.find(from + f.path);
+            if (it == sent.end()) it = sent.find(f.path);
+            if (it != sent.end()) values[key] = it->second, ++taken;
+            continue;
+        }
+        std::string source = from + f.path;
+        int rows = rowsSent(sent, source, source + "Count");
+        if (rows < 0 && !from.empty()) source = f.path, rows = rowsSent(sent, source, source + "Count");
+        rows = std::clamp(rows, 0, kMostRows);
+        values[key] = std::to_string(rows), ++taken;
+        for (int r = 0; r < rows; ++r) taken += takeRows(sent, fields, values, listOf(f), rowKey(key, r), rowKey(source, r));
+    }
+    return taken;
+}
+
+} // namespace
+
+int takeSent(const Values& sent, const std::vector<App::FakeField>& fields, Values& values) { return takeRows(sent, fields, values, {}, {}, {}); }
 
 // A running game or editor of this project (MealKit tool contract) answers ui/screens and ui/values?screen=<path> with the
 // view model bound to that screen as "path value" pairs. Its arrays are fixed slots; a "<list>Count" field says how many are used
@@ -584,35 +633,10 @@ static int liveValues(const mkcontract::live::Instance& from, const std::string&
         return -1;
     }
     what = json["model"].str("?");
-    std::map<std::string, std::string> got;
+    Values sent;
     for (const mkcontract::Json& pair : json["values"].array)
-        if (pair.array.size() == 2) got[pair.array[0].str()] = pair.array[1].str();
-    for (const App::FakeField& f : fields) {
-        if (f.kind != ValueKind::Array) continue;
-        if (!f.list.empty()) continue; // lists inside rows: not yet
-        const std::string& full = f.path;
-        auto count = got.find(full + "Count");
-        int rows = 0;
-        if (count != got.end()) rows = std::atoi(count->second.c_str());
-        else
-            for (const auto& [key, v] : got)
-                if (key.rfind(full + "[", 0) == 0) rows = std::max(rows, std::atoi(key.c_str() + full.size() + 1) + 1);
-        got[full] = std::to_string(rows);
-    }
-    int taken = 0; // only what the screen shows: the game sends every field and every free slot of its lists
-    const auto take = [&](const std::string& key) {
-        if (const auto it = got.find(key); it != got.end()) values[key] = it->second, ++taken;
-    };
-    for (const App::FakeField& f : fields) {
-        if (!f.list.empty()) continue;
-        take(f.path);
-        if (f.kind != ValueKind::Array) continue;
-        const int rows = std::clamp(std::atoi(got[f.path].c_str()), 0, kMostRows);
-        for (int row = 0; row < rows; ++row)
-            for (const App::FakeField& c : fields)
-                if (c.list == f.path) take(valueKey(c, row));
-    }
-    return taken;
+        if (pair.array.size() == 2) sent[pair.array[0].str()] = pair.array[1].str();
+    return takeSent(sent, fields, values);
 }
 
 bool App::takeLiveValues(const mkcontract::live::Instance& from, bool quiet) {

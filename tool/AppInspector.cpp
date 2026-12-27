@@ -478,7 +478,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             }
             wordsRow(tr("Inner shadow"), "innerShadow", {"0", "4", "12", "0", "#00000080"}, tr("Across, down, blur, spread, color"));
             number(tr("Backdrop blur"), "backdropBlur", 0.0f, 0.25f, 0.0f, 200.0f, "%.0f");
-            ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box, in a renderer that supports it. This preview doesn't show it"));
+            ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box. The engine doesn't draw it yet, so the preview doesn't either"));
         }
         if (node.kind == "text") {
             static constexpr const char* kWriting[] = {"horizontal", "vertical"};

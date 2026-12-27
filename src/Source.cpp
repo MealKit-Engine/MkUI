@@ -1,6 +1,7 @@
 #include "mkui/Source.h"
 
 #include "mkui/Document.h"
+#include "mkui/Format.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -707,7 +708,7 @@ bool extractComponent(Source& source, const SourcePath& path, const std::string&
     SourceNode* n = findNode(source, path);
     if (!n || n->kind != "frame") return false;
     Source out;
-    if (!parseSource("# MealKit UI (hand-written): component " + name + "\n@format ui 1\nboard " + name + " " + std::to_string(w) + " " +
+    if (!parseSource("# MealKit UI (hand-written): component " + name + "\n" + uiFormatLine() + "\nboard " + name + " " + std::to_string(w) + " " +
                          std::to_string(h) + "\nend\n",
                      out))
         return false;

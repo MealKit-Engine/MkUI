@@ -5,6 +5,7 @@
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
 #include "mkui/Flow.h"
+#include "mkui/Format.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
 #include "mkui/PathEdit.h"
@@ -3423,7 +3424,94 @@ void testFlow() {
     check(actions == std::vector<std::string>{"close", "more", "play"}, "the actions a screen can fire");
 }
 
+// What a renderer without per-pixel shadows shows, against the shader's math (Raster.h)
+static void testShadowTriangles() {
+    struct Case {
+        mkui::f32 w, h, radius, blur;
+        const char* name;
+    };
+    for (const Case& c : {Case{200, 100, 12, 16, "a shadow's triangles follow the shader's falloff"}, Case{200, 100, 0, 30, "around a sharp corner too"},
+                          Case{40, 30, 8, 40, "and where the box is smaller than its blur"}}) {
+        mkui::Quad q;
+        q.rect[0] = 100, q.rect[1] = 100, q.rect[2] = c.w, q.rect[3] = c.h;
+        for (mkui::f32& r : q.radii) r = c.radius;
+        q.softness = c.blur;
+        q.flags = mkui::kQuadShadow;
+        q.color0 = mkui::rgba(0, 0, 0, 255);
+        mkui::Canvas exact;
+        exact.clear(400, 300);
+        mkui::drawQuad(q, {}, exact);
+        mkui::DrawList list;
+        mkui::tessellate(&q, 1, list);
+        float worst = 0.0f;
+        for (mkui::u32 y = 40; y < 260; y += 3)
+            for (mkui::u32 x = 40; x < 360; x += 3) {
+                const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f;
+                float alpha = 0.0f;
+                for (size_t t = 0; t + 2 < list.indices.size(); t += 3) {
+                    const mkui::DrawVertex &a = list.vertices[list.indices[t]], &b = list.vertices[list.indices[t + 1]], &d = list.vertices[list.indices[t + 2]];
+                    const float area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+                    if (std::fabs(area) < 1e-6f) continue;
+                    const float u = ((px - a.x) * (d.y - a.y) - (py - a.y) * (d.x - a.x)) / area, v = ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) / area;
+                    if (u < 0.0f || v < 0.0f || u + v > 1.0f) continue;
+                    alpha = static_cast<float>(a.color >> 24) * (1.0f - u - v) + static_cast<float>(b.color >> 24) * u + static_cast<float>(d.color >> 24) * v;
+                    break;
+                }
+                worst = std::max(worst, std::fabs(alpha - static_cast<float>(exact.at(x, y)[3])));
+            }
+        if (worst > 13.0f) std::printf("  off by %.1f of 255\n", static_cast<double>(worst));
+        check(worst <= 13.0f, c.name); // 5 %
+    }
+    mkui::Quad image;
+    image.rect[2] = image.rect[3] = 10, image.flags = mkui::kQuadImage, image.color0 = 0xFFFFFFFFu;
+    image.color1 = mkui::rgba(0, 0, 0, 102); // brightness -0.4
+    mkui::DrawList list;
+    mkui::tessellate(&image, 1, list);
+    check(!list.vertices.empty() && (list.vertices[0].color & 0xFF) == 153 && list.vertices[0].color >> 24 == 255, "a darkened image: its vertices are darker");
+    image.color1 = mkui::rgba(255, 255, 255, 102);
+    mkui::tessellate(&image, 1, list);
+    check((list.vertices[0].color & 0xFF) == 255, "a brightened one keeps its color");
+}
+
+// Made-up next versions: 1 -> 2 renames "fill" to "paint", 2 -> 3 renames that to "paint2"
+static void testFormatSteps() {
+    using mkui::FormatRead;
+    static constexpr mkui::FormatStep kSteps[] = {
+        {1, [](std::string& text) {
+             for (size_t at = 0; (at = text.find("  fill ", at)) != std::string::npos;) text.replace(at + 2, 4, "paint");
+         }},
+        {2, [](std::string& text) {
+             for (size_t at = 0; (at = text.find("  paint ", at)) != std::string::npos;) text.replace(at + 2, 5, "paint2");
+         }},
+    };
+    const auto upgrade = [](std::string text, mkui::u32 to, FormatRead& read, size_t count = 2) {
+        read = mkui::upgradeUi(text, kSteps, count, to);
+        return text;
+    };
+    FormatRead read{};
+    check(upgrade("# note\n@format ui 1\nboard a 10 10\n  fill #000000\nend\n", 2, read) == "# note\n@format ui 2\nboard a 10 10\n  paint #000000\nend\n" && read == FormatRead::Upgraded,
+          "an older .ui file is written as the next version");
+    check(upgrade("@format ui 1\n  fill a\n", 3, read) == "@format ui 3\n  paint2 a\n" && read == FormatRead::Upgraded, "over several versions, one after the other");
+    check(upgrade("@format ui 2\n  fill a\n  paint b\n", 3, read) == "@format ui 3\n  fill a\n  paint2 b\n", "only the steps from its own version on");
+    check(upgrade("# a\n# b\n\nboard a 1 1\n  fill x\n", 2, read) == "# a\n# b\n@format ui 2\n\nboard a 1 1\n  paint x\n", "a file without the line is version 1 and gets one below its comments");
+    check(upgrade("# a\r\nboard a 1 1\r\n  fill x\r\n", 2, read) == "# a\r\n@format ui 2\r\nboard a 1 1\r\n  paint x\r\n", "line ends stay");
+    const std::string newer = "@format ui 9\n  fill a\n", other = "@format fx 1\n  fill a\n", current = "@format ui 2\n  fill a\n", old = "@format ui 1\n  fill a\n";
+    check(upgrade(newer, 2, read) == newer && read == FormatRead::Newer, "a newer file is left alone");
+    check(upgrade(other, 2, read) == other && read == FormatRead::NotUi, "a file of another kind too");
+    check(upgrade(current, 2, read) == current && read == FormatRead::Current, "a current one has nothing to do");
+    check(upgrade(old, 3, read, 1) == old && read == FormatRead::NoWay, "without a step the text isn't touched");
+    // Raising kUiFormat without a step would leave every project's screens unreadable
+    for (mkui::u32 v = 1; v < mkui::kUiFormat; ++v) {
+        std::string text = "@format ui " + std::to_string(v) + "\nboard a 1 1\nend\n";
+        check(mkui::upgradeUi(text) == FormatRead::Upgraded && mkui::uiFormatOf(text) == mkui::kUiFormat, "every older version has its step");
+    }
+    std::string now = mkui::uiFormatLine() + "\nboard a 1 1\nend\n";
+    check(mkui::upgradeUi(now) == FormatRead::Current && mkui::uiFormatOf(now) == mkui::kUiFormat, "the line that is written is the version that is read");
+}
+
 int main() {
+    testShadowTriangles();
+    testFormatSteps();
     testFlow();
     testPathEdit();
     testImport();
