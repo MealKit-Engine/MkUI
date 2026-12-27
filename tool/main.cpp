@@ -108,11 +108,12 @@ int main(int argc, char** argv) {
         if (zoom > 0.0f) app.setZoom(zoom);
         if (!show.empty()) app.showWindow(show);
         if (follow) app.followFirstGame();
+        app.showCrash(host.crashReport);
     };
     hooks.requestQuit = [&] { app.requestQuit(); };
     hooks.done = [&] { return app.canQuit(); };
     hooks.frame = [&](double dt) { app.frame(dt); }; // renders the preview into its own target before the window is drawn
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
-    return mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng)}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng), .version = MKUI_VERSION}, common, hooks);
 }

@@ -579,6 +579,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Straight ahead", "정면으로"},
     {"Runtime", "런타임"},
     {"Machines", "상태 기계"},
+    {"History", "작업 내역"},
     {"Drag the two handles", "두 손잡이를 끌어요"},
     {"Drag to make a curve of your own", "끌어서 나만의 곡선을 만들어요"},
     {"As in the file: bezier(x1,y1,x2,y2), spring(swings), steps(count) or a name", "파일에 적는 그대로예요: bezier(x1,y1,x2,y2), spring(흔들림), steps(개수) 또는 이름"},

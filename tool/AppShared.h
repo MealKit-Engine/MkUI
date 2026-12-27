@@ -8,13 +8,19 @@
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Crash.h>
+#include <mkkit/CrashNotice.h>
 #include <mkkit/Dialogs.h>
 #include <mkkit/List.h>
 #include <mkkit/StatusBar.h>
 #include <mkkit/Style.h>
+#include <mkkit/Timeline.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
+#include <mkkit/Gradient.h>
+#include <mkkit/HistoryPanel.h>
+#include <mkkit/TextChange.h>
 #include <mkkit/Language.h>
 
 #include <mkcontract/User.h>

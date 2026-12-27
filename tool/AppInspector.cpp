@@ -5,6 +5,82 @@
 
 namespace mkui::tool {
 
+std::vector<float> App::stopPlaces(const std::vector<GradientStop>& stops) {
+    std::vector<float> places(stops.size(), 0.0f);
+    if (stops.empty()) return places;
+    const size_t last = stops.size() - 1;
+    const auto given = [&](size_t i) { return !stops[i].at.empty() || i == 0 || i == last; };
+    for (size_t i = 0; i <= last; ++i) {
+        if (given(i)) {
+            places[i] = !stops[i].at.empty() ? static_cast<float>(std::atof(stops[i].at.c_str())) : i == 0 ? 0.0f : 1.0f;
+        } else {
+            size_t next = i;
+            while (!given(next)) ++next;
+            const float to = stops[next].at.empty() ? 1.0f : static_cast<float>(std::atof(stops[next].at.c_str()));
+            places[i] = places[i - 1] + (to - places[i - 1]) / static_cast<float>(next - i + 1);
+        }
+        if (i > 0) places[i] = std::max(places[i], places[i - 1]);
+    }
+    return places;
+}
+
+bool App::gradientStops(std::vector<GradientStop>& stops) {
+    if (stops.size() < 2) return false;
+    struct Shown {
+        float at = 0.0f;
+        std::string color;
+        ImVec4 rgba;
+    };
+    std::vector<Shown> shown;
+    const std::vector<float> places = stopPlaces(stops);
+    for (size_t i = 0; i < stops.size(); ++i) {
+        float c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        std::string value = stops[i].color;
+        if (value.size() > 1 && value[0] == '$')
+            for (const ThemeEntry& e : m_themeEntries)
+                if (e.kind == ThemeKind::Color && e.name == value.substr(1)) value = e.value;
+        parseHex(value, c);
+        shown.push_back({places[i], stops[i].color, ImVec4(c[0], c[1], c[2], c[3])});
+    }
+    const auto sample = [&](float at) {
+        size_t i = 0;
+        while (i + 1 < shown.size() && shown[i + 1].at < at) ++i;
+        if (i + 1 >= shown.size() || at <= shown[i].at) return shown[at <= shown[i].at ? i : shown.size() - 1].rgba;
+        const float t = (at - shown[i].at) / std::max(shown[i + 1].at - shown[i].at, 1e-5f);
+        return ImLerp(shown[i].rgba, shown[i + 1].rgba, t);
+    };
+    std::vector<mkkit::GradientStop> handles;
+    for (const Shown& s : shown) handles.push_back({s.at, ImGui::ColorConvertFloat4ToU32(s.rgba)});
+    form::label("");
+    ImGui::BeginChild("##stops", ImVec2(ImGui::CalcItemWidth(), 0.0f), ImGuiChildFlags_AutoResizeY);
+    const mkkit::PointEdit edit = mkkit::gradientBar("##bar", handles, [&](float at) { return ImGui::ColorConvertFloat4ToU32(sample(at)); }, m_stopPicked, {.least = 2});
+    ImGui::EndChild();
+    if (!edit) return false;
+    using Action = mkkit::PointEdit::Action;
+    if (edit.action == Action::Add) {
+        const ImVec4 c = sample(edit.at);
+        const int added = mkkit::insertPoint(shown, Shown{edit.at, hex(&c.x, c.w < 1.0f), c});
+        if (added < 0) return false;
+        m_stopPicked = {0, added};
+    } else if (edit.action == Action::Remove) {
+        shown.erase(shown.begin() + edit.point);
+    } else {
+        const float old = shown[static_cast<size_t>(edit.point)].at;
+        mkkit::movePoint(shown, edit.point, edit.at);
+        if (shown[static_cast<size_t>(edit.point)].at == old) return false;
+    }
+    // Written without places where the game finds the same ones by itself
+    stops.clear();
+    for (const Shown& s : shown) stops.push_back({s.color, ""});
+    const std::vector<float> even = stopPlaces(stops);
+    for (size_t i = 0; i < shown.size(); ++i)
+        if (std::fabs(even[i] - shown[i].at) > 5e-4f) {
+            for (size_t k = 0; k < shown.size(); ++k) stops[k].at = num(shown[k].at);
+            break;
+        }
+    return true;
+}
+
 // Returns true if node changed (the caller writes it back into the text once)
 bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     bool changed = false;
@@ -281,10 +357,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         static constexpr const char* kKinds[] = {"linear", "radial", "conic"};
         static constexpr const char* kKindLabels[] = {trn("Along a line"), trn("From the middle"), trn("Around the middle")};
         std::vector<std::string> numbersOf(w.begin() + 1, w.begin() + static_cast<std::ptrdiff_t>(std::min(1 + places, w.size())));
-        struct Stop {
-            std::string color, at;
-        };
-        std::vector<Stop> stops;
+        std::vector<GradientStop> stops;
         for (size_t i = 1 + places; i < w.size(); ++i) {
             float at = 0;
             if (!stops.empty() && stops.back().at.empty() && isNumber(w[i], at)) stops.back().at = w[i];
@@ -316,11 +389,11 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             if (i + 1 < numbersOf.size()) numbersOf[i + 1] = num(v[1]);
             edited = true;
         }
+        edited |= gradientStops(stops);
         for (size_t i = 0; i < stops.size(); ++i) {
             ImGui::PushID(static_cast<int>(100 + i));
             const float full = form::label(i == 0 ? tr("Colors") : ""), gap = ImGui::GetStyle().ItemInnerSpacing.x, button = ImGui::GetFrameHeight();
-            const float share = stops[i].at.empty() ? static_cast<float>(i) / static_cast<float>(std::max<size_t>(stops.size() - 1, 1)) : static_cast<float>(std::atof(stops[i].at.c_str()));
-            float at = share;
+            float at = stopPlaces(stops)[i];
             ImGui::SetNextItemWidth(full * 0.6f);
             edited |= colorValue("##stop", stops[i].color);
             ImGui::SameLine(0, gap);
@@ -344,7 +417,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         if (!edited) continue;
         std::string line = nextKind;
         for (const std::string& n : numbersOf) line += " " + n;
-        for (const Stop& s : stops) line += " " + s.color + (s.at.empty() ? "" : " " + s.at);
+        for (const GradientStop& s : stops) line += " " + s.color + (s.at.empty() ? "" : " " + s.at);
         set(key, line);
     }
     if (node.kind != "board" && node.kind != "use") {

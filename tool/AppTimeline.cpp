@@ -105,27 +105,14 @@ bool App::timelineTracks(AnimationBlock& block) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = std::max(60.0f * d, ImGui::GetContentRegionAvail().x - labels - row - pad * 2.0f), left = origin.x + labels + pad;
     const float seconds = std::max(block.duration, 0.05f);
-    const auto xOf = [&](f32 t) { return left + t / seconds * width; };
-    const auto timeAt = [&](float x, f32 most) {
-        f32 t = (x - left) / width * seconds;
-        if (!io.KeyCtrl) t = std::round(t / kSnap) * kSnap;
-        return std::clamp(std::round(t * 1000.0f) / 1000.0f, 0.0f, most);
-    };
+    const mkkit::TimeArea area(left, width, seconds);
+    const auto xOf = [&](f32 t) { return area.xOf(t); };
+    const auto mouseTime = [&](f32 most) { return std::min(area.mouseTime(kSnap), most); };
     const ImU32 line = ImGui::GetColorU32(mkkit::gray(6)), text = ImGui::GetColorU32(mkkit::gray(11)), accent = ImGui::GetColorU32(form::accent());
     bool changed = false;
 
     // The ruler: click or drag to look at a time
-    ImGui::SetCursorScreenPos(ImVec2(left - pad, origin.y));
-    ImGui::InvisibleButton("##ruler", ImVec2(width + pad * 2.0f, row));
-    if (ImGui::IsItemActive()) m_timeline.time = timeAt(io.MousePos.x, seconds), m_timeline.held = true, m_timeline.playing = false;
-    float step = 0.05f; // marks at least 50 px apart
-    for (const float s : {0.05f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 30.0f, 60.0f})
-        if (step = s; s / seconds * width >= 50.0f * d) break;
-    for (int i = 0; static_cast<float>(i) * step <= seconds + 1e-4f; ++i) {
-        const float x = xOf(static_cast<float>(i) * step);
-        draw.AddLine(ImVec2(x, origin.y + row * 0.7f), ImVec2(x, origin.y + row), text, d);
-        draw.AddText(ImVec2(x + 3.0f * d, origin.y + 1.0f * d), text, num(static_cast<float>(i) * step).c_str());
-    }
+    if (area.ruler("##ruler", origin.y, row)) m_timeline.time = mouseTime(seconds), m_timeline.held = true, m_timeline.playing = false;
 
     std::vector<std::string> properties;
     for (const AnimationKey& k : block.keys)
@@ -149,7 +136,7 @@ bool App::timelineTracks(AnimationBlock& block) {
             if (near) m_timeline.property = property, m_timeline.keyTime = m_timeline.time = near->time, m_timeline.held = true, m_timeline.playing = false;
         }
         if (hovered && !near && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const f32 t = timeAt(io.MousePos.x, seconds);
+            const f32 t = mouseTime(seconds);
             if (std::none_of(block.keys.begin(), block.keys.end(), [&](const AnimationKey& k) { return isKey(k, property, t); })) {
                 block.keys.push_back({t, property, valueAt(block, property, t), {}, 0});
                 m_timeline.property = property, m_timeline.keyTime = m_timeline.time = t;
@@ -157,7 +144,7 @@ bool App::timelineTracks(AnimationBlock& block) {
             }
         } else if (ImGui::IsItemActive() && m_timeline.dragging && m_timeline.property == property && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f * d)) {
             // Without a duration line the last key is the end, so dragging it out makes the animation longer
-            const f32 t = timeAt(io.MousePos.x, block.timed ? seconds : 600.0f);
+            const f32 t = mouseTime(block.timed ? seconds : 600.0f);
             const bool taken = std::any_of(block.keys.begin(), block.keys.end(), [&](const AnimationKey& k) { return isKey(k, property, t); });
             for (AnimationKey& k : block.keys)
                 if (!taken && isKey(k, property, m_timeline.keyTime)) {
@@ -177,8 +164,7 @@ bool App::timelineTracks(AnimationBlock& block) {
             const bool on = m_timeline.picked && m_timeline.property == property && isKey(k, property, m_timeline.keyTime);
             float rgba[4];
             const ImU32 fill = isColor(property) && parseHex(k.value, rgba) ? ImGui::GetColorU32(ImVec4(rgba[0], rgba[1], rgba[2], 1.0f)) : on ? accent : text;
-            draw.AddQuadFilled(ImVec2(x, middle - half), ImVec2(x + half, middle), ImVec2(x, middle + half), ImVec2(x - half, middle), fill);
-            if (on || (hovered && near == &k)) draw.AddQuad(ImVec2(x, middle - half - 2 * d), ImVec2(x + half + 2 * d, middle), ImVec2(x, middle + half + 2 * d), ImVec2(x - half - 2 * d, middle), accent, 1.5f * d);
+            mkkit::keyMark(draw, ImVec2(x, middle), half, fill, on || (hovered && near == &k) ? accent : 0);
         }
         ImGui::SetCursorScreenPos(ImVec2(left + width + pad, y));
         if (iconButton(kIconDelete, tr("Remove this track"))) {
@@ -190,8 +176,7 @@ bool App::timelineTracks(AnimationBlock& block) {
         if (changed) break; // block.keys moved
     }
     if (m_timeline.held || m_timeline.playing) {
-        const float x = xOf(std::min(m_timeline.time, seconds));
-        draw.AddLine(ImVec2(x, origin.y + row * 0.4f), ImVec2(x, y), accent, 1.5f * d);
+        area.playhead(m_timeline.time, origin.y + row * 0.4f, y, accent);
     }
     ImGui::SetCursorScreenPos(ImVec2(origin.x, y));
     ImGui::SetNextItemWidth(labels);
