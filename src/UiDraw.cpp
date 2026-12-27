@@ -624,6 +624,8 @@ u32 System::Impl::addMask(Quad mask, u32 inside, i32 index) {
     return static_cast<u32>(masks.size());
 }
 
+constexpr u32 kEverything = (1u << kTransitionProps) - 1u, kTransform = 1u << 8; // of lerpLook
+
 // mask: the one around the node (0: none)
 void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4], u32 mask) {
     RNode& n = s.nodes[static_cast<size_t>(index)];
@@ -631,37 +633,49 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     Look v = lookOf(d.visual);
     v.sweep = d.sweep;
     const i32 si = s.stateIndex[n.src];
+    Look held = v; // the same without what the pointer does to it, for where a click lands (only how it is moved)
+    bool apart = n.pointerPlays;
     if (si >= 0)
         for (int st = 1; st < static_cast<int>(State::Count); ++st) {
             if (ghost && st == static_cast<int>(State::Dragged)) continue; // that look is for the place it came from
             const Visual& sv = s.stateVisuals[static_cast<size_t>(si)][static_cast<size_t>(st)];
+            const bool pointer = movedByPointer(static_cast<State>(st));
+            const auto both = [&](f32 share, u32 mask) {
+                lerpLook(v, sv, share, mask);
+                if (pointer) apart |= share > 0.0f && !sameMove(sv, d.visual);
+                else lerpLook(held, sv, share, mask & kTransform);
+            };
             if (n.propMix.empty()) {
-                lerpLook(v, sv, easeProgress(n.mix[st], d.transition, d.transitionDelay, d.transitionEase));
+                both(easeProgress(n.mix[st], d.transition, d.transitionDelay, d.transitionEase), kEverything);
             } else {
                 for (u32 p = 0; p < kTransitionProps; ++p) {
                     const TransitionRule r = ruleOf(d, p);
-                    lerpLook(v, sv, easeProgress(n.propMix[p * static_cast<u32>(State::Count) + static_cast<u32>(st)], r.time, r.delay, r.ease), 1u << p);
+                    both(easeProgress(n.propMix[p * static_cast<u32>(State::Count) + static_cast<u32>(st)], r.time, r.delay, r.ease), 1u << p);
                 }
             }
         }
     const bool shownAnim = s.previewAnimNode == static_cast<i32>(n.src);
     if (shownAnim || !n.playing.empty())
-        if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing))
-{
-            const Look still = v;
-            applyAnimation(v, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
-            if (calm && !d.keepMotion && !shownAnim) { // colors and fading stay
-                v.moveX = still.moveX, v.moveY = still.moveY, v.scale = still.scale, v.turn = still.turn;
-                v.spin = still.spin, v.lean = still.lean;
-                std::copy(std::begin(still.zoom), std::end(still.zoom), std::begin(v.zoom));
-                std::copy(std::begin(still.tilt), std::end(still.tilt), std::begin(v.tilt));
-            }
+        if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing)) {
+            const auto play = [&](Look& to) {
+                const Look still = to;
+                applyAnimation(to, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
+                if (calm && !d.keepMotion && !shownAnim) { // colors and fading stay
+                    to.moveX = still.moveX, to.moveY = still.moveY, to.scale = still.scale, to.turn = still.turn;
+                    to.spin = still.spin, to.lean = still.lean;
+                    std::copy(std::begin(still.zoom), std::end(still.zoom), std::begin(to.zoom));
+                    std::copy(std::begin(still.tilt), std::end(still.tilt), std::begin(to.tilt));
+                }
+            };
+            play(v);
+            if (apart && !n.pointerPlays) play(held);
         }
+    if (!apart) held = v;
     if (n.motion.age < 1.0f) {
         const f32 left = 1.0f - easeCurve(d.moveEase, n.motion.age);
-        v.moveX += n.motion.shiftX * left, v.moveY += n.motion.shiftY * left;
+        for (Look* to : {&v, &held}) to->moveX += n.motion.shiftX * left, to->moveY += n.motion.shiftY * left;
     }
-    v.moveX += v.shift[0], v.moveY += v.shift[1];
+    for (Look* to : {&v, &held}) to->moveX += to->shift[0], to->moveY += to->shift[1];
     if (n.flipped) {
         v.moveX = -v.moveX;
         std::swap(v.radii[0], v.radii[1]), std::swap(v.radii[2], v.radii[3]);
@@ -674,6 +688,13 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
         Value tv;
         if (resolve(s, n, d.turnField, tv)) n.turnBy = static_cast<f32>(numberOf(tv));
         else missingField(s, d.turnField);
+    }
+    if (!ghost) {
+        RNode::ShownAt& at = n.shownAt;
+        at.known = true;
+        at.moves = linearOf(held.spin + n.turnBy, d.kind == NodeKind::Text ? 0.0f : held.lean, held.tilt[0], held.tilt[1], held.zoom[0] * held.scale, held.zoom[1] * held.scale, at.m) ||
+                   held.zoom[0] * held.scale != 1.0f || held.moveX != 0.0f || held.moveY != 0.0f;
+        at.x = held.moveX, at.y = held.moveY;
     }
     // An animation's x, y and scale: the node and what is in it are drawn on a moved and scaled board
     const f32 keepScale = s.scale, keepX = s.originX, keepY = s.originY;
@@ -751,7 +772,9 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
         facing = keepFacing;
         s.scale = keepScale, s.originX = keepX, s.originY = keepY;
     };
-    if (d.backHidden && facing < 0.0f) return leave();
+    const bool away = d.backHidden && facing < 0.0f;
+    if (!ghost) n.shownAt.away = away;
+    if (away) return leave();
     if (!d.sweepField.empty()) {
         Value sv;
         if (resolve(s, n, d.sweepField, sv)) v.sweep = static_cast<f32>(d.sweepRange.apply(numberOf(sv)));

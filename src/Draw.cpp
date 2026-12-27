@@ -46,6 +46,7 @@ struct Builder {
         f32 maxRadius = 0.0f;
         for (f32 r : q.radii) maxRadius = std::max(maxRadius, r);
         maxRadius = std::min(maxRadius, std::min(halfW, halfH));
+        if ((q.flags & kQuadKinds) == kQuadShadow) maxRadius += std::max(q.softness, 0.5f); // its outer rings are round at any corner
         segments = maxRadius <= 0.0f ? 0u : std::clamp(static_cast<u32>(std::ceil(std::sqrt(maxRadius) * 1.5f)), 1u, 12u);
     }
 
@@ -70,6 +71,14 @@ struct Builder {
     }
 
     Color fillAt(f32 lx, f32 ly) const {
+        Color c = tintAt(lx, ly);
+        if ((q.flags & kQuadKinds) != kQuadImage || (q.color1 & 0xFFFFFFu)) return c;
+        const f32 light = 1.0f - static_cast<f32>(q.color1 >> 24) / 255.0f; // darker is a factor; brighter isn't one, so it isn't applied
+        c.r *= light, c.g *= light, c.b *= light;
+        return c;
+    }
+
+    Color tintAt(f32 lx, f32 ly) const {
         const Color c0 = unpack(q.color0);
         const u32 kind = q.flags & kQuadKinds;
         const u32 paint = (q.flags >> 4) & 0x3;
@@ -145,9 +154,20 @@ struct Builder {
             tri(v0, v1, v2);
             tri(v0, v2, v3);
         } else if (kind == kQuadShadow) {
-            const f32 blur = std::max(q.softness, 0.5f);
-            fan(-blur, false, 1.0f);
-            band(-blur, 1.0f, blur, 0.0f, false);
+            // The shader's falloff, 1 - smoothstep(-blur, blur, distance), in straight pieces. A box smaller than its blur has no full middle
+            const f32 blur = std::max(q.softness, 0.5f), inner = -std::min({blur, halfW, halfH});
+            const auto shade = [blur](f32 d) {
+                const f32 t = std::clamp((d + blur) / (2.0f * blur), 0.0f, 1.0f);
+                return 1.0f - t * t * (3.0f - 2.0f * t);
+            };
+            const int steps = std::clamp(static_cast<int>(std::ceil(std::sqrt(blur) * 2.0f)), 4, 12);
+            fan(inner, false, shade(inner));
+            f32 from = inner;
+            for (int i = 1; i <= steps; ++i) {
+                const f32 to = inner + (blur - inner) * static_cast<f32>(i) / static_cast<f32>(steps);
+                band(from, shade(from), to, shade(to), false);
+                from = to;
+            }
         } else if (q.strokeWidth > 0.0f && kind == kQuadShape) {
             const f32 sw = std::max(q.strokeWidth, 0.5f);
             fan(-sw, false, 1.0f);

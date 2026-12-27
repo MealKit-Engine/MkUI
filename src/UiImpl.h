@@ -190,6 +190,12 @@ struct RNode {
     u32 rowsAt = 0, rowsCount = 0; // a list with a view: its part of Screen::rows
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     f32 turnBy = 0.0f;    // "turnField", as last drawn
+    struct ShownAt { // how the node was last drawn about its pivot, for the pointer: its lines, its states and its animation, but not what
+        bool known = false, moves = false; // the pointer itself does to it (movedByPointer): it would slip away from under it
+        bool away = false;                 // "backHidden" and seen from behind: neither it nor what is in it was drawn
+        f32 m[4] = {1.0f, 0.0f, 0.0f, 1.0f}, x = 0.0f, y = 0.0f;
+    } shownAt;
+    bool pointerPlays = false; // "playing" comes from such a state
     bool flipped = false; // shows mirrored (setMirrored, and no "mirror off" on or around it)
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
 };
@@ -310,7 +316,7 @@ struct Screen {
     bool rebuild = true;
     bool mirrored = false; // at the last layout
     std::vector<std::pair<NodeKey, std::string>> said; // the last text of "live" nodes
-    bool bends = false; // some node is turned, slanted or zoomed by its own lines: points go through toLocal
+    bool bends = false; // some node can be drawn away from its box: points go through toLocal
     std::vector<std::string> bindingErrors;
     i32 focus = -1, hover = -1, pressed = -1;
     i32 editing = -1; // text input node being typed into
@@ -464,6 +470,12 @@ inline bool movesPoints(const Node& d) {
     const Visual& v = d.visual;
     return v.turn != 0.0f || !d.turnField.empty() || (v.lean != 0.0f && d.kind != NodeKind::Text) || v.tilt[0] != 0.0f || v.tilt[1] != 0.0f || v.zoom[0] != 1.0f || v.zoom[1] != 1.0f ||
            v.shift[0] != 0.0f || v.shift[1] != 0.0f;
+}
+
+// The pointer (or the focus it takes along) puts a node into these states, and takes it out by leaving
+inline bool movedByPointer(State s) { return s == State::Hover || s == State::Pressed || s == State::Focus || s == State::Dragged || s == State::Drop; }
+inline bool sameMove(const Visual& a, const Visual& b) {
+    return a.turn == b.turn && a.lean == b.lean && std::equal(a.zoom, a.zoom + 2, b.zoom) && std::equal(a.shift, a.shift + 2, b.shift) && std::equal(a.tilt, a.tilt + 2, b.tilt);
 }
 
 Look lookOf(const Visual& v);
@@ -921,7 +933,11 @@ struct System::Impl {
     }
     static f32 shownX(const Screen& s, const std::vector<RNode>& nodes, i32 i);
     static void mirror(Screen& s);
-    static void toLocal(const Screen& s, i32 i, f32& x, f32& y);
+    static void toLocal(const Screen& s, i32 i, f32& x, f32& y, bool moved = true); // moved: false for what lies around a popup, which it doesn't go along with
+    static bool inBox(const Screen& s, i32 i, f32 x, f32 y) {
+        toLocal(s, i, x, y);
+        return s.nodes[static_cast<size_t>(i)].rect.contains(x, y);
+    }
     static bool covers(const Screen& s, i32 i, f32 pointX, f32 pointY);
     static bool isPanel(const Node& d);
     template <class Fits>

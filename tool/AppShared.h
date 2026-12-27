@@ -70,6 +70,13 @@ inline bool readText(const std::filesystem::path& p, std::string& out) {
     return true;
 }
 
+// A .ui file as the current version of the format: an older one is rewritten in memory
+inline bool readUi(const std::filesystem::path& p, std::string& out) {
+    if (!readText(p, out)) return false;
+    upgradeUi(out);
+    return true;
+}
+
 inline std::string trim(std::string s) {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
     size_t i = 0;

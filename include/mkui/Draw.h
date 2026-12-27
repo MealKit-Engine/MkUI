@@ -12,7 +12,8 @@
 //   2. tessellate() into a plain triangle list for any 2D renderer: draw each DrawCommand with its texture and scissor rect,
 //      blend SrcAlpha / OneMinusSrcAlpha (straight alpha). Edges are feathered over one pixel.
 //      DrawTexture::Glyphs is the SDF glyph atlas (R8): alpha = smoothstep around 0.5, or an alpha test at 0.5, times the vertex color.
-//      Approximations: shadows fall off linearly, radial gradients are interpolated across a fan, image brightness and backdrop blur aren't applied.
+//      Approximations: shadows fall off in a few straight pieces, radial gradients are interpolated across a fan, an image is made darker
+//      but not brighter (color1 white; Raster.h can draw those), backdrop blur isn't applied.
 namespace mkui {
 
 enum class DrawTexture : u8 {

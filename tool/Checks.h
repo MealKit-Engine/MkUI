@@ -20,6 +20,10 @@ using Values = std::map<std::string, std::string>;
 std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host); // the view-model fields a screen uses
 Values readValues(const std::filesystem::path& path);
 ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values); // adds the made-up value of what values doesn't have
+std::string listAround(const Document& doc, i32 node); // of the lists a node is in, itself too; empty: none
+std::string listOf(const App::FakeField& array); // what FakeField::list is for the fields of its rows
+// What a running game sent ("squads[0].members[1].name" = "Ann") for the fields a screen shows. Gives how many values were taken
+int takeSent(const Values& sent, const std::vector<App::FakeField>& fields, Values& values);
 // set: "" for <screen>.values, else <screen>.<set>.values
 // language: "" for the set itself, else <screen>[.<set>]@<language>.values with only what that language shows differently
 std::filesystem::path valuesPath(const std::string& project, const std::string& uiFile, const std::string& set, const std::string& language = {});
@@ -134,6 +138,7 @@ private:
 
 std::filesystem::path approvedPath(const std::string& project, const CheckView& view);
 std::vector<CheckView> approvedViews(const std::string& project, const std::string& file); // the views that have one
+bool decodePicture(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba); // PNG or JPEG, straight alpha (tool/Picture.cpp)
 bool readPicture(const std::filesystem::path& path, Canvas& out);
 bool writePicture(const std::filesystem::path& path, const Canvas& picture);
 std::string changedPlaces(const PictureDiff& diff, const CheckResult& result, size_t most = 3); // "score, minimap and 2 more"
@@ -148,5 +153,9 @@ struct CheckOptions {
 };
 // "LAYOUT|TEXT|IMAGE ok|FAIL <file>: ..." per screen, exit code 1 when one of them fails
 int screenChecks(const std::string& project, const CheckOptions& options);
+
+// --convert: older .ui files of the project and its modules in today's version of the format. "CONVERT ok|FAIL <file>" for each that
+// isn't yet, exit code 1 when one couldn't be. upgrade: another one for the tests (tool/Convert.cpp)
+int convertProject(const std::string& project, bool dryRun, FormatRead (*upgrade)(std::string& text) = &upgradeUi);
 
 } // namespace mkui::tool

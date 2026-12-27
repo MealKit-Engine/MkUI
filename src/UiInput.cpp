@@ -43,23 +43,29 @@ void System::Impl::mirror(Screen& s) {
     }
 }
 
-void System::Impl::toLocal(const Screen& s, i32 i, f32& x, f32& y) {
-    if (!s.bends || i < 0) return;
+void System::Impl::toLocal(const Screen& s, i32 i, f32& x, f32& y, bool moved) {
+    if ((!s.bends && s.previewAnimNode < 0) || i < 0) return;
     const RNode& n = s.nodes[static_cast<size_t>(i)];
     const Node& d = s.doc.nodes[n.src];
-    toLocal(s, n.parent, x, y);
+    toLocal(s, n.parent, x, y, moved && !s.isTip[n.src]);
     if (keepsOrder(s, i)) x = n.rect.x * 2.0f + n.rect.w - x;
-    if (!movesPoints(d)) return;
-    const Visual& v = d.visual;
-    f32 m[4];
-    linearOf(v.turn + n.turnBy, d.kind == NodeKind::Text ? 0.0f : v.lean, v.tilt[0], v.tilt[1], v.zoom[0], v.zoom[1], m);
+    if (!moved) return;
+    RNode::ShownAt at = n.shownAt;
+    if (!at.known) { // not drawn yet: where its own lines put it
+        const Visual& v = d.visual;
+        at.moves = movesPoints(d);
+        linearOf(v.turn + n.turnBy, d.kind == NodeKind::Text ? 0.0f : v.lean, v.tilt[0], v.tilt[1], v.zoom[0], v.zoom[1], at.m);
+        at.x = v.shift[0], at.y = v.shift[1];
+    }
+    if (!at.moves) return;
+    f32* const m = at.m;
     if (n.flipped) m[1] = -m[1], m[2] = -m[2]; // turning goes the other way in a mirror
     const f32 det = m[0] * m[3] - m[1] * m[2], px = n.rect.x + n.rect.w * d.pivot[0], py = n.rect.y + n.rect.h * d.pivot[1];
     if (std::fabs(det) < 1e-6f) {
         x = y = -1e9f; // seen from the side
         return;
     }
-    const f32 dx = x - px - v.shift[0], dy = y - py - v.shift[1];
+    const f32 dx = x - px - at.x, dy = y - py - at.y;
     x = px + (m[3] * dx - m[2] * dy) / det, y = py + (m[0] * dy - m[1] * dx) / det;
 }
 
@@ -67,11 +73,12 @@ bool System::Impl::covers(const Screen& s, i32 i, f32 pointX, f32 pointY) {
     const RNode& n = s.nodes[static_cast<size_t>(i)];
     f32 x = pointX, y = pointY;
     toLocal(s, i, x, y);
-    if (!n.visible || !n.rect.contains(x, y) || inTip(s, i) || (!s.popups.empty() && !reachable(s, i))) return false;
+    if (!n.visible || n.shownAt.away || !n.rect.contains(x, y) || inTip(s, i) || (!s.popups.empty() && !reachable(s, i))) return false;
     if (s.isTip[n.src]) return true; // a popup isn't cut by the frames it is written in
     for (i32 a = n.parent; a >= 0; a = s.isTip[s.nodes[static_cast<size_t>(a)].src] ? -1 : s.nodes[static_cast<size_t>(a)].parent) {
         const RNode& an = s.nodes[static_cast<size_t>(a)];
         const Node& ad = s.doc.nodes[an.src];
+        if (an.shownAt.away) return false;
         if (!ad.clip) continue;
         x = pointX, y = pointY;
         toLocal(s, a, x, y);
@@ -129,7 +136,9 @@ i32 System::Impl::hit(Screen& s, f32 x, f32 y, bool& blocks) {
         const RNode& n = s.nodes[static_cast<size_t>(i)];
         const Node& d = s.doc.nodes[n.src];
         if (!d.radialPick || !covers(s, i, x, y)) continue;
-        const f32 dx = x - n.rect.x - n.rect.w * 0.5f, dy = y - n.rect.y - n.rect.h * 0.5f, dead = (d.layout == LayoutKind::Radial ? d.radialRadius : n.rect.w * 0.5f) * 0.25f;
+        f32 ox = x, oy = y;
+        toLocal(s, i, ox, oy);
+        const f32 dx = ox - n.rect.x - n.rect.w * 0.5f, dy = oy - n.rect.y - n.rect.h * 0.5f, dead = (d.layout == LayoutKind::Radial ? d.radialRadius : n.rect.w * 0.5f) * 0.25f;
         if (dx * dx + dy * dy < dead * dead) continue; // in the middle nothing is chosen
         blocks = true;
         return radialAt(s, i, dx, dy);
@@ -397,7 +406,7 @@ void System::Impl::syncPage(Screen& s, RNode& n, const Node& d, bool dragged) {
 bool System::Impl::wheelScroll(Screen& s, f32 lx, f32 ly, f32 wheel) {
     for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) {
         const RNode& under = s.nodes[static_cast<size_t>(i)];
-        if (s.doc.nodes[under.src].widget != WidgetKind::Scroll || !under.visible || !under.rect.contains(lx, ly) || !reachable(s, i)) continue;
+        if (s.doc.nodes[under.src].widget != WidgetKind::Scroll || !under.visible || !inBox(s, i, lx, ly) || !reachable(s, i)) continue;
         for (i32 a = i; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) {
             RNode& n = s.nodes[static_cast<size_t>(a)];
             const Node& d = s.doc.nodes[n.src];
@@ -425,16 +434,18 @@ i32 System::Impl::pressBar(Screen& s, f32 lx, f32 ly) {
         const Node& ad = s.doc.nodes[area.src];
         if (ad.widget != WidgetKind::Scroll) continue;
         constexpr f32 kReach = 4.0f; // thin bars are hard to hit
+        f32 x = lx, y = ly;
+        toLocal(s, i, x, y);
         const Rect grown{n.rect.x - kReach, n.rect.y - kReach, n.rect.w + kReach * 2.0f, n.rect.h + kReach * 2.0f};
-        const f32 at = ad.scrollHorizontal ? lx : ly, start = ad.scrollHorizontal ? n.rect.x : n.rect.y;
-        if (grown.contains(lx, ly)) {
+        const f32 at = ad.scrollHorizontal ? x : y, start = ad.scrollHorizontal ? n.rect.x : n.rect.y;
+        if (grown.contains(x, y)) {
             bar = {keyOf(s, i), at - start};
             area.gliding = false, area.scrollSpeed = 0.0f;
             return i;
         }
         bool around = false; // the thumb lies on the area itself: there is no bar to press
         for (i32 a = n.thumbTarget; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent) around |= a == n.parent;
-        if (around || !s.nodes[static_cast<size_t>(n.parent)].rect.contains(lx, ly)) continue;
+        if (around || !inBox(s, n.parent, lx, ly)) continue;
         const f32 from = area.gliding ? area.scrollTarget : area.scroll, page = viewOf(area, ad) * 0.9f;
         area.scrollTarget = std::clamp(from + (at < start ? -page : page), 0.0f, mostScroll(area, ad));
         area.gliding = true, area.scrollSpeed = 0.0f;
@@ -446,6 +457,7 @@ i32 System::Impl::pressBar(Screen& s, f32 lx, f32 ly) {
 void System::Impl::dragBar(Screen& s, f32 lx, f32 ly) {
     const i32 i = indexOf(s, bar.thumb);
     if (i < 0) return;
+    toLocal(s, i, lx, ly);
     const RNode& n = s.nodes[static_cast<size_t>(i)];
     if (n.thumbTarget < 0 || n.parent < 0) return;
     RNode& area = s.nodes[static_cast<size_t>(n.thumbTarget)];
@@ -495,8 +507,10 @@ void System::Impl::touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool c
         for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) { // the innermost scroll area under the finger
             RNode& n = s.nodes[static_cast<size_t>(i)];
             const Node& d = s.doc.nodes[n.src];
-            if (d.widget != WidgetKind::Scroll || !n.visible || !n.rect.contains(lx, ly) || !reachable(s, i)) continue;
-            const f32 at = d.scrollHorizontal ? lx : ly;
+            if (d.widget != WidgetKind::Scroll || !n.visible || !inBox(s, i, lx, ly) || !reachable(s, i)) continue;
+            f32 x = lx, y = ly;
+            toLocal(s, i, x, y);
+            const f32 at = d.scrollHorizontal ? x : y;
             drag = {s.id, i, at, n.scroll, false, at, 0.0f};
             n.scrollSpeed = 0.0f; // a finger stops what it touches
             n.gliding = false;
@@ -521,6 +535,7 @@ void System::Impl::touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool c
         drag = {};
         return;
     }
+    toLocal(s, drag.node, lx, ly);
     const f32 at = d.scrollHorizontal ? lx : ly, moved = at - drag.start;
     if (dt > 0.0f) drag.speed += ((drag.last - at) / dt - drag.speed) * std::min(1.0f, dt / 0.05f);
     drag.last = at;
@@ -715,6 +730,7 @@ void System::Impl::scrollAtEdge(Screen& s, f32 lx, f32 ly, f32 dt) {
         RNode& n = s.nodes[static_cast<size_t>(i)];
         const Node& d = s.doc.nodes[n.src];
         if (d.widget != WidgetKind::Scroll || !covers(s, i, lx, ly)) continue;
+        toLocal(s, i, lx, ly);
         const f32 view = d.scrollHorizontal ? n.rect.w : n.rect.h, at = d.scrollHorizontal ? lx - n.rect.x : ly - n.rect.y;
         const f32 edge = std::min(kEdge, view * 0.25f);
         const f32 push = at < edge ? at - edge : at > view - edge ? at - (view - edge) : 0.0f;

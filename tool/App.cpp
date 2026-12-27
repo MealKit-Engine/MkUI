@@ -1,5 +1,6 @@
 // MkUI window: designer host, setup, files, undo, commands, menus, Files and Tree panels.
 #include "AppShared.h"
+#include "Checks.h"
 
 #include <mkcontract/Files.h>
 
@@ -73,19 +74,7 @@ bool DesignerHost::decodeImage(const std::string& bytes, u32& width, u32& height
             }
         return true;
     }
-    SDL_IOStream* io = SDL_IOFromConstMem(bytes.data(), bytes.size());
-    if (!io) return false;
-    SDL_Surface* loaded = SDL_LoadPNG_IO(io, true); // PNG only (the engine also reads JPEG)
-    if (!loaded) return false;
-    SDL_Surface* s = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32);
-    SDL_DestroySurface(loaded);
-    if (!s) return false;
-    width = static_cast<u32>(s->w), height = static_cast<u32>(s->h);
-    rgba.resize(static_cast<size_t>(width) * height * 4);
-    for (u32 y = 0; y < height; ++y)
-        std::memcpy(&rgba[static_cast<size_t>(y) * width * 4], static_cast<const u8*>(s->pixels) + static_cast<size_t>(y) * s->pitch, width * 4);
-    SDL_DestroySurface(s);
-    return true;
+    return decodePicture(bytes, width, height, rgba);
 }
 
 void DesignerHost::uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) {
@@ -374,7 +363,9 @@ bool App::openFile(const std::string& uiPath) {
     m_host.warnings.clear();
     m_focusMap = {};
     m_file = uiPath;
-    m_text = m_savedText = m_lastSnapshot = text;
+    m_savedText = text;
+    if (upgradeUi(text) == FormatRead::Upgraded) notify(trf("%s is in an older format: saving writes the new one", uiPath.c_str()));
+    m_text = m_lastSnapshot = text;
     std::error_code ec;
     m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(uiPath), ec);
     m_externalChange = false;
@@ -465,8 +456,15 @@ void App::sourceEdited() {
 }
 
 void App::undo(bool redo) {
-    Snapshot now{m_text, m_themeText};
-    if (!m_history.step(!redo, now)) return;
+    const Snapshot* next = m_history.peek(!redo);
+    if (!next) return;
+    Snapshot now{m_text, m_themeText, next->rename};
+    if (now.rename) { // the names in the files first: when that can't be, the step isn't taken
+        std::string why;
+        if (!(redo ? redoRename : undoRename)(pathOf(m_project), *now.rename, why)) return notify(why, true);
+    }
+    const std::shared_ptr<ThemeRename> rename = now.rename;
+    m_history.step(!redo, now);
     const auto nameOf = [this](const Path& p) {
         const SourceNode* n = findNode(m_source, p);
         return n ? n->name : std::string();
@@ -477,9 +475,10 @@ void App::undo(bool redo) {
         selected.emplace_back(m_selected, nameOf(m_selected));
     }
     const bool theme = now.theme != m_themeText;
+    if (rename) renamedOnDisk(*rename, redo); // the files' texts; what is edited is the snapshot's
     m_text = std::move(now.text);
     m_themeText = std::move(now.theme);
-    if (theme) themeEdited(); // reads the screen again too
+    if (theme || rename) themeEdited(); // reads the screen again too
     else textChanged();
     std::vector<Path> still;
     for (const auto& [path, name] : selected)

@@ -23,17 +23,22 @@ set(MKKIT_IMGUI_TARGET mkui_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkUI WIN32 main.cpp App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp MadeUp.cpp Checks.h Checks.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
-target_link_libraries(MkUI PRIVATE mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
+# Everything but main(), once for the app and its tests
+add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp MadeUp.cpp Checks.h Checks.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
+target_link_libraries(mkui_app PUBLIC mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
-    target_link_libraries(MkUI PRIVATE ws2_32) # Penpot plugin server sockets
+    target_link_libraries(mkui_app PUBLIC ws2_32) # Penpot plugin server sockets
 endif()
+add_executable(MkUI WIN32 main.cpp)
+target_link_libraries(MkUI PRIVATE mkui_app)
 # Penpot plugin files (penpot-plugin/dist, committed) next to the exe as penpot/: the Designer serves them
 add_custom_command(TARGET MkUI POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/../penpot-plugin/dist ${CMAKE_BINARY_DIR}/bin/penpot)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../penpot-plugin/dist/ DESTINATION penpot)
 if(MSVC)
+    target_compile_options(mkui_app PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(MkUI PRIVATE /W4 /permissive- /utf-8)
 else()
+    target_compile_options(mkui_app PRIVATE -Wall -Wextra)
     target_compile_options(MkUI PRIVATE -Wall -Wextra)
 endif()
 set_target_properties(MkUI PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -51,6 +56,17 @@ if(MKUI_BUILD_TESTS)
         target_compile_options(mkui_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
     add_test(NAME mkui_strings_test COMMAND mkui_strings_test)
+    # What the Designer does with files and values, without a window
+    add_executable(mkui_tool_tests ../tests/ToolTests.cpp)
+    target_include_directories(mkui_tool_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(mkui_tool_tests PRIVATE mkui_app)
+    target_compile_definitions(mkui_tool_tests PRIVATE SDL_MAIN_HANDLED)
+    if(MSVC)
+        target_compile_options(mkui_tool_tests PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(mkui_tool_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkui_tool_tests COMMAND mkui_tool_tests)
 endif()
 
 # Manifest (version from project(mkui VERSION ...)). exe is written without an extension, .exe is appended on Windows

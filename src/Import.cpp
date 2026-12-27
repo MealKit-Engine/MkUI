@@ -1,5 +1,7 @@
 #include "mkui/Import.h"
 
+#include "mkui/Format.h"
+
 #include "mkcontract/Json.h"
 
 #include <algorithm>
@@ -485,7 +487,7 @@ std::string screenText(const ImportedNode& frame, const std::string& name) {
     board.name = name;
     board.args = std::to_string(std::max(1l, std::lround(frame.width))) + " " + std::to_string(std::max(1l, std::lround(frame.height)));
     std::erase_if(board.items, [](const SourceItem& i) { return i.child < 0 && (i.line.rfind("size ", 0) == 0 || i.line.rfind("pos ", 0) == 0); });
-    source.root.items.push_back({"@format ui 1"});
+    source.root.items.push_back({uiFormatLine()});
     child(source.root, std::move(board));
     return writeSource(source);
 }

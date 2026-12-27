@@ -36,6 +36,7 @@ void App::loadThemeFile() {
     m_hasTheme = readText(m_host.assets / pathOf(kThemeFile), m_themeText);
     if (!m_hasTheme) m_themeText.clear();
     m_themeSaved = m_themeText;
+    upgradeUi(m_themeText); // edited in the current format: saving writes that
     std::error_code ec;
     m_themeTime = std::filesystem::last_write_time(m_host.assets / pathOf(kThemeFile), ec);
     if (ec) m_themeTime = {};
@@ -83,7 +84,7 @@ bool App::saveTheme() {
 
 void App::changeTheme(std::string before) {
     if (!m_inspectorActive) { // one undo step per drag, typed value or pick
-        m_history.push({m_text, std::move(before)});
+        m_history.push({m_text, std::move(before), {}});
         m_inspectorActive = true;
     }
     themeEdited();
@@ -103,7 +104,7 @@ void App::refreshUses() {
             if (ec || (f.time == time && !f.text.empty())) return;
             f.time = time;
             f.module = module;
-            readText(path, f.text);
+            readUi(path, f.text);
             f.refs = themeRefs(f.text, false);
             m_usesDirty = true;
         };
@@ -186,8 +187,8 @@ void App::addTheme(ThemeKind kind, const std::string& name) {
     }
     if (kind == ThemeKind::Font && value.empty()) return notify(tr("No .ttf or .otf in assets/fonts"), true);
     if (kind == ThemeKind::Image && value.empty()) return notify(tr("No pictures in assets/ui or assets/textures yet"), true);
-    m_history.push({m_text, m_themeText});
-    if (m_themeText.empty()) m_themeText = "@format ui 1\n";
+    m_history.push({m_text, m_themeText, {}});
+    if (m_themeText.empty()) m_themeText = uiFormatLine() + "\n";
     addThemeEntry(m_themeText, kind, name, value, body);
     if (kind == ThemeKind::Style) m_themeStyle = name, m_themeStyleText = false;
     m_themeTab = tabOf(kind);
@@ -195,68 +196,38 @@ void App::addTheme(ThemeKind kind, const std::string& name) {
     themeEdited();
 }
 
-// Every file that names it, in one go: all of them are written, or none
+// Every file that names it, in one go. A step of the history like any other, which also takes the files back
 bool App::renameTheme(ThemeKind kind, const std::string& from, const std::string& to) {
     if (themeDirty() || m_text != m_savedText || !validThemeName(to) || themeNameTaken(m_themeEntries, kind, to)) return false;
-    struct File {
-        std::string name, before, after;
-    };
-    std::vector<File> files;
-    u32 places = 0;
-    std::error_code ec;
-    for (const auto& module : std::filesystem::directory_iterator(pathOf(m_project) / "modules", ec)) {
-        std::vector<std::string> screens;
-        listAssets(module.path() / "assets" / "ui", "", {".ui"}, true, screens);
-        for (const std::string& s : screens) {
-            std::string text;
-            readText(module.path() / "assets" / "ui" / pathOf(s), text);
-            if (s == "theme.ui" || renameThemeName(text, false, kind, from, to) == 0) continue;
-            notify(trf("Not renamed: %s of a module uses it, and modules aren't changed here", s.c_str()), true);
-            return false;
-        }
-    }
-    scanFiles();
-    std::vector<std::string> names = m_files;
-    names.push_back(kThemeFile);
-    for (const std::string& name : names) {
-        File f{name, {}, {}};
-        if (!readText(m_host.assets / pathOf(name), f.before)) {
-            notify(trf("Cannot read %s", name.c_str()), true);
-            return false;
-        }
-        f.after = f.before;
-        const u32 changed = renameThemeName(f.after, name == kThemeFile, kind, from, to);
-        if (!changed) continue;
-        // The file's own style of the new name would take over
-        if (name != kThemeFile && kind == ThemeKind::Style && renameThemeName(f.after, false, kind, to, from) != changed) {
-            notify(trf("Not renamed: %s has a style %s of its own", name.c_str(), to.c_str()), true);
-            return false;
-        }
-        f.after = f.before;
-        places += renameThemeName(f.after, name == kThemeFile, kind, from, to);
-        files.push_back(std::move(f));
-    }
-    const auto writeText = [this](const std::string& name, const std::string& text) {
-        return mkcontract::writeFile(mkcontract::utf8Of(m_host.assets / pathOf(name)), text);
-    };
-    for (size_t i = 0; i < files.size(); ++i) {
-        if (writeText(files[i].name, files[i].after)) continue;
-        for (size_t k = 0; k <= i; ++k) writeText(files[k].name, files[k].before);
-        notify(trf("Cannot write %s", files[i].name.c_str()), true);
+    auto rename = std::make_shared<ThemeRename>();
+    rename->kind = kind, rename->from = from, rename->to = to;
+    std::string why;
+    if (!renameInProject(pathOf(m_project), *rename, why)) {
+        notify(why, true);
         return false;
     }
-    if (m_themeStyle == from && kind == ThemeKind::Style) m_themeStyle = to;
+    m_history.push({m_text, m_themeText, rename});
+    renamedOnDisk(*rename, true);
+    themeEdited();
+    return true;
+}
+
+// The names in the files changed (done: to the new one, else back): what is open is read from there
+void App::renamedOnDisk(const ThemeRename& rename, bool done) {
+    const std::string &from = done ? rename.from : rename.to, &to = done ? rename.to : rename.from;
+    if (m_themeStyle == from && rename.kind == ThemeKind::Style) m_themeStyle = to;
+    const bool external = m_themeExternal; // still not what is edited here
     loadThemeFile();
-    for (const File& f : files)
+    m_themeExternal = external;
+    std::error_code ec;
+    for (const ThemeRename::File& f : rename.files)
         if (f.name == m_file) {
-            m_text = m_savedText = m_lastSnapshot = f.after;
+            m_savedText = done ? f.after : f.before;
+            m_text = m_lastSnapshot = m_savedText;
             m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(m_file), ec);
         }
-    m_history.clear(); // its steps have the old name
-    m_usesTime = -10.0;
-    themeEdited();
-    notify(trf("Renamed in %d places in %d files", static_cast<int>(places), static_cast<int>(files.size())));
-    return true;
+    scanFiles();
+    notify(trf("Renamed in %d places in %d files", static_cast<int>(rename.places), static_cast<int>(rename.files.size())));
 }
 
 // ---------------------------------------------------------------- Panel
@@ -331,12 +302,12 @@ bool App::drawThemeUses(const ThemeEntry& e) {
     const auto layers = std::count_if(m_themeEntries.begin(), m_themeEntries.end(), [&](const ThemeEntry& o) { return o.kind == e.kind && o.name == e.name; });
     if (ImGui::MenuItem(tr("Rename..."))) askThemeName(5, e.kind, e.name);
     if (e.kind == ThemeKind::Shadow && ImGui::MenuItem(tr("Add another layer"))) {
-        m_history.push({m_text, m_themeText});
+        m_history.push({m_text, m_themeText, {}});
         addThemeEntry(m_themeText, e.kind, e.name, "0 2 4 0 #00000040");
         changed = true;
     }
     if (ImGui::MenuItem(tr("Remove"), uses.empty() || layers > 1 ? nullptr : tr("used"), false, uses.empty() || layers > 1)) {
-        m_history.push({m_text, m_themeText});
+        m_history.push({m_text, m_themeText, {}});
         changed = removeThemeEntry(m_themeText, e.line);
     }
     ImGui::Separator();
@@ -507,7 +478,7 @@ void App::drawTheme() {
 int themeCheck(const std::string& project) {
     const std::filesystem::path assets = pathOf(project) / "assets";
     std::string theme;
-    if (!readText(assets / pathOf(kThemeFile), theme)) {
+    if (!readUi(assets / pathOf(kThemeFile), theme)) {
         std::printf("THEME FAIL no assets/%s in %s\n", kThemeFile, project.c_str());
         return 1;
     }
@@ -532,7 +503,7 @@ int themeCheck(const std::string& project) {
         listAssets(ui, "", {".ui"}, true, names);
         for (const std::string& n : names) {
             std::string text;
-            if (n != "theme.ui" && readText(ui / pathOf(n), text)) check(prefix + n, text, false);
+            if (n != "theme.ui" && readUi(ui / pathOf(n), text)) check(prefix + n, text, false);
         }
     };
     folder(assets / "ui", "ui/");

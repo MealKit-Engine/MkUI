@@ -1,1 +1,1 @@
-stb_truetype.h copied from the MealKit engine's third_party/stb (https://github.com/nothings/stb)
+stb_truetype.h and stb_image.h (v2.30) copied from the MealKit engine's third_party/stb (https://github.com/nothings/stb)

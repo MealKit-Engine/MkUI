@@ -6,7 +6,7 @@
 #   MKUI_STB_DIR          folder containing stb_truetype.h (the implementation is compiled here)
 #   MKUI_MKCONTRACT_DIR   mkcontract source folder, used only if no mkcontract target exists yet ("@format ui N" lines)
 cmake_minimum_required(VERSION 3.25)
-project(mkui VERSION 0.27.3 LANGUAGES CXX)
+project(mkui VERSION 0.28.0 LANGUAGES CXX)
 
 if(NOT MKUI_STB_DIR)
     set(MKUI_STB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
@@ -24,6 +24,7 @@ option(MKUI_BUILD_TOOL "Build the MkUI Designer (SDL3 + Dear ImGui)" ${PROJECT_I
 add_library(mkui STATIC
     include/mkui/Types.h
     include/mkui/Host.h
+    include/mkui/Format.h
     include/mkui/Document.h
     include/mkui/Source.h
     include/mkui/ThemeSource.h
@@ -43,6 +44,7 @@ add_library(mkui STATIC
     include/mkui/Import.h
     include/mkui/PathEdit.h
     include/mkui/Flow.h
+    src/Format.cpp
     src/Document.cpp
     src/Source.cpp
     src/ThemeSource.cpp
@@ -80,7 +82,7 @@ target_compile_features(mkui PUBLIC cxx_std_20)
 target_compile_definitions(mkui PUBLIC MKUI_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkui PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Format.cpp src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkui PRIVATE -Wall -Wextra)
