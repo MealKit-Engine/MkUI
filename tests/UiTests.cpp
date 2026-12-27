@@ -3453,7 +3453,7 @@ static void testShadowTriangles() {
                     const float area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
                     if (std::fabs(area) < 1e-6f) continue;
                     const float u = ((px - a.x) * (d.y - a.y) - (py - a.y) * (d.x - a.x)) / area, v = ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) / area;
-                    if (u < 0.0f || v < 0.0f || u + v > 1.0f) continue;
+                    if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue; // a point on an edge shared by two triangles is in one of them however it is rounded
                     alpha = static_cast<float>(a.color >> 24) * (1.0f - u - v) + static_cast<float>(b.color >> 24) * u + static_cast<float>(d.color >> 24) * v;
                     break;
                 }
