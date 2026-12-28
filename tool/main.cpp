@@ -11,6 +11,7 @@
 #include "App.h"
 #include "Checks.h"
 
+#include <mkcontract/References.h>
 #include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
@@ -26,6 +27,7 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, file, show, values, take, gameLang;
     bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false, convert = false;
     mkui::tool::CheckOptions checks;

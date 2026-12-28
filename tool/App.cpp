@@ -556,6 +556,7 @@ void App::frame(double dt) {
     if (!m_project.empty()) keepUnsaved();
     drawUnsavedDialog();
     drawNameDialog();
+    drawAssetRename();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
     m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont);
@@ -677,6 +678,7 @@ void App::buildCommands(const std::string& userDir) {
              return sel && sel->kind == "frame";
          },
          .run = [this] { m_nameDialog = 2; }, .section = trn("Edit")},
+        {.name = trn("Undo asset rename"), .enabled = [this] { return !m_project.empty() && !unsaved(); }, .run = [this] { undoAssetRename(); }, .section = trn("Edit")},
         {.name = trn("Fit preview"), .chord = ImGuiKey_F, .enabled = open, .run = [this] { m_zoom = 1.0f, m_panX = m_panY = 0.0f; },
          .section = trn("View"), .keysApply = [this] { return m_previewHovered && !m_typing; }},
         {.name = trn("Interact"), .enabled = open, .run = [this] { m_interact = !m_interact; }, .section = trn("View")},
@@ -739,6 +741,41 @@ void App::takePick(mkkit::ProjectPick pick) {
     if (pick == mkkit::ProjectPick::Open) setPendingProject(m_picker.directory()); // frame() asks about unsaved work, then opens it
 }
 
+void App::drawAssetRename() {
+    using Kind = mkkit::AssetRename::Result::Kind;
+    const auto result = m_assetRename.draw(unsaved(), iconFont);
+    if (result.kind == Kind::Renamed) {
+        notify(mkkit::AssetRename::sentence(result.done));
+        assetsRenamed(result.done);
+    } else if (result.kind == Kind::Open) {
+        const std::string file = result.use.file.substr(std::min(result.use.file.find('/') + 1, result.use.file.size())); // without "assets/"
+        std::string error;
+        if (std::find(m_files.begin(), m_files.end(), file) != m_files.end()) {
+            if (file != m_file) m_goToLine = static_cast<u32>(result.use.line);
+            requestFile(file);
+        } else if (!mkkit::openFile(m_project, result.use.file, error)) {
+            notify(trf("Cannot open %s: %s", result.use.file.c_str(), error.c_str()), true);
+        }
+    }
+}
+
+void App::undoAssetRename() {
+    mkcontract::AssetRename done;
+    std::string notice;
+    const bool ok = mkkit::AssetRename::undo(m_project, done, notice);
+    notify(notice, !ok);
+    if (ok) assetsRenamed(done);
+}
+
+void App::assetsRenamed(const mkcontract::AssetRename& done) {
+    std::string open = m_file;
+    for (const auto& m : done.moves)
+        if (m.from == "assets/" + m_file) open = m.to.substr(std::string_view("assets/").size());
+    m_history.clear(); // the steps before have the old name
+    scanFiles();
+    if (!open.empty()) openFile(open);
+}
+
 void App::requestFile(const std::string& uiPath) {
     if (uiPath == m_file) return;
     m_pendingFile = uiPath;
@@ -787,6 +824,7 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Wrap in frame");
         c.menuItem("Make component");
+        c.menuItem("Undo asset rename");
         if (ImGui::BeginMenu(tr("Align"), canEditNode())) {
             for (const char* name : {"Align left", "Align centers", "Align right", "Align top", "Align middles", "Align bottom", "Equal gaps across", "Equal gaps down"})
                 c.menuItem(name);
@@ -991,6 +1029,12 @@ void App::drawFiles() {
                             .selected = f == m_file,
                             .unsaved = f == m_file && m_text != m_savedText}))
             opened = f;
+        if (ImGui::BeginPopupContextItem()) {
+            if (ImGui::MenuItem(tr("Open"))) opened = f;
+            ImGui::Separator();
+            m_assetRename.menuItems(m_project, f, iconFont);
+            ImGui::EndPopup();
+        }
     }
     if (!opened.empty()) requestFile(opened);
     ImGui::End();

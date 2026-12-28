@@ -16,6 +16,7 @@
 #include "mkui/Ui.h"
 #include "mkui/Values.h"
 
+#include <mkkit/AssetRename.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/KeyPoints.h>
 #include <mkkit/Projects.h>
@@ -295,6 +296,10 @@ private:
     void drawTree();
     void drawLibrary();
     void drawNameDialog();
+    void drawAssetRename();
+    void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
+    void undoAssetRename();
+    bool unsaved() const { return m_text != m_savedText || themeDirty(); }
     // parent null: into the selected container, else after the selection, else at the end of the board.
     // parent given: last child of it, at pos (logical, inside parent) when its children are free
     void insertNode(SourceNode node, const Path* parent = nullptr, const float* pos = nullptr);
@@ -436,6 +441,7 @@ private:
     std::string m_project; // UTF-8
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
+    mkkit::AssetRename m_assetRename;
     mkkit::ProjectIcons m_icons;
     mkkit::Recovery m_recovery;
     std::string m_userDir;
