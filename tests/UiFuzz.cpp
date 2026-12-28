@@ -50,6 +50,8 @@ public:
         return true;
     }
     u64 fileTime(const std::string& path) override { return files.count(path) ? 1 : 0; }
+    u32 atlasPages(mkui::AtlasKind) override { return 2; }
+    bool drawsLayers() override { return true; }
     std::vector<std::string> listFiles(const std::string&, const char* extension) override {
         return std::string(extension) == ".ttf" && files.count("fonts/a.ttf") ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
     }
@@ -94,6 +96,9 @@ const char* const kScreens[] = {
     "  frame pad\n    pos 520 50\n    size 80 80\n    pad hp vol\n    padRange 0 1 0 1\n    frame knob\n      size 10 10\n      thumb\n    end\n  end\n  frame more\n    pos 620 50\n    size 40 40\n    step hp 0.1 0 1 wrap\n    repeat\n    fillHsv hp 0.5 1\n  end\n"
     "  text story\n    pos 700 50\n    size 300 200\n    content <wave>Hello</wave> <link:more>more</link> <ruby:kan>\xE6\xBC\xA2</ruby> \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 123 \xF0\x9F\x98\x80\n    typewriter 60\n    typedAction story.done\n    linkAction story.link\n    textFill linear 0 0 1 0 #FF0000 #0000FF\n    textAlign justify\n    direction auto\n  end\n"
     "  text entry\n    pos 700 300\n    size 300 80\n    textInput name\n    multiline submit\n    inputAction c.typed\n    minLength 2\n  end\n  text secret\n    pos 700 400\n    size 300 30\n    textInput find\n    inputType password\n  end\n  text number\n    pos 700 440\n    size 300 30\n    textInput vol\n    inputType number\n    inputRange 0 5\n  end\n"
+    "  frame tree\n    pos 0 350\n    size 300 200\n    scroll\n    frame nodes\n      size fill hug\n      layout column\n      list rows\n      foldBy score\n      rowKey name\n      virtual\n      frame node\n        size fill hug\n        layout row\n        focusGroup\n        frame fold\n          size 20 hug\n          aspectRatio 1\n          folds\n          when {row.folded} turn 90\n        end\n"
+    "        frame cellA\n          size hug 20\n          sameWidth col\n        end\n        frame handle\n          size 4 20\n          resizes col 20 200 vol\n        end\n        frame extra\n          size 10 60\n          visible {row.parent}\n        end\n      end\n    end\n  end\n"
+    "  frame world\n    pos 300 350\n    size 200 200\n    layout map hp vol 3 turn hp yUp\n    list rows\n    frame dot\n      mapAt score 4 edgeCircle\n      mapSize 3 4\n      at width < 900 at device phone hidden\n    end\n  end\n"
     "  frame keys\n    pos 0 600\n    size 200 40\n    layout row\n    frame ka\n      size 40 40\n      typeKey a A\n      text kt\n        content {typeKey}\n      end\n    end\n    frame kb\n      size 40 40\n      typeKey backspace\n    end\n  end\nend\n"};
 
 std::vector<std::string> linesOf(const std::string& text) {

@@ -71,12 +71,21 @@ struct FrameInput {
     // mousePressed and wheel are its button too. Without it the mouse points at panels where no screen is in front (setCamera)
     bool ray = false;
     f32 rayOrigin[3] = {}, rayDirection[3] = {0.0f, 0.0f, 1.0f};
+    // Fingers besides the first (which is the mouse with `touch`): each presses a button of its own, drags a slider or a pad
+    struct Finger {
+        u32 id = 0;          // the same as long as it stays on the glass
+        f32 x = 0, y = 0;    // pixels
+    };
+    const Finger* fingers = nullptr; // those that are down now
+    u32 fingerCount = 0;
     f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
 struct Viewport {
     f32 x = 0, y = 0, width = 1, height = 1; // pixels
     f32 safe[4] = {}; // pixels a notch, rounded corners or system bars cover at the top, right, bottom, left ("safeArea" nodes keep out)
+    f32 dpi = 96.0f;  // dots an inch, and what kind of machine it is: only "at" lines look at them
+    DeviceClass device = DeviceClass::Desktop;
 };
 
 // One 2D UI rectangle in back buffer pixels (112 bytes, the engine's render::UiQuad and HLSL UiQuad layout)
@@ -297,6 +306,7 @@ public:
     void setPlayer(ScreenId screen, i32 player, const Viewport* part = nullptr);
     const std::vector<Action>& actions() const;
     bool wantsMouse() const;
+    bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
     bool wantsKeyboard() const;
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited

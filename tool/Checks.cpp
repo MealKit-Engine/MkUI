@@ -112,7 +112,7 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
     for (const std::string& set : sets)
         for (const std::string& l : languages)
             for (const Resolution& r : kResolutions)
-                if ((everyResolution && (shapes || !r.shape)) || (r.w == kReferenceW && r.h == kReferenceH)) out.push_back({file, l, set, r.w, r.h});
+                if ((everyResolution && !r.look && (shapes || !r.shape)) || (r.w == kReferenceW && r.h == kReferenceH)) out.push_back({file, l, set, r.w, r.h});
     return out;
 }
 
@@ -140,7 +140,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     m_ui.bind(screen, model.model());
     m_viewport = {0, 0, static_cast<f32>(view.width), static_cast<f32>(view.height)};
     for (const Resolution& r : kResolutions)
-        if (r.w == view.width && r.h == view.height) std::copy(std::begin(r.safe), std::end(r.safe), m_viewport.safe);
+        if (r.w == view.width && r.h == view.height) m_viewport = viewportOf(r);
     // A small board is a template the game draws in the world (a name tag): at its own size, not blown up to the screen, and what
     // hangs over its edge is still on the screen
     const bool inWorld = doc.boardW * 2.0f < kReferenceW && doc.boardH * 2.0f < kReferenceH;

@@ -754,8 +754,7 @@ void App::drawPreview(double dt) {
         input.back = pressed(ImGuiKey_Escape, ImGuiKey_GamepadFaceRight, false);
     }
     const Uint64 begin = SDL_GetTicksNS();
-    Viewport viewport{0, 0, static_cast<f32>(res.w), static_cast<f32>(res.h)};
-    std::copy(std::begin(res.safe), std::end(res.safe), viewport.safe);
+    const Viewport viewport = viewportOf(res);
     m_ui->update(input, viewport, dt);
     if (m_space.on) placeInSpace(res.w, res.h);
     for (const Action& a : m_ui->actions()) {

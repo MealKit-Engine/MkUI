@@ -690,10 +690,10 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const f32 pivotX = n.flipped ? 1.0f - d.pivot[0] : d.pivot[0];
     const bool evenZoom = v.zoom[0] == v.zoom[1];
     if (evenZoom) v.scale *= v.zoom[0];
-    n.turnBy = 0.0f;
+    n.turnBy = n.mapTurn;
     if (!d.turnField.empty()) {
         Value tv;
-        if (resolve(s, n, d.turnField, tv)) n.turnBy = static_cast<f32>(numberOf(tv));
+        if (resolve(s, n, d.turnField, tv)) n.turnBy += static_cast<f32>(numberOf(tv));
         else missingField(s, d.turnField);
     }
     if (!ghost) {
@@ -1158,7 +1158,7 @@ void System::Impl::emitCarried() {
 void System::Impl::arrange(Screen& s) {
     for (int pass = 0; pass < 3; ++pass) {
         layout(s, s.rootW, s.rootH);
-        const bool settled = widthsSettled(s), reach = rowsReach(s);
+        const bool settled = widthsSettled(s) && !std::exchange(s.again, false), reach = rowsReach(s);
         if (settled && reach) break;
         if (!reach && pass < 2) rebuild(s); // new rows need another layout
     }
@@ -1178,7 +1178,7 @@ void System::Impl::prepare(Screen& s) {
     placeOrigin(s);
     const f32 viewportW = s.hasPart ? std::max(1.0f, s.part.width) : viewW, viewportH = s.hasPart ? std::max(1.0f, s.part.height) : viewH;
     const f32* covered = s.hasPart ? s.part.safe : viewSafe;
-    applyShape(s, viewportW / std::max(1.0f, viewportH));
+    applyShape(s, s.hasPart ? ScreenShape::of(viewportW, viewportH, s.part.dpi, s.part.device) : ScreenShape::of(viewportW, viewportH, viewDpi, viewDevice));
     if (s.rebuild) rebuild(s);
     else if (!s.listCounts.empty() && !rebind(s)) rebuild(s, true);
     const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);

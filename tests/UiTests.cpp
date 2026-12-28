@@ -1801,6 +1801,9 @@ void testNumbers() {
               doc.nodes[1].cellRow == 65535, "huge numbers stay in range");
 }
 
+struct Bench;
+std::string textsOf(Bench& b, const char* only = nullptr);
+
 struct Bench {
     struct PromptHost : MemoryHost {
         bool pad = false;
@@ -1886,6 +1889,263 @@ void testSafeArea() {
     b.ui.setSafeMargin(0.05f);
     b.frame();
     check(near(b.box("corner").x, 1000 - 50 - 100) && near(b.box("corner").y, 500 - 25 - 50), "a TV margin on every side, the larger of the two counts");
+}
+
+// "aspectRatio", conditions on the display, slots with names
+void testShapes() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame wide\n    size 320 10\n    aspectRatio 16 9\n  end\n"
+           "  frame col\n    pos 0 200\n    size 160 hug\n    layout column\n    frame card\n      size fill hug\n      aspectRatio 2\n    end\n    frame after\n      size 10 10\n    end\n  end\n"
+           "  frame row\n    pos 200 200\n    size 300 100\n    layout row\n    frame tall\n      size hug fill\n      aspectRatio 1 2\n    end\n    frame rest\n      size fill fill\n    end\n  end\n"
+           "  frame box\n    pos 600 0\n    size 300 100\n    layout column\n    frame inside\n      size fill fill\n      aspectRatio 1\n    end\n  end\n"
+           "  frame line\n    pos 600 200\n    size 210 hug\n    layout row\n    gap 10\n    frame half\n      size fill hug\n      aspectRatio 1\n    end\n    frame half\n      size fill hug\n      aspectRatio 1\n    end\n  end\nend\n");
+    check(near(b.box("wide").h, 180), "aspectRatio: the width gives the height");
+    check(near(b.box("card").h, 80) && near(b.box("after").y, 280) && near(b.box("col").h, 90), "in a column at its width, and what follows moves");
+    check(near(b.box("tall").w, 50) && near(b.box("rest").w, 250), "a hug width comes from the height");
+    check(near(b.box("inside").w, 100) && near(b.box("inside").x, 700), "both fill: as large as fits, in the middle");
+    check(near(b.box("half", 1).h, 100) && near(b.box("line").h, 100), "children sharing a row");
+
+    Bench d;
+    d.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 100 100\n    at width < 600 size 50 50\n    at device phone hidden\n    at dpi >= 200 at landscape radius 9\n    at dpi >= 200 at landscape size 70 70\n  end\nend\n");
+    check(near(d.box("a").w, 100) && d.errors().empty(), "a desktop of 1000 pixels: the plain lines");
+    d.view.width = 500, d.view.height = 250;
+    d.frame();
+    check(near(d.box("a").w, 50), "at width: a narrow window");
+    d.view.width = 1000, d.view.height = 500, d.view.dpi = 192;
+    d.frame();
+    check(near(d.box("a").w, 50), "and as many pixels on a dense display");
+    d.view.width = 2000, d.view.height = 1000, d.view.dpi = 240;
+    d.frame();
+    check(near(d.box("a").w, 70), "two conditions: both hold");
+    d.view.width = 1000, d.view.height = 2000;
+    d.frame();
+    check(near(d.box("a").w, 50), "one of them doesn't");
+    d.view.device = mkui::DeviceClass::Phone;
+    d.frame();
+    check(!d.box("a").visible, "at device");
+    mkui::Document doc;
+    MemoryHost host;
+    mkui::parseDocument("board t 10 10\n  frame a\n    at device toaster hidden\n    at width hidden\n    at portrait at hidden\n    at height >= 5 hidden\n    aspectRatio 0\n  end\nend\n", "t", doc, host);
+    check(doc.errors.size() == 4, "conditions that aren't known are reported");
+}
+
+void testNamedSlots() {
+    MemoryHost host;
+    host.files["ui/card.ui"] = "@format ui 1\nboard card 200 200\n  layout column\n  frame head\n    slot head\n    size fill hug\n    layout row\n    frame mark\n      size 10 10\n    end\n  end\n  frame body\n    slot\n    size fill hug\n    layout column\n  end\n"
+                               "  frame foot\n    slot foot\n    size fill hug\n    layout row\n  end\n  frame last\n    size 5 5\n  end\nend\n";
+    host.files["ui/outer.ui"] = "@format ui 1\nboard outer 200 200\n  use inner ui/card.ui\n    frame line\n      into head\n      size 7 7\n      slot\n    end\n  end\nend\n";
+    host.files["ui/s.ui"] = "@format ui 1\nboard t 1000 500\n  use c ui/card.ui\n    frame ok\n      into foot\n      size 20 20\n      frame okText\n        size 4 4\n      end\n    end\n    frame words\n      size 30 30\n    end\n"
+                            "    frame title\n      into head\n      size 40 40\n      frame titleText\n        size 4 4\n      end\n    end\n    frame cancel\n      into foot\n      size 20 20\n    end\n  end\n  use o ui/outer.ui\n    frame deep\n      size 3 3\n    end\n  end\nend\n";
+    mkui::Document doc;
+    check(mkui::loadDocument("ui/s.ui", doc, host, nullptr) && doc.errors.empty(), "named slots load");
+    const auto parentOf = [&](const char* name) -> std::string {
+        for (const mkui::Node& n : doc.nodes)
+            if (n.name == name) return n.parent < 0 ? "" : doc.nodes[static_cast<size_t>(n.parent)].name;
+        return "?";
+    };
+    check(parentOf("ok") == "foot" && parentOf("cancel") == "foot" && parentOf("words") == "body" && parentOf("title") == "head", "each goes to the slot it names");
+    check(parentOf("okText") == "ok" && parentOf("titleText") == "title" && parentOf("mark") == "head" && parentOf("last") == "c", "what is in them comes along, the rest stays");
+    check(parentOf("line") == "head" && parentOf("deep") == "line", "a component gives a slot of its own on");
+    bool sane = true;
+    for (size_t i = 1; i < doc.nodes.size(); ++i) {
+        const mkui::Node& n = doc.nodes[i];
+        sane &= n.parent >= 0 && n.parent < static_cast<int>(i) && n.depth == doc.nodes[static_cast<size_t>(n.parent)].depth + 1 && doc.nodes[static_cast<size_t>(n.parent)].end >= n.end;
+    }
+    check(sane, "the order and the depths fit");
+    host.files["ui/b.ui"] = "@format ui 1\nboard t 10 10\n  use c ui/card.ui\n    frame a\n      into nowhere\n    end\n  end\n  frame d\n    into head\n  end\nend\n";
+    mkui::Document bad;
+    mkui::loadDocument("ui/b.ui", bad, host, nullptr);
+    check(bad.errors.size() == 2 && bad.errors[0].find("no slot 'nowhere'") != std::string::npos, "an unknown slot, and \"into\" outside a use");
+}
+
+// A tree that folds, a column that is resized
+void testFolding() {
+    Bench b;
+    auto& rows = b.vm.list("rows");
+    const auto fill = [&](std::initializer_list<std::pair<const char*, int>> all) {
+        rows.clear();
+        rows.resize(all.size());
+        size_t i = 0;
+        for (const auto& [name, depth] : all) rows[i].set("name", name), rows[i++].set("depth", depth);
+    };
+    fill({{"a", 0}, {"a1", 1}, {"a11", 2}, {"a2", 1}, {"b", 0}, {"c", 0}, {"c1", 1}});
+    const std::string head = "@format ui 1\nboard t 1000 500\n  navigation\n  frame tree\n    size 600 hug\n    layout column\n    list rows\n    rowKey name\n",
+                      row = "    frame row\n      size fill 30\n      layout row\n      button pick\n      indent depth 20\n      frame arrow\n        size 30 30\n        folds\n        visible {row.parent}\n        when {row.folded} opacity 0.5\n      end\n"
+                            "      text name\n        content {name}\n      end\n    end\n  end\nend\n";
+    b.open(head + "    foldBy depth\n" + row);
+    check(b.errors().empty() && textsOf(b, "name") == "a a1 a11 a2 b c c1 ", "foldBy: everything shows at first");
+    check(b.box("arrow", 0).visible && b.box("arrow", 1).visible && !b.box("arrow", 2).visible && !b.box("arrow", 4).visible, "row.parent: only rows with rows of their own");
+    b.mouse(10, 10, true, true);
+    b.mouse(10, 10, false);
+    b.frame();
+    check(textsOf(b, "name") == "a b c c1 ", "a press folds what belongs to the row");
+    fill({{"z", 0}, {"a", 0}, {"a1", 1}, {"c", 0}, {"c1", 1}});
+    b.ui.bind(b.screen, b.vm.model());
+    b.frame();
+    check(textsOf(b, "name") == "z a c c1 ", "by its rowKey it stays folded when the array changes");
+    b.in.mouse = false, b.in.navigation = true;
+    b.in.right = true, b.frame(), b.frame(); // the focus is still on the arrow that was pressed
+    check(textsOf(b, "name") == "z a a1 c c1 ", "right on a folded row shows its rows");
+    b.in.left = true, b.frame(), b.frame();
+    check(textsOf(b, "name") == "z a c c1 ", "left folds them");
+
+    Bench closed;
+    std::swap(closed.vm, b.vm);
+    closed.open(head + "    foldBy depth closed\n" + row);
+    check(textsOf(closed, "name") == "z a c ", "foldBy ... closed");
+    Bench bad;
+    std::swap(bad.vm, closed.vm);
+    bad.open(head + "    foldBy depth\n    sort name\n" + row);
+    check(bad.errors().find("no \"sort\"") != std::string::npos, "a sorted tree is reported");
+
+    Bench t;
+    auto& cells = t.vm.list("rows");
+    cells.resize(3);
+    t.vm.set("nameWidth", 0.0f);
+    t.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame head\n    size hug 30\n    layout row\n    frame title\n      size hug 30\n      layout row\n      sameWidth name\n      frame inner\n        size 100 30\n      end\n    end\n    frame grip\n      size 10 30\n      resizes name 40 300 nameWidth\n    end\n  end\n"
+           "  frame table\n    pos 0 40\n    size 600 hug\n    layout column\n    list rows\n    frame row\n      size fill 30\n      layout row\n      frame cell\n        size hug 30\n        layout row\n        sameWidth name\n        frame small\n          size 60 30\n        end\n      end\n      frame next\n        size 10 30\n      end\n    end\n  end\nend\n");
+    check(t.errors().empty() && near(t.box("cell").w, 100), "a column as wide as its widest cell");
+    t.mouse(105, 10, true, true);
+    t.mouse(155, 10, true);
+    check(near(t.box("cell", 2).w, 150) && near(t.box("next", 1).x, 150) && near(t.box("grip").x, 150) && near(t.vm.getFloat("nameWidth"), 150), "dragging the handle widens it, and the field knows");
+    t.mouse(0, 10, true);
+    check(near(t.box("cell").w, 40), "no narrower than it may be, though the text is wider");
+    t.mouse(0, 10, false);
+    check(!t.ui.actions().empty() && !t.ui.actions().back().dragging, "one more action when it is let go");
+    t.vm.set("nameWidth", 220.0f);
+    t.frame();
+    check(near(t.box("cell").w, 220), "a width from the field");
+    t.vm.set("nameWidth", 0.0f);
+    t.frame();
+    check(near(t.box("cell").w, 100), "0: its own again");
+}
+
+// Virtual rows with heights of their own
+void testRowHeights() {
+    Bench b;
+    auto& items = b.vm.list("items");
+    const auto tall = [](size_t i) { return i % 3 == 0; }; // 50 high, the others 20
+    items.resize(900);
+    for (size_t i = 0; i < items.size(); ++i) items[i].set("id", static_cast<int>(i)), items[i].set("big", tall(i));
+    b.open("@format ui 1\nboard t 1000 500\n  frame area\n    size 400 200\n    scroll\n    frame rows\n      size fill hug\n      layout column\n      gap 10\n      list items\n      rowKey id\n      virtual\n      frame row\n        size fill hug\n        layout column\n"
+           "        button pick\n        frame one\n          size 10 20\n        end\n        frame two\n          size 10 30\n          visible {big}\n        end\n      end\n    end\n  end\nend\n");
+    check(b.errors().empty() && b.count("row") < 24, "rows of any height in a virtual column");
+    check(near(b.box("row", 1).y, 60) && near(b.box("row", 3).y, 120) && near(b.box("row", 3).h, 50), "each is as high as it needs");
+    const float all = 300 * 50 + 600 * 20 + 900 * 10 - 10;
+    check(std::fabs(b.box("rows").h - all) < all * 0.1f, "the list is about as tall as all of them");
+    b.in.mouse = true, b.in.mouseX = 100, b.in.mouseY = 100;
+    bool whole = true;
+    for (int i = 0; i < 120; ++i) {
+        b.in.wheel = i < 60 ? -3.0f : 3.0f;
+        b.frame();
+        float lowest = 0;
+        for (const mkui::NodeBox& n : b.ui.boxes(b.screen))
+            if (n.name == "row") lowest = std::max(lowest, n.y + n.h);
+        whole &= lowest >= 199.0f;
+    }
+    check(whole, "scrolled down and up: rows everywhere");
+    b.in.wheel = 0;
+    b.frame();
+    check(near(b.box("row", 0).y, 0) || b.box("row", 0).y < 0, "and back at the start");
+    b.in.wheel = -100;
+    b.frame();
+    b.in.wheel = 0;
+    b.frame();
+    // Five rows more at the front: what is in view stays there
+    const auto clicked = [&] {
+        b.mouse(100, 100, true, true);
+        b.mouse(100, 100, false);
+        return b.ui.actions().empty() ? -1 : b.ui.actions()[0].listIndex;
+    };
+    const int was = clicked();
+    std::vector<mkui::ValueModel> more(905);
+    for (size_t i = 0; i < more.size(); ++i) more[i].set("id", static_cast<int>(i) - 5), more[i].set("big", i >= 5 && tall(i - 5));
+    items = std::move(more);
+    b.ui.bind(b.screen, b.vm.model());
+    b.frame();
+    b.frame();
+    check(was > 100 && clicked() == was + 5, "rows added in front don't move the view");
+}
+
+void testMap() {
+    Bench b;
+    auto& foes = b.vm.list("foes");
+    foes.resize(3);
+    const float at[3][2] = {{110, 200}, {100, 230}, {400, 200}};
+    for (size_t i = 0; i < 3; ++i) foes[i].set("x", at[i][0]), foes[i].set("y", at[i][1]);
+    b.vm.set("px", 100.0f), b.vm.set("py", 200.0f), b.vm.set("zoom", 2.0f), b.vm.set("heading", 0.0f);
+    b.open("@format ui 1\nboard t 1000 500\n  frame map\n    size 200 200\n    clip\n    layout map px py zoom turn heading\n    frame ground\n      mapAt 100 200\n      mapSize 50 40\n      fill #00FF00\n    end\n    frame me\n      pos 95 95\n      size 10 10\n    end\n"
+           "    frame flag\n      size 10 10\n      mapAt 100 1000 edgeCircle\n    end\n  end\n  frame foes\n    size 200 200\n    list foes\n    layout map px py zoom turn heading\n    frame foe\n      size 10 10\n      mapAt x y edge\n    end\n  end\nend\n");
+    check(b.errors().empty() && near(b.box("foe", 0).x, 115) && near(b.box("foe", 0).y, 95), "10 to the east at 2 units each, around its middle");
+    check(near(b.box("foe", 1).y, 155) && near(b.box("foe", 2).x, 190), "one far away stays at the edge");
+    check(near(b.box("ground").w, 100) && near(b.box("ground").h, 80) && near(b.box("ground").x, 50), "mapSize: as large as in the world");
+    check(near(b.box("me").x, 95) && near(b.box("flag").y, 190), "a child without mapAt lies where it lies");
+    b.vm.set("heading", 90.0f);
+    b.frame();
+    check(near(b.box("foe", 0).x, 95) && near(b.box("foe", 0).y, 115), "a quarter turn: east is down");
+    bool turned = false;
+    for (const mkui::Quad& q : b.ui.render()) turned |= q.color0 == 0xFF00FF00u && near(q.rotation, 1.5707963f);
+    check(turned, "the ground turns with it");
+    Bench bad;
+    bad.open("@format ui 1\nboard t 100 100\n  frame a\n    mapAt 1 2\n  end\nend\n");
+    check(bad.errors().find("layout map") != std::string::npos, "mapAt outside a map is reported");
+}
+
+void testFocusGroups() {
+    Bench b;
+    const auto button = [](const char* name, int x, int y) {
+        return std::string("    frame ") + name + "\n      pos " + std::to_string(x) + " " + std::to_string(y) + "\n      size 40 40\n      button " + name + "\n    end\n";
+    };
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  firstFocus l1\n  frame left\n    size 100 300\n    focusGroup\n" + button("l1", 0, 0) + button("l2", 0, 100) + button("l3", 0, 200) +
+           "  end\n  frame right\n    pos 300 0\n    size 100 300\n    focusGroup\n" + button("r1", 0, 0) + button("r2", 0, 100) + "  end\n  frame below\n    pos 0 400\n    size 500 100\n" + button("under", 100, 0) + "  end\nend\n");
+    b.in.navigation = true;
+    const auto focus = [&] { return b.ui.info(b.screen).focus; };
+    b.in.down = true, b.frame();
+    b.in.down = true, b.frame();
+    b.in.down = true, b.frame();
+    check(focus() == "l3", "down the first group");
+    b.in.right = true, b.frame();
+    b.in.up = true, b.frame();
+    check(focus() == "r1", "over to the other one");
+    b.in.left = true, b.frame();
+    check(focus() == "l3", "back to where the focus was, not to the nearest");
+    b.in.right = true, b.frame();
+    check(focus() == "r1", "there too");
+    b.in.tab = 1, b.frame(), b.in.tab = 0;
+    check(focus() == "under", "Tab passes a group as one");
+    b.in.tab = 1, b.frame(), b.in.tab = 0;
+    check(focus() == "l3", "and comes back to its last one");
+}
+
+void testFingers() {
+    Bench b;
+    b.vm.set("a", 0.0f), b.vm.set("b", 0.0f);
+    b.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 200 40\n    slider a 0 100 0\n  end\n  frame b\n    pos 0 100\n    size 200 40\n    slider b 0 100 0\n  end\n  frame fire\n    pos 500 0\n    size 100 100\n    button fire\n    on pressed opacity 0.5\n    transition 0\n    fill #FF0000\n  end\nend\n");
+    b.in.touch = true;
+    b.mouse(50, 20, true, true);
+    mkui::FrameInput::Finger fingers[2] = {{7, 100, 120}, {9, 550, 50}};
+    b.in.fingers = fingers, b.in.fingerCount = 2;
+    b.frame();
+    fingers[0].x = 150;
+    b.mouse(20, 20, true);
+    check(near(b.vm.getFloat("a"), 10) && near(b.vm.getFloat("b"), 75), "two sliders at once");
+    bool held = false;
+    for (const mkui::Quad& q : b.ui.render()) held |= (q.color0 & 0xFFFFFF) == 0xFF && (q.color0 >> 24) < 200;
+    check(held && b.ui.wantsFinger(9) && !b.ui.wantsFinger(3), "a third finger holds a button down");
+    b.in.fingerCount = 1;
+    b.frame();
+    bool fired = false;
+    for (const mkui::Action& a : b.ui.actions()) fired |= a.name == "fire";
+    check(fired && b.ui.wantsFinger(7) && !b.ui.wantsFinger(9), "lifted: it is pressed");
+    fingers[0] = {8, 550, 50};
+    b.frame();
+    fingers[0].x = 900;
+    b.frame();
+    b.in.fingerCount = 0;
+    b.frame();
+    fired = false;
+    for (const mkui::Action& a : b.ui.actions()) fired |= a.name == "fire";
+    check(!fired, "slid off it: nothing");
 }
 
 void testAtLines() {
@@ -3079,7 +3339,7 @@ void testLocale() {
 }
 
 // "name:text name:text ...": what the texts of the open screen show, from the first to the last
-std::string textsOf(Bench& b, const char* only = nullptr) {
+std::string textsOf(Bench& b, const char* only) {
     std::map<std::string, int> seen;
     std::string out;
     for (const mkui::NodeBox& n : b.ui.boxes(b.screen)) {
@@ -3638,6 +3898,13 @@ int main() {
     testInspect();
     testPanels();
     testTags();
+    testShapes();
+    testNamedSlots();
+    testFolding();
+    testRowHeights();
+    testMap();
+    testFocusGroups();
+    testFingers();
     testAccessTree();
     testMirrored();
     testTextScale();

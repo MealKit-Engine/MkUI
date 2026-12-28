@@ -59,18 +59,14 @@ bool App::boxOf(const Path& path, NodeBox& out) const {
 
 SourceItem* App::atLine(SourceNode& node, const char* key, std::string* value, std::string* head) const {
     const Resolution& res = kResolutions[m_resolution];
-    const f32 aspect = static_cast<f32>(res.w) / static_cast<f32>(res.h);
+    const ScreenShape shape = shapeOf(res);
     SourceItem* found = nullptr; // the last one wins
     for (SourceItem& item : node.items) {
         const std::vector<std::string> w = item.child < 0 ? words(item.line) : std::vector<std::string>{};
         if (w.size() < 3 || w[0] != "at") continue;
-        size_t from = 2;
-        bool holds = w[1] == "portrait" ? aspect < 1.0f : w[1] == "landscape" ? aspect >= 1.0f : w[1] == "ultrawide" ? aspect >= 2.3f : false;
-        if (float v = 0; w[1] == "aspect" && w.size() > 4 && isNumber(w[3], v)) {
-            from = 4;
-            holds = w[2] == "<" ? aspect < v : w[2] == "<=" ? aspect <= v : w[2] == ">" ? aspect > v : w[2] == ">=" ? aspect >= v : false;
-        }
-        if (!holds || w[from] != key) continue;
+        AtRule rule;
+        const size_t from = readAt(item.line, rule);
+        if (!from || from >= w.size() || !rule.holds(shape) || w[from] != key) continue;
         found = &item;
         std::string first, rest;
         for (size_t i = 0; i <= from; ++i) first += (i ? " " : "") + w[i];
@@ -92,7 +88,8 @@ bool App::designPos(const Path& path, float pos[2]) const {
     const int node = docNode(path);
     if (!n || path.empty() || node < 0) return false;
     const Node& d = m_doc.nodes[static_cast<size_t>(node)];
-    if (d.parent < 0 || (m_doc.nodes[static_cast<size_t>(d.parent)].layout != LayoutKind::None && !d.absolute)) return false;
+    const LayoutKind around = d.parent < 0 ? LayoutKind::None : m_doc.nodes[static_cast<size_t>(d.parent)].layout;
+    if (d.parent < 0 || (around != LayoutKind::None && !d.absolute && !(around == LayoutKind::Map && d.mapX.empty()))) return false;
     pos[0] = pos[1] = 0.0f; // without a line
     std::string value;
     if (!atLine(const_cast<SourceNode&>(*n), "pos", &value) && !getStyledProperty(*n, "pos", m_doc, m_theme, value)) return true;

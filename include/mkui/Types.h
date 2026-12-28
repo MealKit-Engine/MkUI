@@ -26,4 +26,7 @@ constexpr u32 rgba(u8 r, u8 g, u8 b, u8 a = 255) {
 enum class BlendMode : u8 { Normal, Invert, Add, Multiply, Screen };
 inline constexpr const char* kBlendNames[] = {"normal", "invert", "add", "multiply", "screen"};
 
+// What kind of machine shows the screen (Viewport::device)
+enum class DeviceClass : u8 { Desktop, Phone, Tablet, Handheld, Tv, Headset };
+
 } // namespace mkui

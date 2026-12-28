@@ -11,7 +11,7 @@ namespace {
 
 void addField(std::vector<App::FakeField>& out, std::string path, const std::string& list, ValueKind kind, bool image = false) {
     if (!path.empty() && path[0] == '!') path.erase(0, 1);
-    if (path.empty() || path == "option" || path == "tooltip" || path == "typeKey" || path.rfind("machine.", 0) == 0) return;
+    if (path.empty() || path == "option" || path == "tooltip" || path == "typeKey" || path == "row.folded" || path == "row.parent" || path.rfind("machine.", 0) == 0) return;
     for (App::FakeField& f : out)
         if (f.path == path && f.list == list) {
             if (f.kind == ValueKind::String && kind != ValueKind::String) f.kind = kind; // a widget or binding says more than a text
@@ -19,6 +19,11 @@ void addField(std::vector<App::FakeField>& out, std::string path, const std::str
             return;
         }
     out.push_back({path, list, kind, image});
+}
+
+void blankField(std::vector<App::FakeField>& out, const std::string& path, const std::string& list) { // starts empty: 0
+    for (App::FakeField& f : out)
+        if (f.path == path && f.list == list) f.blank = true;
 }
 
 void textFields(std::vector<App::FakeField>& out, const std::string& text, const std::string& list) {
@@ -126,6 +131,9 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
         if (!own(n.pageField)) addField(fields, n.pageField, list, ValueKind::Float);
         for (const std::string& part : n.hsv)
             if (float unused = 0; !isNumber(part, unused) && !own(part)) addField(fields, part, list, ValueKind::Float);
+        for (const std::string* part : {&n.map[0], &n.map[1], &n.map[2], &n.map[3], &n.mapX, &n.mapY})
+            if (float unused = 0; !isNumber(*part, unused) && !own(*part)) addField(fields, *part, list, ValueKind::Float);
+        if (n.widget == WidgetKind::Sizer && !own(n.field)) addField(fields, n.field, list, ValueKind::Float), blankField(fields, n.field, list);
         switch (n.widget) {
         case WidgetKind::Radio:
             if (n.pickRow && !own(n.field)) addField(fields, n.field, list, ValueKind::Int);
@@ -152,13 +160,13 @@ std::vector<App::FakeField> fieldsOf(const Document& doc, Host& host) {
             for (const std::string* f : {&view.sortField, &view.sameField, &view.searchField}) {
                 if (f->empty() || own(*f)) continue;
                 addField(fields, *f, list, ValueKind::String);
-                for (App::FakeField& g : fields)
-                    if (g.path == *f && g.list == list) g.blank = true;
+                blankField(fields, *f, list);
             }
             if (!own(view.sortDownField)) addField(fields, view.sortDownField, list, ValueKind::Bool);
             for (const ListView::Sort& by : view.sort) addField(fields, by.field, rows, ValueKind::String);
             for (const std::string& f : view.searchIn) addField(fields, f, rows, ValueKind::String);
             for (const std::string* f : {&view.sameRow, &view.group, &view.rowKey}) addField(fields, *f, rows, ValueKind::String);
+            addField(fields, view.foldField, rows, ValueKind::Int);
             for (const WhenRule& w : view.filters)
                 if (!own(w.field)) addField(fields, w.field, rows, w.cmp == Cmp::Truthy || w.kind == WhenValue::Bool ? ValueKind::Bool : w.kind == WhenValue::String ? ValueKind::String : ValueKind::Float);
         }
