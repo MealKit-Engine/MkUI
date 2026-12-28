@@ -270,6 +270,8 @@ void App::drawGallery() {
                     n.kind = "use", n.name = utf8Of(pathOf(f).stem()), n.args = f;
                     insertNode(std::move(n));
                 }
+                ImGui::Separator();
+                m_assetRename.menuItems(m_project, f, iconFont);
                 ImGui::EndPopup();
             }
             if (ImGui::IsRectVisible(at, ImVec2(at.x + card.x, at.y + card.y))) {

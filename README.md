@@ -329,6 +329,7 @@ to measure text size and contrast and to compare a screen with an earlier pictur
 `tool/` builds the **MkUI** program (SDL3 + Dear ImGui), which edits a project's `assets/ui/*.ui` without an engine: the
 files the game reads as they are.
 
+- Right-click a screen in **Files** or **Screens** for **Where it is used** and **Rename or move**: every place in the project that names it, also in game code, changes with it. **Edit > Undo asset rename** takes the newest rename back.
 - **Files** lists `assets/ui` (and its subfolders); **Source** is the text with comments, **Tree** and **Properties** edit
   nodes and property lines through `mkui/Source.h`, so comments and order stay. Unsaved edits show in the preview at once.
   Properties has rows for the common settings above the raw lines: position, width/height as fixed / fit content / fill,
@@ -438,6 +439,9 @@ MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file 
 MkUI --convert [--dry-run] --project <project folder>   # no window: writes older `.ui` files, the modules' too, in today's version of the format (`include/mkui/Format.h`); exit 1 when one can't be read
 MkUI --write <ui/x.ui> --from <text file> --project <folder> [--base <text file>] [--dry-run]   # no window: the whole new text of that file under assets, checked first; prints the difference, exit 1 when it brings in a mistake (MealKit-Contract docs/CONTRACT.md "Writing asset files")
 MkUI --undo-write <ui/x.ui> --project <folder> [--dry-run]   # takes back the newest --write of that file, unless it was changed since
+MkUI --uses <asset> --project <folder>   # no window: every place in the project that names the asset (a path under assets, or a folder of them)
+MkUI --rename-asset <asset> --to <path> --project <folder> [--dry-run] [--anyway]   # renames or moves it and changes all these places, all or nothing
+MkUI --undo-rename --project <folder> [--dry-run]   # takes the newest rename back, unless one of its files was changed since
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures
