@@ -608,13 +608,17 @@ void System::Impl::emitLeaving(Screen& s, i32 index, const f32 clip[4], f32 opac
             q.flags &= ~(kMaxMasks << kQuadMaskShift);
             numbers[i + 1] = addMask(q, around, index);
         }
+        u32 inside = 0; // a layer fades as a whole
         for (Quad q : l.quads) {
             q.rect[0] += dx, q.rect[1] += dy;
+            const bool layer = (q.flags & kQuadKinds) == kQuadLayer;
+            if (layer && (q.flags & kQuadLayerEnd)) --inside;
             for (int i = 0; i < 4; ++i) q.clip[i] = i < 2 ? std::max(q.clip[i] + (i ? y : x), clip[i]) : std::min(q.clip[i] + (i == 3 ? y : x), clip[i]);
-            const f32 left = (1.0f - t) * opacity;
+            const f32 left = inside ? 1.0f : (1.0f - t) * opacity;
             q.color0 = withAlpha(q.color0, left), q.color1 = withAlpha(q.color1, left), q.strokeColor = withAlpha(q.strokeColor, left);
             q.flags = (q.flags & ~(kMaxMasks << kQuadMaskShift)) | (numbers[quadMask(q.flags)] << kQuadMaskShift);
             quads.push_back(q);
+            if (layer && !(q.flags & kQuadLayerEnd)) ++inside;
         }
     }
     quadBoxes.resize(quads.size(), static_cast<u32>(index));

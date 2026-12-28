@@ -40,16 +40,33 @@ void sample(const u8* atlas, f32 u, f32 v, f32 out[Channels]) {
     }
 }
 
+// A page of an atlas, and what its u coordinates have too much
+template <int Channels>
+struct Page {
+    const u8* pixels = nullptr;
+    f32 first = 0.0f;
+    Page(const u8* atlas, u32 pages, const Quad& q) {
+        const u32 page = atlasPage(q);
+        if (!atlas || page >= pages) return;
+        pixels = atlas + static_cast<size_t>(page) * kAtlasSize * kAtlasSize * Channels;
+        first = static_cast<f32>(page);
+    }
+    void sample(f32 u, f32 v, f32 out[Channels]) const {
+        if (pixels) mkui::sample<Channels>(pixels, u - first, v, out);
+    }
+};
+
 // PSMain of mkui_quad.hlsl; x, y: pixels from the box center before rotation
 struct Shader {
     const Quad& q;
-    const AtlasPixels& atlases;
+    Page<1> glyphs;
+    Page<4> images;
     u32 kind, paint;
     f32 hx, hy;
     Color c0, c1, stroke;
 
     Shader(const Quad& quad, const AtlasPixels& a)
-        : q(quad), atlases(a), kind(quad.flags & kQuadKinds), paint((quad.flags >> 4) & 3), hx(quad.rect[2] * 0.5f), hy(quad.rect[3] * 0.5f),
+        : q(quad), glyphs(a.glyphs, a.glyphPages, quad), images(a.images, a.imagePages, quad), kind(quad.flags & kQuadKinds), paint((quad.flags >> 4) & 3), hx(quad.rect[2] * 0.5f), hy(quad.rect[3] * 0.5f),
           c0(unpack(quad.color0)), c1(unpack(quad.color1)), stroke(unpack(quad.strokeColor)) {}
 
     f32 distance(f32 x, f32 y) const {
@@ -66,7 +83,7 @@ struct Shader {
     // How far inside the glyph's edge, in screen pixels. Never past its box in the atlas: the next glyph is there
     f32 inside(f32 u, f32 v) const {
         f32 s = 0.0f;
-        if (atlases.glyphs) sample<1>(atlases.glyphs, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), &s);
+        glyphs.sample(mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), &s);
         return (s - 0.5f) * q.sdfScale;
     }
     Color at(f32 x, f32 y) const {
@@ -89,7 +106,7 @@ struct Shader {
         if (kind == kQuadImage) {
             const Color tint = paint == 1 ? mix(c0, stroke, along(u, v)) : c0;
             f32 t[4] = {};
-            if (atlases.images) sample<4>(atlases.images, mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), t);
+            images.sample(mix(q.uv[0], q.uv[2], saturate(u)), mix(q.uv[1], q.uv[3], saturate(v)), t);
             fill = {mix(t[0] * tint.r, c1.r, c1.a), mix(t[1] * tint.g, c1.g, c1.a), mix(t[2] * tint.b, c1.b, c1.a), t[3] * tint.a};
         } else if (paint == 1) fill = mix(c0, c1, along(u, v));
         else if (paint == 2) {
@@ -141,7 +158,7 @@ struct Masks {
             } else if (kind == kMaskPicture) {
                 f32 t[4] = {};
                 const f32 u = saturate((x + o.hx) / std::max(o.q->rect[2], 1e-3f)), v = saturate((y + o.hy) / std::max(o.q->rect[3], 1e-3f));
-                if (atlases.images) sample<4>(atlases.images, mix(o.q->uv[0], o.q->uv[2], u), mix(o.q->uv[1], o.q->uv[3], v), t);
+                Page<4>(atlases.images, atlases.imagePages, *o.q).sample(mix(o.q->uv[0], o.q->uv[2], u), mix(o.q->uv[1], o.q->uv[3], v), t);
                 out *= t[3];
             }
         }
@@ -225,20 +242,34 @@ void flatten(Canvas& canvas, u32 behind) {
 
 namespace {
 
+// A part of a canvas, blurred. The canvas ends somewhere: what is beyond doesn't count
+struct Blurred {
+    int x0, y0;
+    u32 w, h;
+    std::vector<f32> parts[4], weight;
+
+    Blurred(const Canvas& canvas, int left, int top, int right, int bottom, f32 radius) {
+        const int reach = static_cast<int>(std::ceil(std::min(radius, 1e6f)));
+        x0 = std::max(left - reach, 0), y0 = std::max(top - reach, 0);
+        w = static_cast<u32>(std::min(right + reach, static_cast<int>(canvas.width)) - x0), h = static_cast<u32>(std::min(bottom + reach, static_cast<int>(canvas.height)) - y0);
+        weight.assign(static_cast<size_t>(w) * h, 1.0f);
+        for (size_t c = 0; c < 4; ++c) {
+            parts[c].resize(weight.size());
+            for (u32 y = 0; y < h; ++y)
+                for (u32 x = 0; x < w; ++x) parts[c][static_cast<size_t>(y) * w + x] = static_cast<f32>(canvas.at(static_cast<u32>(x0) + x, static_cast<u32>(y0) + y)[c]);
+            blurCoverage(parts[c], w, h, radius);
+        }
+        blurCoverage(weight, w, h, radius);
+    }
+    f32 at(int x, int y, size_t c) const {
+        const size_t i = static_cast<size_t>(y - y0) * w + static_cast<size_t>(x - x0);
+        return parts[c][i] / std::max(weight[i], 1e-4f);
+    }
+};
+
 // kQuadBackdrop: the canvas so far, blurred, in the quad's box
 void drawBackdrop(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const Area& area, const std::vector<Quad>* quads) {
-    const int reach = static_cast<int>(std::ceil(std::min(q.softness, 1e6f)));
-    const int x0 = std::max(area.x0 - reach, 0), y0 = std::max(area.y0 - reach, 0);
-    const int x1 = std::min(area.x1 + reach, static_cast<int>(canvas.width)), y1 = std::min(area.y1 + reach, static_cast<int>(canvas.height));
-    const u32 w = static_cast<u32>(x1 - x0), h = static_cast<u32>(y1 - y0);
-    std::vector<f32> parts[4], weight(static_cast<size_t>(w) * h, 1.0f); // the canvas ends somewhere: what is beyond doesn't count
-    for (size_t c = 0; c < 4; ++c) {
-        parts[c].resize(weight.size());
-        for (u32 y = 0; y < h; ++y)
-            for (u32 x = 0; x < w; ++x) parts[c][static_cast<size_t>(y) * w + x] = static_cast<f32>(canvas.at(static_cast<u32>(x0) + x, static_cast<u32>(y0) + y)[c]);
-        blurCoverage(parts[c], w, h, q.softness);
-    }
-    blurCoverage(weight, w, h, q.softness);
+    const Blurred blurred(canvas, area.x0, area.y0, area.x1, area.y1, q.softness);
     const Shader shader(q, atlases);
     const Masks masks(q, atlases, quads);
     for (int y = area.y0; y < area.y1; ++y)
@@ -248,16 +279,32 @@ void drawBackdrop(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, con
             f32 share = saturate(0.5f - shader.distance(lx, ly)) * shader.c1.a;
             if (masks.count) share *= masks.at(static_cast<f32>(x) + 0.5f, static_cast<f32>(y) + 0.5f);
             if (share <= 0.0f) continue;
-            const size_t i = static_cast<size_t>(y - y0) * w + static_cast<size_t>(x - x0);
             u8* p = &canvas.pixels[(static_cast<size_t>(y) * canvas.width + static_cast<size_t>(x)) * 4];
-            for (size_t c = 0; c < 4; ++c) p[c] = toByte(mix(static_cast<f32>(p[c]), parts[c][i] / std::max(weight[i], 1e-4f), share));
+            for (size_t c = 0; c < 4; ++c) p[c] = toByte(mix(static_cast<f32>(p[c]), blurred.at(x, y, c), share));
+        }
+}
+
+// The end of a kQuadLayer: the layer, blurred, over the canvas around it
+void drawLayer(const Quad& q, const AtlasPixels& atlases, const Canvas& layer, Canvas& canvas, const std::vector<Quad>& quads) {
+    Quad box = q;
+    box.softness = 0.0f, box.flags &= ~kQuadShearMask;
+    const Area area(box, canvas);
+    if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
+    const Blurred blurred(layer, area.x0, area.y0, area.x1, area.y1, q.softness);
+    const Masks masks(q, atlases, &quads);
+    const f32 share = unpack(q.color1).a / 255.0f; // the blurred parts are bytes
+    for (int y = area.y0; y < area.y1; ++y)
+        for (int x = area.x0; x < area.x1; ++x) {
+            const f32 k = share * (masks.count ? masks.at(static_cast<f32>(x) + 0.5f, static_cast<f32>(y) + 0.5f) : 1.0f);
+            blend(&canvas.pixels[(static_cast<size_t>(y) * canvas.width + static_cast<size_t>(x)) * 4],
+                  {blurred.at(x, y, 0) * k, blurred.at(x, y, 1) * k, blurred.at(x, y, 2) * k, blurred.at(x, y, 3) * k}, quadBlend(q.flags));
         }
 }
 
 } // namespace
 
 void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const std::vector<Quad>* quads) {
-    if ((q.flags & kQuadKinds) == kQuadMask) return;
+    if (const u32 kind = q.flags & kQuadKinds; kind == kQuadMask || kind == kQuadLayer) return;
     const Area area(q, canvas);
     if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
     if ((q.flags & kQuadKinds) == kQuadBackdrop) return drawBackdrop(q, atlases, canvas, area, quads);
@@ -296,8 +343,30 @@ void drawQuad(const Quad& q, const AtlasPixels& atlases, Canvas& canvas, const s
     }
 }
 
+void blur(Canvas& canvas, f32 radius) {
+    if (!canvas.width || !canvas.height) return;
+    const int w = static_cast<int>(canvas.width), h = static_cast<int>(canvas.height);
+    const Blurred blurred(canvas, 0, 0, w, h, radius);
+    u8* p = canvas.pixels.data();
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (size_t c = 0; c < 4; ++c) *p++ = toByte(blurred.at(x, y, c));
+}
+
 void drawQuads(const std::vector<Quad>& quads, const AtlasPixels& atlases, Canvas& canvas) {
-    for (const Quad& q : quads) drawQuad(q, atlases, canvas, &quads);
+    std::vector<Canvas> layers;
+    size_t depth = 0;
+    for (const Quad& q : quads) {
+        if ((q.flags & kQuadKinds) != kQuadLayer) {
+            drawQuad(q, atlases, depth ? layers[depth - 1] : canvas, &quads);
+        } else if (!(q.flags & kQuadLayerEnd)) {
+            if (layers.size() <= depth) layers.emplace_back();
+            layers[depth++].clear(canvas.width, canvas.height);
+        } else if (depth) {
+            --depth;
+            drawLayer(q, atlases, layers[depth], depth ? layers[depth - 1] : canvas, quads);
+        }
+    }
 }
 
 Quad scaledQuad(Quad q, f32 factor) {

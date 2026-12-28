@@ -34,10 +34,11 @@ struct Builder {
     f32 halfW, halfH, sinR, cosR, shear;
     u32 segments; // points per corner arc minus one
     bool textured;
+    f32 page; // of its atlas
     f32 ringX[4 * 13], ringY[4 * 13];
     u32 ringCount = 0;
 
-    Builder(const Quad& quad, DrawList& list, bool tex) : q(quad), out(list), textured(tex) {
+    Builder(const Quad& quad, DrawList& list, bool tex) : q(quad), out(list), textured(tex), page(tex ? static_cast<f32>(atlasPage(quad)) : 0.0f) {
         halfW = q.rect[2] * 0.5f;
         halfH = q.rect[3] * 0.5f;
         sinR = std::sin(q.rotation);
@@ -104,7 +105,7 @@ struct Builder {
         v.y = q.rect[1] + halfH + px * sinR + ly * cosR;
         if (textured) {
             const f32 bx = (lx + halfW) / std::max(q.rect[2], 1e-3f), by = (ly + halfH) / std::max(q.rect[3], 1e-3f);
-            v.u = q.uv[0] + (q.uv[2] - q.uv[0]) * bx;
+            v.u = q.uv[0] - page + (q.uv[2] - q.uv[0]) * bx;
             v.v = q.uv[1] + (q.uv[3] - q.uv[1]) * by;
         } else {
             v.u = v.v = 0.0f;
@@ -274,9 +275,10 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         const Quad& q = quads[i];
         if (q.rect[2] <= 0.0f || q.rect[3] <= 0.0f) continue;
         const u32 kind = q.flags & kQuadKinds;
-        if (kind == kQuadMask || kind == kQuadBackdrop) continue;
+        if (kind == kQuadMask || kind == kQuadBackdrop || kind == kQuadLayer) continue;
         const DrawTexture texture = kind == kQuadGlyph ? DrawTexture::Glyphs : kind == kQuadImage ? DrawTexture::Images : DrawTexture::None;
         const BlendMode blend = quadBlend(q.flags);
+        const u32 page = texture == DrawTexture::None ? 0u : atlasPage(q);
         const u32 firstIndex = static_cast<u32>(out.indices.size());
         Builder(q, out, texture != DrawTexture::None).build();
         u32 mask = quadMask(q.flags);
@@ -288,13 +290,14 @@ void tessellate(const Quad* quads, size_t count, DrawList& out) {
         if (added == 0) continue;
         if (!out.commands.empty()) {
             DrawCommand& last = out.commands.back();
-            if (last.texture == texture && last.blend == blend && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
+            if (last.texture == texture && last.page == page && last.blend == blend && std::memcmp(last.clip, q.clip, sizeof(last.clip)) == 0) {
                 last.indexCount += added;
                 continue;
             }
         }
         DrawCommand cmd;
         cmd.texture = texture;
+        cmd.page = page;
         cmd.blend = blend;
         cmd.invert = blend == BlendMode::Invert;
         cmd.firstIndex = firstIndex;
@@ -354,7 +357,7 @@ void tessellatePanel(const PanelDraw& panel, PanelList& out, f32 grid) {
         }
         made.indexCount = static_cast<u32>(flat.indices.size() - drawn) - made.firstIndex;
         if (made.indexCount == 0) continue;
-        if (!out.commands.empty() && out.commands.back().texture == made.texture && out.commands.back().blend == made.blend) out.commands.back().indexCount += made.indexCount;
+        if (!out.commands.empty() && out.commands.back().texture == made.texture && out.commands.back().page == made.page && out.commands.back().blend == made.blend) out.commands.back().indexCount += made.indexCount;
         else out.commands.push_back(made);
     }
     out.indices.assign(flat.indices.begin() + static_cast<std::ptrdiff_t>(drawn), flat.indices.end());

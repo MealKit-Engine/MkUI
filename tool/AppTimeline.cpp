@@ -27,7 +27,7 @@ const char* easingLabel(const std::string& e) {
 const char* propertyLabel(const std::string& p) {
     static constexpr const char* kLabels[] = {trn("Opacity"), trn("Brightness"), trn("Corner radius"), trn("Fill"), trn("Text color"), trn("Tint"),
                                               trn("Move across"), trn("Move down"), trn("Scale"), trn("Rotation"), trn("Sweep"),
-                                              trn("Turn"), trn("Zoom across"), trn("Zoom down"), trn("Skew"), trn("Tilt around x"), trn("Tilt around y")};
+                                              trn("Turn"), trn("Zoom across"), trn("Zoom down"), trn("Skew"), trn("Tilt around x"), trn("Tilt around y"), trn("Blur")};
     for (size_t i = 0; i < std::size(kAnimPropNames); ++i)
         if (p == kAnimPropNames[i]) return tr(kLabels[i]);
     return p.c_str();

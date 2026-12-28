@@ -406,7 +406,7 @@ struct Look {
     f32 overMix = 0.0f;
     const std::vector<Shadow>* inner = nullptr;
     StrokeSide side = StrokeSide::Inside;
-    f32 dash[2] = {}, dashSpeed = 0.0f, blur = 0.0f;
+    f32 dash[2] = {}, dashSpeed = 0.0f, blur = 0.0f, layerBlur = 0.0f;
     f32 spin = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // Visual: turn, zoom, shift, lean, tilt
 
     void solid(u32 color) { fill = PaintKind::Solid, fill0 = color, fill1 = 0, paint = over = nullptr; }
@@ -422,6 +422,8 @@ inline bool linearOf(f32 turn, f32 lean, f32 tiltX, f32 tiltY, f32 zoomX, f32 zo
     return changes;
 }
 
+// The box on the screen a quad can draw in, within its clip: x0 y0 x1 y1
+void quadBounds(const Quad& q, f32 out[4]);
 // Puts a quad through a linear map about (px, py). Any such map is a stretch, a shear and a turn, which a quad has
 void bend(Quad& q, const f32 m[4], f32 px, f32 py);
 
@@ -900,6 +902,7 @@ struct System::Impl {
     void dashedBox(const Node& d, const Look& v, const Rect& r, f32 k, f32 rotation, f32 opacity, const Base& base);
     u32 addMask(Quad mask, u32 inside, i32 index);
     void emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4], u32 mask = 0);
+    u32 layers = 0; // open while emitting ("blur")
     void emitCarried();
     void arrange(Screen& s);
     void placeOrigin(Screen& s) const;

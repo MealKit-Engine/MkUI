@@ -768,6 +768,7 @@ const std::vector<Quad>& System::render() {
     t.rebuilds = std::exchange(m->rebuildsNow, 0u), t.textsShaped = std::exchange(m->shapedNow, 0u);
     t.atlasRestarts = m->atlas.rebuilds();
     t.glyphAtlas = m->atlas.used(AtlasKind::Glyphs), t.imageAtlas = m->atlas.used(AtlasKind::Images);
+    t.glyphPages = m->atlas.pages(AtlasKind::Glyphs), t.imagePages = m->atlas.pages(AtlasKind::Images);
     t.renderMs = milliseconds(began);
     return m->quads;
 }

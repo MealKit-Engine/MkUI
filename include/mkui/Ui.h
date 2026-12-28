@@ -84,7 +84,7 @@ struct Quad {
     f32 rect[4] = {};                         // x, y, w, h (box before rotation)
     f32 clip[4] = {-1e9f, -1e9f, 1e9f, 1e9f}; // x0, y0, x1, y1 (nothing drawn outside)
     f32 radii[4] = {};                        // top left, top right, bottom right, bottom left
-    f32 uv[4] = {};                           // atlas u0, v0, u1, v1 (images/text)
+    f32 uv[4] = {};                           // atlas u0, v0, u1, v1 (images/text); the whole part of u is the page (atlasPage)
     f32 gradient[4] = {};                     // linear: start xy, end xy / radial: center xy, radius xy (box 0..1 coordinates)
     u32 color0 = 0;                           // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
@@ -99,6 +99,8 @@ struct Quad {
     f32 sdfScale = 0.0f; // text: screen pixels per SDF value unit
 };
 static_assert(sizeof(Quad) == 112, "Quad must match the HLSL layout");
+// The page of its atlas an image, a glyph or a picture mask is on (Host::atlasPages). Take it from u before sampling
+inline u32 atlasPage(const Quad& q) { return static_cast<u32>((q.uv[0] + q.uv[2]) * 0.5f); }
 inline constexpr u32 kQuadShape = 0, kQuadImage = 1, kQuadGlyph = 2, kQuadShadow = 3;
 inline constexpr u32 kQuadKinds = 0x7; // the bits of flags that say which
 // "blend invert": the quad turns what is behind it to its negative instead of covering it. Same shader output, another blend:
@@ -115,6 +117,11 @@ inline u32 quadBlendBits(BlendMode m) { return m == BlendMode::Normal ? 0u : m =
 // "backdropBlur": what is drawn so far, blurred by softness (pixels), shows in the rounded box instead; color1's alpha says how much of it.
 // The shader draws nothing for it (color0 is empty): a renderer that can read its target copies the area, blurs it and draws it here
 inline constexpr u32 kQuadBackdrop = 5;
+// "blur": the quads between one of this kind and its end (kQuadLayerEnd) are drawn into an empty layer of their own, which then is blurred by the
+// end's softness (pixels) and drawn over what is there: in rect, clip and mask of the end, with its blend, color1's alpha says how much of it.
+// rect holds all of it, blur included, and both have the same. Layers lie in each other, kMaxLayers deep at most. Only made for a host that
+// says it draws them (Host::drawsLayers), and not on panels in the world
+inline constexpr u32 kQuadLayer = 6, kQuadLayerEnd = 1u << 4, kMaxLayers = 3;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 // flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
 // of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):
@@ -168,7 +175,8 @@ struct FrameStats {
     u32 rebuilds = 0;     // screens whose nodes were made anew: a list got rows or lost some, a file changed
     u32 textsShaped = 0;  // texts that were broken into lines again
     u32 atlasRestarts = 0; // since the start: one frame needed more than an atlas holds
-    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1
+    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1 (of all the pages the host takes)
+    u32 glyphPages = 1, imagePages = 1; // in use (Host::atlasPages)
 };
 
 // Where keyboard/gamepad focus can go on a screen, for an editor and tests

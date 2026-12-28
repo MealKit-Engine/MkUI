@@ -8,7 +8,7 @@ namespace mkui::tool {
 
 // ---------------------------------------------------------------- Host
 
-DesignerHost::DesignerHost() : glyphs(static_cast<size_t>(kAtlasSize) * kAtlasSize), images(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4) {}
+DesignerHost::DesignerHost() : glyphs(static_cast<size_t>(kAtlasSize) * kAtlasSize), images(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4), dirty{std::vector<Region>(1), std::vector<Region>(1)} {}
 
 // Like the engine's assetFilePath: "modules/<name>/ui/x.ui" is in that module's own assets folder
 std::filesystem::path DesignerHost::assetFile(const std::string& path) const {
@@ -78,15 +78,17 @@ bool DesignerHost::decodeImage(const std::string& bytes, u32& width, u32& height
 }
 
 void DesignerHost::uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) {
-    const int k = atlas == AtlasKind::Glyphs ? 0 : 1;
+    const size_t k = atlas == AtlasKind::Glyphs ? 0 : 1, page = x / kAtlasSize, pageBytes = static_cast<size_t>(kAtlasSize) * kAtlasSize * (k == 0 ? 1 : 4);
+    x %= kAtlasSize;
     const u32 bpp = k == 0 ? 1 : 4;
     std::vector<u8>& dst = k == 0 ? glyphs : images;
+    if (dirty[k].size() <= page) dirty[k].resize(page + 1), dst.resize((page + 1) * pageBytes);
     for (u32 row = 0; row < h && y + row < kAtlasSize; ++row)
-        std::memcpy(&dst[(static_cast<size_t>(y + row) * kAtlasSize + x) * bpp], pixels + static_cast<size_t>(row) * w * bpp,
+        std::memcpy(&dst[page * pageBytes + (static_cast<size_t>(y + row) * kAtlasSize + x) * bpp], pixels + static_cast<size_t>(row) * w * bpp,
                     std::min(w, kAtlasSize - x) * bpp);
-    int* d = dirty[k];
-    d[0] = std::min(d[0], static_cast<int>(x)), d[1] = std::min(d[1], static_cast<int>(y));
-    d[2] = std::max(d[2], static_cast<int>(std::min(x + w, kAtlasSize))), d[3] = std::max(d[3], static_cast<int>(std::min(y + h, kAtlasSize)));
+    Region& d = dirty[k][page];
+    d.x0 = std::min(d.x0, static_cast<int>(x)), d.y0 = std::min(d.y0, static_cast<int>(y));
+    d.x1 = std::max(d.x1, static_cast<int>(std::min(x + w, kAtlasSize))), d.y1 = std::max(d.y1, static_cast<int>(std::min(y + h, kAtlasSize)));
 }
 
 // "action <name> [kind]", then its fields (the engine's input/Actions.h)
@@ -175,14 +177,6 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
     };
     SDL_InitSubSystem(SDL_INIT_GAMEPAD); // Interact moves the focus with one; without it the arrow keys do
     m_resolution = std::clamp(resolution, 0, static_cast<int>(std::size(kResolutions)) - 1);
-    m_glyphTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
-    m_imageTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize);
-    for (SDL_Texture* t : {m_glyphTexture, m_imageTexture}) {
-        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
-    }
-    m_glyphRgba.assign(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4, 255);
-    for (size_t i = 3; i < m_glyphRgba.size(); i += 4) m_glyphRgba[i] = 0;
     if (!projectDir.empty() && openProject(projectDir) && !file.empty()) openFile(file);
     return true;
 }
@@ -200,7 +194,8 @@ void App::shutdown() {
     for (const MaskedRun& r : m_maskedRuns)
         if (r.texture) SDL_DestroyTexture(r.texture);
     m_maskedRuns.clear();
-    for (SDL_Texture* t : {m_target, m_glyphTexture, m_imageTexture, m_backdrop.texture})
+    for (std::vector<SDL_Texture*>* list : {&m_atlasTextures[0], &m_atlasTextures[1], &m_layers, &m_shrunk, &m_blurred}) dropTextures(*list);
+    for (SDL_Texture* t : {m_target, m_backdrop.texture})
         if (t) SDL_DestroyTexture(t);
 }
 

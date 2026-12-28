@@ -14,7 +14,8 @@ std::string bindingInputs(std::string_view kind, std::string_view keys, std::str
 
 enum class LogLevel : u8 { Info, Warn };
 enum class AtlasKind : u8 { Glyphs, Images }; // glyph SDF (1 byte per pixel), UI images (RGBA 4 bytes)
-inline constexpr u32 kAtlasSize = 2048;       // both atlases are kAtlasSize × kAtlasSize
+inline constexpr u32 kAtlasSize = 2048;       // a page of either atlas is kAtlasSize × kAtlasSize
+inline constexpr u32 kMaxAtlasPages = 8;
 
 class Host {
 public:
@@ -34,7 +35,13 @@ public:
     virtual void setClipboard(const std::string& /*text*/) {}
     // PNG/JPEG → RGBA8. false if it can't be decoded
     virtual bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) = 0;
-    // Copies pixels into an atlas region (no-op when there's nothing to draw with: layout-only use)
+    // How many pages an atlas may grow to (at most kMaxAtlasPages). A page more is only used once a single frame fills the ones before it.
+    // With more than one, what is drawn from page p has p added to its u coordinates (Quad::uv, atlasPage), and uploads for it come with
+    // p * kAtlasSize added to x
+    virtual u32 atlasPages(AtlasKind /*atlas*/) { return 1; }
+    // Whether what draws the quads knows layers ("blur", kQuadLayer in Ui.h). Without it a blurred node is drawn sharp
+    virtual bool drawsLayers() { return false; }
+    // Copies pixels into an atlas region (no-op when there's nothing to draw with: layout-only use). A region lies in one page
     virtual void uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) = 0;
 };
 

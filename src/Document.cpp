@@ -752,7 +752,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
 constexpr const char* kPropertyNames[] = {
     "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread",
     "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
-    "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
+    "autoSize", "backHidden", "backdropBlur", "blur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
@@ -1090,6 +1090,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "tilt") return (args == 2 && num(1, v.tilt[0]) && num(2, v.tilt[1])) || fail("tilt <degrees around the x axis> <degrees around the y axis>");
     if (k == "pivot") return (args == 2 && num(1, n.pivot[0]) && num(2, n.pivot[1])) || fail("pivot <x> <y> (0 to 1 over the box)");
     if (k == "backHidden") return args == 0 ? (n.backHidden = true) : fail("backHidden takes no arguments");
+    if (k == "blur") return (args == 1 && num(1, v.layerBlur) && v.layerBlur >= 0.0f) || fail("blur <radius>");
     if (k == "backdropBlur") return (args == 1 && num(1, v.backdropBlur) && v.backdropBlur >= 0.0f) || fail("backdropBlur <radius>");
     if (k == "shape")
         return parseShape(t, line, theme, n.shape) ||

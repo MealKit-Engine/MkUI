@@ -411,10 +411,12 @@ void testAtlasRebuild() {
 // A host with a real font that keeps what is uploaded, to look at the drawn letters
 class FontHost : public MemoryHost {
 public:
+    static constexpr size_t kPage = static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize;
     mkui::AtlasPixels atlas;
-    std::vector<mkui::u8> glyphs = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize);
-    std::vector<mkui::u8> images = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4);
-    FontHost() {
+    std::vector<mkui::u8> glyphs, images;
+    bool layers = false;
+    explicit FontHost(mkui::u32 pages = 1) : glyphs(kPage * pages), images(kPage * pages * 4) {
+        atlas.glyphPages = atlas.imagePages = pages;
         std::ifstream file(MKUI_SOURCE_DIR "/third_party/pretendard/Pretendard-Regular.ttf", std::ios::binary);
         files["fonts/a.ttf"] = std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         atlas.glyphs = glyphs.data();
@@ -423,13 +425,130 @@ public:
     std::vector<std::string> listFiles(const std::string&, const char* extension) override {
         return std::string(extension) == ".ttf" ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
     }
+    bool decodeImage(const std::string& bytes, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& pixels) override { // "W H gray"
+        unsigned gray = 255;
+        if (std::sscanf(bytes.c_str(), "%u %u %u", &w, &h, &gray) < 2) return false;
+        pixels.assign(static_cast<size_t>(w) * h * 4, static_cast<mkui::u8>(gray));
+        for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+        return true;
+    }
+    mkui::u32 atlasPages(mkui::AtlasKind) override { return atlas.glyphPages; }
+    bool drawsLayers() override { return layers; }
     void uploadAtlas(mkui::AtlasKind kind, mkui::u32 x, mkui::u32 y, mkui::u32 w, mkui::u32 h, const mkui::u8* pixels) override {
+        const size_t page = x / mkui::kAtlasSize;
+        x %= mkui::kAtlasSize;
         const size_t bytes = kind == mkui::AtlasKind::Glyphs ? 1 : 4;
         mkui::u8* to = kind == mkui::AtlasKind::Glyphs ? glyphs.data() : images.data();
         for (size_t row = 0; row < h; ++row)
-            std::copy(pixels + row * w * bytes, pixels + (row + 1) * w * bytes, to + ((y + row) * mkui::kAtlasSize + x) * bytes);
+            std::copy(pixels + row * w * bytes, pixels + (row + 1) * w * bytes, to + (page * kPage + (y + row) * mkui::kAtlasSize + x) * bytes);
     }
 };
+
+mkui::Canvas drawn(mkui::System& ui, const FontHost& host, mkui::u32 w, mkui::u32 h, mkui::u32 behind = 0) {
+    ui.update({}, {0, 0, static_cast<mkui::f32>(w), static_cast<mkui::f32>(h)}, 1.0 / 60.0);
+    mkui::Canvas canvas;
+    canvas.clear(w, h, behind);
+    mkui::drawQuads(ui.render(), host.atlas, canvas);
+    return canvas;
+}
+
+// What one frame needs more than a page holds goes on another one where the host takes several
+void testAtlasPages() {
+    FontHost host(3);
+    host.files["ui/a.png"] = "2000 1500 40", host.files["ui/b.png"] = "2000 1500 120", host.files["ui/c.png"] = "2000 1500 200", host.files["ui/d.png"] = "2000 1500 250";
+    host.files["ui/three.ui"] = imageScreen("three", {"ui/a.png", "ui/b.png", "ui/c.png"});
+    host.files["ui/four.ui"] = imageScreen("four", {"ui/a.png", "ui/b.png", "ui/c.png", "ui/d.png"});
+    host.files["ui/last.ui"] = imageScreen("last", {"ui/d.png"});
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    mkui::ScreenId screen = ui.open("ui/three.ui");
+    mkui::Canvas canvas = drawn(ui, host, 1920, 1080);
+    check(ui.stats().imagePages == 3 && ui.stats().atlasRestarts == 1 && host.warnings == 0, "three pictures that fill a page each take three pages"); // 1: the host's own start
+    check(canvas.at(250, 250)[0] == 40 && canvas.at(850, 250)[0] == 120 && canvas.at(1450, 250)[0] == 200, "each is drawn from its page");
+    std::vector<mkui::Quad> quads = imageQuads(ui.render());
+    check(quads.size() == 3 && mkui::atlasPage(quads[0]) == 0 && mkui::atlasPage(quads[1]) == 1 && mkui::atlasPage(quads[2]) == 2 && quads[2].uv[0] > 2.0f && quads[2].uv[2] < 3.0f,
+          "the whole part of u is the page");
+    mkui::DrawList list;
+    mkui::tessellate(quads, list);
+    check(list.commands.size() == 3 && list.commands[2].page == 2 && list.vertices.back().u < 1.0f, "a page has its own draw command, with plain coordinates");
+    ui.close(screen);
+    screen = ui.open("ui/last.ui");
+    canvas = drawn(ui, host, 1920, 1080);
+    check(canvas.at(250, 250)[0] == 250 && ui.stats().imagePages == 3 && host.warnings == 0, "a picture nothing draws makes room before there would be a fourth page");
+    ui.close(screen);
+    ui.open("ui/four.ui");
+    drawn(ui, host, 1920, 1080);
+    check(host.warnings == 2, "more than all the pages hold in one frame starts the atlas over, once a pass");
+}
+
+// Letters larger than they are baked for get a picture of their own size, with room for what is drawn around them
+void testLargeText() {
+    FontHost host(4);
+    const auto screen = [](const std::string& lines) { return "@format ui 1\nboard t 1200 500\n  text a\n    pos 0 0\n    size 1200 500\n    fontSize 300\n    color #FFFFFF\n    content HE\n" + lines + "  end\nend\n"; };
+    host.files["ui/plain.ui"] = screen("");
+    host.files["ui/outline.ui"] = screen("    outline 12 #FF0000\n");
+    host.files["ui/small.ui"] = "@format ui 1\nboard t 1200 500\n  text a\n    size 1200 500\n    fontSize 60\n    content HE\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    mkui::ScreenId open = ui.open("ui/plain.ui");
+    mkui::Canvas canvas = drawn(ui, host, 1200, 500);
+    const mkui::Quad h = ui.render()[0];
+    check((h.uv[2] - h.uv[0]) * mkui::kAtlasSize > 150.0f && h.sdfScale < 20.0f, "a letter of 300 pixels is baked at about its size");
+    // The left stem's top corner: square, where a picture of 40 pixels an em rounds it off
+    int left = 1200, top = 500;
+    for (int y = 0; y < 500; ++y)
+        for (int x = 0; x < 150; ++x)
+            if (canvas.at(static_cast<mkui::u32>(x), static_cast<mkui::u32>(y))[3] > 200) left = std::min(left, x), top = std::min(top, y);
+    check(canvas.at(static_cast<mkui::u32>(left), static_cast<mkui::u32>(top))[3] > 128, "its corners are square");
+    ui.close(open);
+    open = ui.open("ui/outline.ui");
+    canvas = drawn(ui, host, 1200, 500);
+    const mkui::u8* p = canvas.at(static_cast<mkui::u32>(left - 9), static_cast<mkui::u32>(top + 60));
+    const mkui::u8* out = canvas.at(static_cast<mkui::u32>(left - 15), static_cast<mkui::u32>(top + 60));
+    check(p[0] == 255 && p[1] < 10 && p[3] == 255 && out[3] == 0, "an outline has all of its width around a large letter");
+    ui.close(open);
+    ui.open("ui/small.ui");
+    drawn(ui, host, 1200, 500);
+    check((ui.render()[0].uv[2] - ui.render()[0].uv[0]) * mkui::kAtlasSize < 60.0f, "smaller letters use the one picture for all sizes");
+
+    // A page full of large letters: some are drawn from smaller pictures, nothing starts over
+    FontHost one;
+    std::string many;
+    for (int i = 0; i < 60; ++i) many += static_cast<char>('A' + i % 58 + (i >= 26 && i < 32 ? 40 : 0));
+    one.files["ui/many.ui"] = "@format ui 1\nboard t 4000 3000\n  text a\n    size 4000 3000\n    fontSize 400\n    wrap syllable\n    content " + many + "\n  end\nend\n";
+    mkui::System crowded(one, binder);
+    crowded.open("ui/many.ui");
+    drawn(crowded, one, 4000, 3000);
+    check(crowded.stats().quads > 40 && one.warnings == 0, "large letters never push the atlas over");
+}
+
+// "blur": the node and what is in it as one picture, cut by what cuts the node
+void testLayerBlur() {
+    FontHost host;
+    host.files["ui/b.ui"] = "@format ui 1\nboard t 200 200\n  frame cut\n    pos 0 0\n    size 100 200\n    clip\n    frame soft\n      pos 60 60\n      size 80 80\n      fill #FF0000\n      blur 12\n"
+                            "      on hover blur 0\n      frame in\n        pos 20 20\n        size 40 40\n        fill #00FF00\n      end\n    end\n  end\nend\n";
+    NoBinder binder;
+    {
+        mkui::System sharp(host, binder);
+        sharp.open("ui/b.ui");
+        check(drawn(sharp, host, 200, 200).at(61, 61)[3] == 255, "a host that knows no layers gets the node sharp");
+        for (const mkui::Quad& q : sharp.render()) check((q.flags & mkui::kQuadKinds) != mkui::kQuadLayer, "and no layer");
+    }
+    host.layers = true;
+    mkui::System ui(host, binder);
+    ui.open("ui/b.ui");
+    const mkui::Canvas canvas = drawn(ui, host, 200, 200, mkui::rgba(0, 0, 255, 255));
+    const std::vector<mkui::Quad>& quads = ui.render();
+    check(quads.size() == 4 && (quads[0].flags & mkui::kQuadKinds) == mkui::kQuadLayer && !(quads[0].flags & mkui::kQuadLayerEnd) && (quads[3].flags & mkui::kQuadLayerEnd) && quads[3].softness == 12.0f,
+          "its quads lie between a layer's start and end");
+    check(quads.size() == 4 && quads[3].clip[2] == 100.0f && quads[1].clip[2] > 1000.0f && quads[3].rect[0] <= 48.0f && quads[3].rect[0] + quads[3].rect[2] >= 152.0f, "the end has the clip, and reaches as far as the blur");
+    const mkui::u8 *edge = canvas.at(60, 100), *far = canvas.at(40, 100), *cut = canvas.at(101, 100), *inner = canvas.at(80, 90);
+    check(edge[0] > 100 && edge[0] < 150 && edge[2] > 100 && edge[2] < 150, "half of it at the edge");
+    check(far[0] == 0 && far[2] == 255 && cut[0] == 0 && cut[2] == 255, "nothing beyond the radius, nor outside the clip");
+    check(inner[0] > 60 && inner[1] > 60 && inner[2] < 5, "what is in it is blurred with it");
+    mkui::Document doc;
+    check(!mkui::parseDocument("@format ui 1\nboard t 10 10\n  frame a\n    blur -1\n  end\nend\n", "ui/x.ui", doc, host) || !doc.errors.empty(), "a blur needs a radius");
+}
 
 // More letters than the glyph atlas holds, some at a time: the ones not drawn for long make room, and a text that comes back shows
 // its own letters again though it isn't shaped again
@@ -3576,6 +3695,9 @@ int main() {
     testValueModel();
     testAtlasRebuild();
     testGlyphEviction();
+    testAtlasPages();
+    testLargeText();
+    testLayerBlur();
     testNumbers();
     testInlineImage();
     testSqueeze();

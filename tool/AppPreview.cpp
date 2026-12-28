@@ -5,26 +5,41 @@
 #include "mkui/Raster.h"
 
 namespace mkui::tool {
+void App::dropTextures(std::vector<SDL_Texture*>& list) {
+    for (SDL_Texture* t : list)
+        if (t) SDL_DestroyTexture(t);
+    list.clear();
+}
+
 void App::uploadAtlases() {
-    int* g = m_host.dirty[0];
-    if (g[2] > g[0] && g[3] > g[1]) {
-        for (int y = g[1]; y < g[3]; ++y)
-            for (int x = g[0]; x < g[2]; ++x) {
-                const size_t i = static_cast<size_t>(y) * kAtlasSize + static_cast<size_t>(x);
-                const float s = m_host.glyphs[i] / 255.0f;
-                const float a = std::clamp((s - 0.5f) * kGlyphRamp + 0.5f, 0.0f, 1.0f);
-                m_glyphRgba[i * 4 + 3] = static_cast<u8>(a * 255.0f + 0.5f);
+    bool changed = false;
+    for (size_t k = 0; k < 2; ++k)
+        for (size_t page = 0; page < m_host.dirty[k].size(); ++page) {
+            std::vector<SDL_Texture*>& textures = m_atlasTextures[k];
+            if (textures.size() <= page) {
+                textures.push_back(SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kAtlasSize, kAtlasSize));
+                SDL_SetTextureBlendMode(textures[page], SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(textures[page], SDL_SCALEMODE_LINEAR);
             }
-        const SDL_Rect r{g[0], g[1], g[2] - g[0], g[3] - g[1]};
-        SDL_UpdateTexture(m_glyphTexture, &r, &m_glyphRgba[(static_cast<size_t>(r.y) * kAtlasSize + r.x) * 4], kAtlasSize * 4);
-    }
-    int* m = m_host.dirty[1];
-    if (m[2] > m[0] && m[3] > m[1]) {
-        const SDL_Rect r{m[0], m[1], m[2] - m[0], m[3] - m[1]};
-        SDL_UpdateTexture(m_imageTexture, &r, &m_host.images[(static_cast<size_t>(r.y) * kAtlasSize + r.x) * 4], kAtlasSize * 4);
-    }
-    if (g[2] > g[0] || m[2] > m[0]) ++m_atlasStamp;
-    for (int* d : {g, m}) d[0] = d[1] = 1 << 30, d[2] = d[3] = -1;
+            DesignerHost::Region& d = m_host.dirty[k][page];
+            if (!d.any()) continue;
+            changed = true;
+            const SDL_Rect r{d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0};
+            const size_t first = (page * kAtlasSize + static_cast<size_t>(d.y0)) * kAtlasSize + static_cast<size_t>(d.x0);
+            if (k == 1) SDL_UpdateTexture(textures[page], &r, &m_host.images[first * 4], kAtlasSize * 4);
+            else { // the letters' distances turned into white with alpha (SDL_Renderer has no shader for them)
+                static std::vector<u8> white;
+                white.assign(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4, 255);
+                for (size_t y = 0; y < static_cast<size_t>(r.h); ++y)
+                    for (size_t x = 0; x < static_cast<size_t>(r.w); ++x) {
+                        const float s = m_host.glyphs[first + y * kAtlasSize + x] / 255.0f;
+                        white[(y * static_cast<size_t>(r.w) + x) * 4 + 3] = static_cast<u8>(std::clamp((s - 0.5f) * kGlyphRamp + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    }
+                SDL_UpdateTexture(textures[page], &r, white.data(), r.w * 4);
+            }
+            d = {};
+        }
+    if (changed) ++m_atlasStamp;
 }
 
 // The camera looks along +z at a panel around the origin that would fill the preview if it stood straight
@@ -87,6 +102,7 @@ void App::renderPreview(int width, int height) {
         if (m_target) SDL_DestroyTexture(m_target);
         m_target = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, width, height);
         SDL_SetTextureScaleMode(m_target, SDL_SCALEMODE_LINEAR);
+        dropTextures(m_layers), dropTextures(m_shrunk);
         m_targetW = width, m_targetH = height;
     }
     const std::vector<Quad>& quads = m_ui->render();
@@ -98,37 +114,7 @@ void App::renderPreview(int width, int height) {
     if (SDL_FRect part; backdropPart(width, height, part)) SDL_RenderTexture(m_renderer, m_backdrop.texture, &part, nullptr);
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     drawPanels();
-    // Triangles know boxes, corners and sweeps; what is under a picture mask and brightened images are drawn by the CPU, in their place between the others
-    const auto pictured = [&](const Quad& q) {
-        if ((q.flags & kQuadKinds) == kQuadImage && (q.color1 & 0xFFFFFFu) && (q.color1 >> 24)) return true;
-        u32 n = (q.flags & kQuadKinds) == kQuadMask ? 0 : quadMask(q.flags);
-        for (u32 depth = 0; n && n <= quads.size() && depth < kMaxMaskDepth; ++depth) {
-            if ((quads[n - 1].flags & (3u << 4)) == kMaskPicture) return true;
-            n = quadMask(quads[n - 1].flags);
-        }
-        return false;
-    };
-    if (std::none_of(quads.begin(), quads.end(), pictured)) {
-        tessellate(quads, m_list);
-        drawList();
-    } else {
-        const size_t masks = static_cast<size_t>(std::find_if(quads.begin(), quads.end(), [](const Quad& q) { return (q.flags & kQuadKinds) != kQuadMask; }) - quads.begin());
-        size_t run = 0;
-        std::vector<Quad> part;
-        for (size_t i = masks; i < quads.size();) {
-            const bool masked = pictured(quads[i]);
-            size_t end = i;
-            while (end < quads.size() && pictured(quads[end]) == masked) ++end;
-            if (masked) drawMaskedRun(quads, i, end, run++);
-            else {
-                part.assign(quads.begin(), quads.begin() + static_cast<std::ptrdiff_t>(masks)); // the numbers count from the front
-                part.insert(part.end(), quads.begin() + static_cast<std::ptrdiff_t>(i), quads.begin() + static_cast<std::ptrdiff_t>(end));
-                tessellate(part, m_list);
-                drawList();
-            }
-            i = end;
-        }
-    }
+    drawPreviewQuads(quads);
     SDL_SetRenderClipRect(m_renderer, nullptr);
     if (m_overdraw) { // every quad's box a little brighter than what is there
         SDL_SetRenderDrawColor(m_renderer, 20, 20, 26, 255);
@@ -144,6 +130,122 @@ void App::renderPreview(int width, int height) {
         SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     }
     SDL_SetRenderTarget(m_renderer, nullptr);
+}
+
+void App::drawPreviewQuads(const std::vector<Quad>& quads) {
+    // Triangles know boxes, corners and sweeps; what is under a picture mask and brightened images are drawn by the CPU, in their place between the others
+    const auto pictured = [&](const Quad& q) {
+        if ((q.flags & kQuadKinds) == kQuadImage && (q.color1 & 0xFFFFFFu) && (q.color1 >> 24)) return true;
+        u32 n = quadMask(q.flags);
+        for (u32 depth = 0; n && n <= quads.size() && depth < kMaxMaskDepth; ++depth) {
+            if ((quads[n - 1].flags & (3u << 4)) == kMaskPicture) return true;
+            n = quadMask(quads[n - 1].flags);
+        }
+        return false;
+    };
+    const auto blurs = [](const Quad& q) { return (q.flags & kQuadKinds) == kQuadBackdrop || (q.flags & kQuadKinds) == kQuadLayer; };
+    const size_t masks = static_cast<size_t>(std::find_if(quads.begin(), quads.end(), [](const Quad& q) { return (q.flags & kQuadKinds) != kQuadMask; }) - quads.begin());
+    std::vector<Quad> part(quads.begin(), quads.begin() + static_cast<std::ptrdiff_t>(masks)); // the masks' numbers count from the front
+    const auto triangles = [&](const Quad* first, size_t count, SDL_Texture* picture) {
+        part.resize(masks);
+        part.insert(part.end(), first, first + count);
+        tessellate(part, m_list);
+        drawList(picture);
+    };
+    size_t run = 0, depth = 0, blurred = 0;
+    for (size_t i = masks; i < quads.size();) {
+        const Quad& q = quads[i];
+        if (!blurs(q)) {
+            const bool masked = pictured(q);
+            size_t end = i;
+            while (end < quads.size() && !blurs(quads[end]) && pictured(quads[end]) == masked) ++end;
+            if (masked) drawMaskedRun(quads, i, end, run++);
+            else triangles(&quads[i], end - i, nullptr);
+            i = end;
+            continue;
+        }
+        ++i;
+        SDL_SetRenderClipRect(m_renderer, nullptr);
+        const bool layer = (q.flags & kQuadKinds) == kQuadLayer;
+        if (layer && !(q.flags & kQuadLayerEnd)) {
+            if (m_layers.size() <= depth) {
+                m_layers.push_back(SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, m_targetW, m_targetH));
+                SDL_SetTextureScaleMode(m_layers.back(), SDL_SCALEMODE_LINEAR);
+            }
+            SDL_SetRenderTarget(m_renderer, m_layers[depth++]);
+            SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 0);
+            SDL_RenderClear(m_renderer);
+            continue;
+        }
+        if (layer && !depth) continue;
+        SDL_Texture* from = depth ? m_layers[depth - 1] : m_target;
+        if (layer) --depth;
+        SDL_Texture* to = depth ? m_layers[depth - 1] : m_target;
+        // What of it shows, and what around it takes part
+        const float x0 = std::max({q.rect[0], q.clip[0], 0.0f}), y0 = std::max({q.rect[1], q.clip[1], 0.0f});
+        const float x1 = std::min({q.rect[0] + q.rect[2], q.clip[2], static_cast<float>(m_targetW)}), y1 = std::min({q.rect[1] + q.rect[3], q.clip[3], static_cast<float>(m_targetH)});
+        if (x1 > x0 && y1 > y0) {
+            SDL_FRect area{x0, y0, x1 - x0, y1 - y0};
+            if (SDL_Texture* picture = blurredPart(from, q.softness, area, blurred++)) {
+                Quad shown = q;
+                shown.flags = kQuadImage | (q.flags & ~(kQuadKinds | kQuadLayerEnd));
+                shown.color0 = q.color1 | 0xFFFFFFu, shown.color1 = 0;
+                shown.uv[0] = (q.rect[0] - area.x) / area.w, shown.uv[1] = (q.rect[1] - area.y) / area.h;
+                shown.uv[2] = (q.rect[0] + q.rect[2] - area.x) / area.w, shown.uv[3] = (q.rect[1] + q.rect[3] - area.y) / area.h;
+                SDL_SetRenderTarget(m_renderer, to);
+                triangles(&shown, 1, picture);
+            }
+        }
+        SDL_SetRenderClipRect(m_renderer, nullptr);
+        SDL_SetRenderTarget(m_renderer, to);
+    }
+}
+
+// The area of a texture of the preview's size, blurred; area grows to what the picture holds. Shrunk by halves first, so little is read back
+SDL_Texture* App::blurredPart(SDL_Texture* from, float radius, SDL_FRect& area, size_t index) {
+    size_t halves = 0;
+    while (halves < 6 && radius / static_cast<float>(1u << halves) > 6.0f) ++halves;
+    const float unit = static_cast<float>(1u << halves), reach = radius + unit;
+    const float x0 = std::max(std::floor((area.x - reach) / unit) * unit, 0.0f), y0 = std::max(std::floor((area.y - reach) / unit) * unit, 0.0f);
+    const float x1 = std::min(std::ceil((area.x + area.w + reach) / unit) * unit, static_cast<float>(m_targetW)), y1 = std::min(std::ceil((area.y + area.h + reach) / unit) * unit, static_cast<float>(m_targetH));
+    area = {x0, y0, x1 - x0, y1 - y0};
+    SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+    SDL_FRect part = area;
+    for (size_t i = 0; i < halves; ++i) {
+        if (m_shrunk.size() <= i) {
+            m_shrunk.push_back(SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, std::max(1, (m_targetW + 1) >> (i + 1)) + 1, std::max(1, (m_targetH + 1) >> (i + 1)) + 1));
+            SDL_SetTextureScaleMode(m_shrunk.back(), SDL_SCALEMODE_LINEAR);
+        }
+        const SDL_FRect half{0.0f, 0.0f, std::max(part.w * 0.5f, 1.0f), std::max(part.h * 0.5f, 1.0f)};
+        SDL_GetTextureBlendMode(from, &was), SDL_SetTextureBlendMode(from, SDL_BLENDMODE_NONE);
+        SDL_SetRenderTarget(m_renderer, m_shrunk[i]);
+        SDL_RenderTexture(m_renderer, from, &part, &half);
+        SDL_SetTextureBlendMode(from, was);
+        from = m_shrunk[i], part = half;
+    }
+    SDL_SetRenderTarget(m_renderer, from);
+    const SDL_Rect read{static_cast<int>(part.x), static_cast<int>(part.y), std::max(1, static_cast<int>(std::ceil(part.w))), std::max(1, static_cast<int>(std::ceil(part.h)))};
+    SDL_Surface* raw = SDL_RenderReadPixels(m_renderer, &read);
+    SDL_Surface* pixels = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32) : nullptr;
+    SDL_DestroySurface(raw);
+    if (!pixels) return nullptr;
+    Canvas canvas;
+    canvas.clear(static_cast<u32>(pixels->w), static_cast<u32>(pixels->h));
+    for (int y = 0; y < pixels->h; ++y)
+        std::memcpy(&canvas.pixels[static_cast<size_t>(y) * canvas.width * 4], static_cast<const u8*>(pixels->pixels) + static_cast<size_t>(y) * static_cast<size_t>(pixels->pitch), static_cast<size_t>(canvas.width) * 4);
+    SDL_DestroySurface(pixels);
+    blur(canvas, radius / unit);
+    if (m_blurred.size() <= index) m_blurred.resize(index + 1);
+    SDL_Texture*& out = m_blurred[index];
+    const int w = static_cast<int>(canvas.width), h = static_cast<int>(canvas.height);
+    if (out && (out->w != w || out->h != h)) SDL_DestroyTexture(out), out = nullptr;
+    if (!out) {
+        out = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        SDL_SetTextureScaleMode(out, SDL_SCALEMODE_LINEAR);
+    }
+    SDL_UpdateTexture(out, nullptr, canvas.pixels.data(), w * 4);
+    area.w = static_cast<float>(w) * unit, area.h = static_cast<float>(h) * unit;
+    return out;
 }
 
 void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index) {
@@ -192,7 +294,7 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
                     std::memcpy(&canvas.pixels[static_cast<size_t>(y) * canvas.width * 4], static_cast<const u8*>(behind->pixels) + static_cast<size_t>(y) * static_cast<size_t>(behind->pitch), static_cast<size_t>(canvas.width) * 4);
             SDL_DestroySurface(behind), SDL_DestroySurface(read);
         }
-        drawQuads(part, {m_host.glyphs.data(), m_host.images.data()}, canvas);
+        drawQuads(part, m_host.atlas(), canvas);
         const int w = static_cast<int>(canvas.width), h = static_cast<int>(canvas.height);
         if (r.texture && (r.w != w || r.h != h)) SDL_DestroyTexture(r.texture), r.texture = nullptr;
         if (!r.texture) {
@@ -207,7 +309,8 @@ void App::drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t las
     SDL_RenderTexture(m_renderer, r.texture, nullptr, &to);
 }
 
-void App::drawList() {
+// picture: what the images are taken from instead of the atlas, its colors times its alpha
+void App::drawList(SDL_Texture* picture) {
     static std::vector<SDL_Vertex> verts;
     verts.resize(m_list.vertices.size());
     for (size_t i = 0; i < verts.size(); ++i) {
@@ -225,7 +328,7 @@ void App::drawList() {
         SDL_SetRenderClipRect(m_renderer, &clip);
         // SDL multiplies nothing by itself in a blend of its own, so the vertex colors come premultiplied. A picture's or a text's texels don't:
         // see-through parts of those come out a little off here
-        const bool premultiplied = c.blend == BlendMode::Invert || c.blend == BlendMode::Screen || c.blend == BlendMode::Multiply;
+        const bool premultiplied = picture || c.blend == BlendMode::Invert || c.blend == BlendMode::Screen || c.blend == BlendMode::Multiply;
         if (premultiplied) {
             for (u32 i = c.firstIndex; i < c.firstIndex + c.indexCount; ++i) {
                 const u32 color = m_list.vertices[m_list.indices[i]].color;
@@ -240,16 +343,22 @@ void App::drawList() {
                                    : c.blend == BlendMode::Add      ? SDL_BLENDMODE_ADD
                                    : c.blend == BlendMode::Multiply ? factors(SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA)
                                    : c.blend == BlendMode::Screen   ? factors(SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR, SDL_BLENDFACTOR_ONE)
+                                                                    : picture                          ? SDL_BLENDMODE_BLEND_PREMULTIPLIED
                                                                     : SDL_BLENDMODE_BLEND;
-        SDL_Texture* tex = c.texture == DrawTexture::Glyphs ? m_glyphTexture : c.texture == DrawTexture::Images ? m_imageTexture : nullptr;
+        SDL_Texture* tex = nullptr;
+        if (picture && c.texture == DrawTexture::Images) tex = picture;
+        else if (c.texture != DrawTexture::None) {
+            const std::vector<SDL_Texture*>& pages = m_atlasTextures[c.texture == DrawTexture::Glyphs ? 0 : 1];
+            if (c.page < pages.size()) tex = pages[c.page];
+        }
         SDL_BlendMode was = SDL_BLENDMODE_BLEND;
-        if (c.blend != BlendMode::Normal) {
+        if (c.blend != BlendMode::Normal || picture) {
             if (tex) SDL_GetTextureBlendMode(tex, &was), SDL_SetTextureBlendMode(tex, mode);
             else SDL_SetRenderDrawBlendMode(m_renderer, mode);
         }
         SDL_RenderGeometry(m_renderer, tex, verts.data(), static_cast<int>(verts.size()), reinterpret_cast<const int*>(&m_list.indices[c.firstIndex]),
                            static_cast<int>(c.indexCount));
-        if (c.blend != BlendMode::Normal) {
+        if (c.blend != BlendMode::Normal || picture) {
             if (tex) SDL_SetTextureBlendMode(tex, was);
             else SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
         }

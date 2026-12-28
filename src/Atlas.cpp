@@ -18,7 +18,6 @@ namespace {
 
 constexpr u32 kSize = kAtlasSize;
 constexpr f32 kOnEdge = 128.0f;
-constexpr f32 kDistScale = kOnEdge / static_cast<f32>(kSdfPadding); // SDF value per baked pixel
 
 // Images are sampled with straight alpha and filtered (bilinear), so a texel beside an edge mixes in the colour of its
 // transparent neighbours, usually black (what most exporters and browser canvases write there): a dark fringe. Give each
@@ -63,14 +62,14 @@ std::vector<u8> extrudeEdges(const std::vector<u8>& rgba, u32 w, u32 h) {
 
 // Row-based rectangle packing (UI glyphs/images are similar in size) that takes regions back: an evicted region leaves a gap in its
 // row for the next one that fits, and rows that are empty join with the empty rows beside them
-class Shelves {
+class ShelfPage {
 public:
-    f32 used() const {
+    u64 used() const { // pixels
         u64 pixels = 0;
         for (const Shelf& s : shelves)
             for (const Span& span : s.spans)
                 if (span.used) pixels += static_cast<u64>(span.w) * s.height;
-        return static_cast<f32>(static_cast<f64>(pixels) / (static_cast<f64>(kSize) * kSize));
+        return pixels;
     }
     void clear() {
         shelves.clear();
@@ -170,6 +169,34 @@ private:
     }
 };
 
+// The pages of an atlas. x counts on over the pages: page p starts at p * kSize
+struct Shelves {
+    std::vector<ShelfPage> pages = std::vector<ShelfPage>(1);
+
+    void clear() { pages.assign(1, {}); }
+    bool place(u32 w, u32 h, u32& x, u32& y) {
+        for (size_t p = 0; p < pages.size(); ++p)
+            if (pages[p].place(w, h, x, y)) return x += static_cast<u32>(p) * kSize, true;
+        return false;
+    }
+    bool grow(u32 most) { return pages.size() < most ? (pages.emplace_back(), true) : false; }
+    void release(u32 x, u32 y) { pages[x / kSize].release(x % kSize, y); }
+    f32 used(u32 most) const {
+        u64 pixels = 0;
+        for (const ShelfPage& p : pages) pixels += p.used();
+        return static_cast<f32>(static_cast<f64>(pixels) / (static_cast<f64>(kSize) * kSize * std::max<size_t>(most, pages.size())));
+    }
+};
+// Atlas coordinates of a region: the page is the whole part of u
+struct Region {
+    f32 u0, v0, u1, v1;
+    Region(u32 x, u32 y, u32 w, u32 h) {
+        const f32 page = static_cast<f32>(x / kSize), left = static_cast<f32>(x % kSize);
+        u0 = page + left / kSize, v0 = static_cast<f32>(y) / kSize;
+        u1 = page + (left + static_cast<f32>(w)) / kSize, v1 = static_cast<f32>(y + h) / kSize;
+    }
+};
+
 struct FontFile {
     std::string name, path; // path: asset path
     u64 time = 0;
@@ -221,6 +248,7 @@ struct GlyphSlot { // the atlas region of a glyph
     u32 used = 0;  // the last frame that drew it
     u32 stamp = 0; // Glyph::stamp of the one that has it now, 0: free
     u64 key = 0;
+    u32 large = 0; // sized(): the pixels it takes
 };
 
 struct FoundGlyph { // what a font (or the first other one that has the letter) gives for a code point
@@ -248,6 +276,7 @@ struct Atlas::Impl {
     FontMetrics defaultMetrics;
     u32 rebuilds = 0; // image atlas clears + glyph rebakes (System::render redraws a frame that saw one)
     u32 frame = 1, lastStamp = 0;
+    u64 largeNow = 0; // pixels of the large letters this frame has drawn (sized)
     std::vector<std::pair<u32, u32>> oldest; // eviction: last used, slot
 
     void scanFonts() {
@@ -333,11 +362,14 @@ struct Atlas::Impl {
         slots.clear();
         freeSlots.clear();
         glyphShelves.clear();
+        largeNow = 0;
     }
+    u32 pagesOf(AtlasKind kind) const { return host ? std::clamp(host->atlasPages(kind), 1u, kMaxAtlasPages) : 1u; }
 
     // Room for a glyph: what hasn't been drawn for the longest time makes place, never something this frame has drawn (its quads are out).
-    // false: this frame's glyphs alone fill the atlas
+    // Then a page more. false: this frame's glyphs alone fill the atlas
     bool placeGlyph(u32 w, u32 h, u32& x, u32& y) {
+        if (w >= kSize || h >= kSize) return false;
         if (glyphShelves.place(w, h, x, y)) return true;
         oldest.clear();
         for (u32 i = 0; i < slots.size(); ++i)
@@ -352,7 +384,7 @@ struct Atlas::Impl {
             freeSlots.push_back(oldest[i].second);
             if (((i + 1) % kBatch == 0 || i + 1 == oldest.size()) && glyphShelves.place(w, h, x, y)) return true;
         }
-        return false;
+        return glyphShelves.grow(pagesOf(AtlasKind::Glyphs)) && glyphShelves.place(w, h, x, y);
     }
     bool placeImage(u32 w, u32 h, u32& x, u32& y) {
         for (;;) {
@@ -360,7 +392,7 @@ struct Atlas::Impl {
             auto old = images.end();
             for (auto it = images.begin(); it != images.end(); ++it)
                 if (it->second.placed && it->second.used != frame && (old == images.end() || it->second.used < old->second.used)) old = it;
-            if (old == images.end()) return false;
+            if (old == images.end()) return imageShelves.grow(pagesOf(AtlasKind::Images)) && imageShelves.place(w, h, x, y);
             imageShelves.release(old->second.x, old->second.y);
             images.erase(old);
         }
@@ -390,8 +422,8 @@ struct Atlas::Impl {
         host->uploadAtlas(AtlasKind::Images, x, y, pw, ph, padded.data());
         img.placed = true;
         img.x = x, img.y = y;
-        img.info = {true, w, h, static_cast<f32>(x + 1) / kSize, static_cast<f32>(y + 1) / kSize, static_cast<f32>(x + 1 + w) / kSize,
-                    static_cast<f32>(y + 1 + h) / kSize};
+        const Region at(x + 1, y + 1, w, h);
+        img.info = {true, w, h, at.u0, at.v0, at.u1, at.v1};
         return true;
     }
 
@@ -413,7 +445,7 @@ struct Atlas::Impl {
     }
 
     // Flattens outlines into line segments and computes the SDF directly. stbtt_GetGlyphSDF misses cubic curves (CFF/.otf fonts), so round strokes vanish.
-    static void flatten(const stbtt_vertex* v, int count, f32 scale, std::vector<f32>& seg) {
+    static void flatten(const stbtt_vertex* v, int count, f32 scale, int finer, std::vector<f32>& seg) {
         seg.clear();
         f32 px = 0, py = 0;
         auto line = [&](f32 x, f32 y) {
@@ -431,18 +463,18 @@ struct Atlas::Impl {
             } else if (v[i].type == STBTT_vcurve) {
                 const f32 cx = static_cast<f32>(v[i].cx) * scale, cy = -static_cast<f32>(v[i].cy) * scale;
                 const f32 sx = px, sy = py;
-                constexpr int kSteps = 8;
-                for (int k = 1; k <= kSteps; ++k) {
-                    const f32 t = static_cast<f32>(k) / kSteps, u = 1.0f - t;
+                const int steps = 8 * finer;
+                for (int k = 1; k <= steps; ++k) {
+                    const f32 t = static_cast<f32>(k) / static_cast<f32>(steps), u = 1.0f - t;
                     line(u * u * sx + 2 * u * t * cx + t * t * x, u * u * sy + 2 * u * t * cy + t * t * y);
                 }
             } else if (v[i].type == STBTT_vcubic) {
                 const f32 c0x = static_cast<f32>(v[i].cx) * scale, c0y = -static_cast<f32>(v[i].cy) * scale;
                 const f32 c1x = static_cast<f32>(v[i].cx1) * scale, c1y = -static_cast<f32>(v[i].cy1) * scale;
                 const f32 sx = px, sy = py;
-                constexpr int kSteps = 10;
-                for (int k = 1; k <= kSteps; ++k) {
-                    const f32 t = static_cast<f32>(k) / kSteps, u = 1.0f - t;
+                const int steps = 10 * finer;
+                for (int k = 1; k <= steps; ++k) {
+                    const f32 t = static_cast<f32>(k) / static_cast<f32>(steps), u = 1.0f - t;
                     line(u * u * u * sx + 3 * u * u * t * c0x + 3 * u * t * t * c1x + t * t * t * x,
                          u * u * u * sy + 3 * u * u * t * c0y + 3 * u * t * t * c1y + t * t * t * y);
                 }
@@ -450,58 +482,91 @@ struct Atlas::Impl {
         }
     }
 
-    Glyph bake(FontFile& f, int glyphIndex, u64 key) {
-        Glyph g;
+    // level: baked at kBakePixels times 2 to the level; wide: the padding is kSdfPadding times 2 to that. false: no room without clearing the
+    // atlas, which only level 0 does
+    bool bake(FontFile& f, int glyphIndex, u64 key, u32 level, u32 wide, Glyph& g) {
         g.valid = true;
-        const f32 em = 1.0f / kBakePixels;
+        const f32 pixels = kBakePixels * static_cast<f32>(1u << level), em = 1.0f / pixels, scale = f.scale * static_cast<f32>(1u << level);
+        const int padding = kSdfPadding << wide;
+        const f32 perPixel = kOnEdge / static_cast<f32>(padding); // SDF value per baked pixel
         int advance = 0, lsb = 0;
         stbtt_GetGlyphHMetrics(&f.info, glyphIndex, &advance, &lsb);
-        g.advance = static_cast<f32>(advance) * f.scale * em;
-        if (f.onlyPictures) return g;
+        g.advance = static_cast<f32>(advance) * scale * em;
+        if (f.onlyPictures) return true;
         stbtt_vertex* verts = nullptr;
         const int count = stbtt_GetGlyphShape(&f.info, glyphIndex, &verts);
-        if (count <= 0) return g; // empty glyph (space)
+        if (count <= 0) return true; // empty glyph (space)
         std::vector<f32> seg;
-        flatten(verts, count, f.scale, seg);
+        flatten(verts, count, scale, level > 0 ? 2 : 1, seg);
         stbtt_FreeShape(&f.info, verts);
         int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
-        stbtt_GetGlyphBitmapBox(&f.info, glyphIndex, f.scale, f.scale, &ix0, &iy0, &ix1, &iy1);
-        if (ix1 <= ix0 || iy1 <= iy0) return g;
-        const int xoff = ix0 - kSdfPadding, yoff = iy0 - kSdfPadding;
-        const int w = ix1 - ix0 + kSdfPadding * 2, h = iy1 - iy0 + kSdfPadding * 2;
+        stbtt_GetGlyphBitmapBox(&f.info, glyphIndex, scale, scale, &ix0, &iy0, &ix1, &iy1);
+        if (ix1 <= ix0 || iy1 <= iy0) return true;
+        const int xoff = ix0 - padding, yoff = iy0 - padding;
+        const int w = ix1 - ix0 + padding * 2, h = iy1 - iy0 + padding * 2;
         // One empty texel on every side: a region that is used again has another glyph's texels around it
         const u32 pw = static_cast<u32>(w) + 2, ph = static_cast<u32>(h) + 2;
-        std::vector<u8> sdf(static_cast<size_t>(pw) * ph, 0);
-        const f32 maxDist = static_cast<f32>(kSdfPadding) + 1.0f;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) {
-                const f32 px = static_cast<f32>(x + xoff) + 0.5f, py = static_cast<f32>(y + yoff) + 0.5f;
-                f32 best = maxDist * maxDist;
-                int winding = 0;
-                for (size_t i = 0; i + 3 < seg.size(); i += 4) {
-                    const f32 ax = seg[i], ay = seg[i + 1], bx = seg[i + 2], by = seg[i + 3];
-                    // Nearest distance
-                    const f32 dx = bx - ax, dy = by - ay;
-                    const f32 len2 = dx * dx + dy * dy;
-                    f32 t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
-                    t = std::clamp(t, 0.0f, 1.0f);
-                    const f32 qx = ax + dx * t - px, qy = ay + dy * t - py;
-                    best = std::min(best, qx * qx + qy * qy);
-                    // Winding number (nonzero inside)
-                    if (ay <= py) {
-                        if (by > py && (dx * (py - ay) - (px - ax) * dy) > 0) ++winding;
-                    } else if (by <= py && (dx * (py - ay) - (px - ax) * dy) < 0) {
-                        --winding;
-                    }
-                }
-                const f32 dist = std::sqrt(best) * (winding != 0 ? 1.0f : -1.0f);
-                sdf[(static_cast<size_t>(y) + 1) * pw + static_cast<size_t>(x) + 1] = static_cast<u8>(std::clamp(kOnEdge + dist * kDistScale, 0.0f, 255.0f));
-            }
         u32 ax = 0, ay = 0;
-        if (!placeGlyph(pw, ph, ax, ay)) {
+        if (level > 0) { // drawn smaller when there is no room: it must not cost the letters of ordinary size theirs
+            const u64 area = static_cast<u64>(pw + 1) * (ph + 1);
+            if ((largeNow + area) * 2 > static_cast<u64>(kSize) * kSize * pagesOf(AtlasKind::Glyphs) || !placeGlyph(pw, ph, ax, ay)) return false;
+            largeNow += area;
+        }
+        const size_t columns = static_cast<size_t>(w), rows = static_cast<size_t>(h);
+        const f32 maxDist = static_cast<f32>(padding) + 1.0f;
+        std::vector<f32> best(columns * rows, maxDist * maxDist); // squared distance to the nearest edge
+        std::vector<int> turns((columns + 1) * rows, 0);          // where the winding number changes along a row
+        const auto rowOf = [&](f32 y) { return static_cast<int>(std::floor(y - 0.5f)) - yoff; };
+        for (size_t i = 0; i + 3 < seg.size(); i += 4) {
+            const f32 ax0 = seg[i], ay0 = seg[i + 1], bx0 = seg[i + 2], by0 = seg[i + 3];
+            const f32 dx = bx0 - ax0, dy = by0 - ay0, len2 = dx * dx + dy * dy;
+            // Nearest distance, for the pixels it can be the nearest of
+            const int left = std::max(static_cast<int>(std::floor(std::min(ax0, bx0) - maxDist - 0.5f)) - xoff, 0);
+            const int right = std::min(static_cast<int>(std::ceil(std::max(ax0, bx0) + maxDist - 0.5f)) - xoff, w - 1);
+            const int above = std::max(rowOf(std::min(ay0, by0) - maxDist), 0), below = std::min(rowOf(std::max(ay0, by0) + maxDist) + 1, h - 1);
+            for (int y = above; y <= below; ++y) {
+                const f32 py = static_cast<f32>(y + yoff) + 0.5f;
+                f32* row = &best[static_cast<size_t>(y) * columns];
+                for (int x = left; x <= right; ++x) {
+                    const f32 px = static_cast<f32>(x + xoff) + 0.5f;
+                    const f32 t = len2 > 0 ? std::clamp(((px - ax0) * dx + (py - ay0) * dy) / len2, 0.0f, 1.0f) : 0.0f;
+                    const f32 qx = ax0 + dx * t - px, qy = ay0 + dy * t - py;
+                    row[x] = std::min(row[x], qx * qx + qy * qy);
+                }
+            }
+            // Winding number (nonzero inside): an edge counts for every pixel on its left
+            for (int y = std::max(rowOf(std::min(ay0, by0)), 0); y <= std::min(rowOf(std::max(ay0, by0)) + 1, h - 1); ++y) {
+                const f32 py = static_cast<f32>(y + yoff) + 0.5f;
+                const bool down = ay0 <= py && by0 > py, up = ay0 > py && by0 <= py;
+                if (!down && !up) continue;
+                const auto counts = [&](int x) {
+                    const f32 side = dx * (py - ay0) - (static_cast<f32>(x + xoff) + 0.5f - ax0) * dy;
+                    return down ? side > 0 : side < 0;
+                };
+                int from = 0, to = w; // the first pixel it doesn't count for
+                while (from < to) {
+                    const int middle = (from + to) / 2;
+                    if (counts(middle)) from = middle + 1;
+                    else to = middle;
+                }
+                int* row = &turns[static_cast<size_t>(y) * (columns + 1)];
+                const int by = down ? 1 : -1;
+                row[0] += by, row[from] -= by;
+            }
+        }
+        std::vector<u8> sdf(static_cast<size_t>(pw) * ph, 0);
+        for (size_t y = 0; y < rows; ++y) {
+            int winding = 0;
+            for (size_t x = 0; x < columns; ++x) {
+                winding += turns[y * (columns + 1) + x];
+                const f32 dist = std::sqrt(best[y * columns + x]) * (winding != 0 ? 1.0f : -1.0f);
+                sdf[(y + 1) * pw + x + 1] = static_cast<u8>(std::clamp(kOnEdge + dist * perPixel, 0.0f, 255.0f));
+            }
+        }
+        if (level == 0 && !placeGlyph(pw, ph, ax, ay)) {
             if (host) host->log(LogLevel::Warn, "UI: glyph atlas full (" + std::to_string(glyphs.size()) + " glyphs in one frame) - rebaking");
             resetGlyphs();
-            if (!glyphShelves.place(pw, ph, ax, ay)) return g; // larger than the atlas
+            if (!glyphShelves.place(pw, ph, ax, ay)) return true; // larger than the atlas
         }
         if (host) host->uploadAtlas(AtlasKind::Glyphs, ax, ay, pw, ph, sdf.data());
         if (freeSlots.empty()) {
@@ -512,17 +577,15 @@ struct Atlas::Impl {
             freeSlots.pop_back();
         }
         g.stamp = ++lastStamp;
-        slots[g.slot] = {ax, ay, frame, g.stamp, key};
-        ++ax, ++ay;
+        slots[g.slot] = {ax, ay, frame, g.stamp, key, level > 0 ? (pw + 1) * (ph + 1) : 0u};
         g.x0 = static_cast<f32>(xoff) * em;
         g.y0 = static_cast<f32>(yoff) * em;
         g.x1 = static_cast<f32>(xoff + w) * em;
         g.y1 = static_cast<f32>(yoff + h) * em;
-        g.u0 = static_cast<f32>(ax) / kSize;
-        g.v0 = static_cast<f32>(ay) / kSize;
-        g.u1 = static_cast<f32>(ax + static_cast<u32>(w)) / kSize;
-        g.v1 = static_cast<f32>(ay + static_cast<u32>(h)) / kSize;
-        return g;
+        g.sdfPerEm = 255.0f / perPixel * em;
+        const Region at(ax + 1, ay + 1, static_cast<u32>(w), static_cast<u32>(h));
+        g.u0 = at.u0, g.v0 = at.v0, g.u1 = at.u1, g.v1 = at.v1;
+        return true;
     }
 };
 
@@ -539,12 +602,14 @@ void Atlas::setHost(Host* host) {
     m->sizes.clear();
 }
 
-void Atlas::beginFrame() { ++m->frame; }
+void Atlas::beginFrame() { ++m->frame, m->largeNow = 0; }
 
 bool Atlas::use(const Glyph& glyph) {
     if (!glyph.stamp) return true;
     if (glyph.slot >= m->slots.size() || m->slots[glyph.slot].stamp != glyph.stamp) return false;
-    m->slots[glyph.slot].used = m->frame;
+    GlyphSlot& slot = m->slots[glyph.slot];
+    if (slot.used != m->frame) m->largeNow += slot.large;
+    slot.used = m->frame;
     return true;
 }
 
@@ -579,9 +644,31 @@ Glyph Atlas::glyph(i32& font, u32 codepoint) {
         baked.valid = baked.color = true;
         baked.advance = static_cast<f32>(advance) * file.scale / kBakePixels;
         baked.x0 = box[0], baked.y0 = box[1], baked.x1 = box[2], baked.y1 = box[3];
-    } else baked = m->bake(file, f.index, key); // .notdef if missing
+    } else m->bake(file, f.index, key, 0, 0, baked); // .notdef if missing
     m->glyphs[key] = baked;
     return baked;
+}
+
+Glyph Atlas::sized(i32 font, u32 codepoint, f32 pixels, f32 reach) {
+    constexpr u32 kLevels = 3;
+    u32 level = 0;
+    while (level < kLevels && pixels > kLargeText * static_cast<f32>(1u << level)) ++level;
+    if (font >= 0 && font < static_cast<i32>(m->fonts.size()) && !m->fonts[static_cast<size_t>(font)].onlyPictures)
+        for (; level > 0; --level) {
+            u32 wide = 0; // the narrowest padding that holds it: the distances in it are finer
+            while (wide < level && reach * kBakePixels * static_cast<f32>(1u << level) > static_cast<f32>(kSdfPadding << wide) * 0.9f) ++wide;
+            const FoundGlyph f = m->find(font, codepoint);
+            const u64 key = (static_cast<u64>(level) << 62) | (static_cast<u64>(wide) << 60) | (static_cast<u64>(f.font) << 32) | codepoint;
+            if (const auto it = m->glyphs.find(key); it != m->glyphs.end()) {
+                use(it->second);
+                return it->second;
+            }
+            Glyph baked;
+            if (!m->bake(m->fonts[static_cast<size_t>(f.font)], f.index, key, level, wide, baked)) continue;
+            m->glyphs[key] = baked;
+            return baked;
+        }
+    return glyph(font, codepoint);
 }
 
 bool Atlas::has(i32 font, u32 codepoint) { return font >= 0 && font < static_cast<i32>(m->fonts.size()) && m->find(font, codepoint).index != 0; }
@@ -644,8 +731,6 @@ f32 Atlas::kerning(i32 font, u32 a, u32 b) {
     }
     return it->second;
 }
-
-f32 Atlas::sdfUnitsPerPixel() const { return 255.0f / kDistScale; }
 
 ImageInfo Atlas::image(const std::string& assetPath) {
     if (const auto it = m->images.find(assetPath); it != m->images.end()) {
@@ -771,6 +856,7 @@ void Atlas::reloadChanged() {
 
 u32 Atlas::glyphCount() const { return static_cast<u32>(m->glyphs.size()); }
 u32 Atlas::rebuilds() const { return m->rebuilds; }
-f32 Atlas::used(AtlasKind atlas) const { return (atlas == AtlasKind::Glyphs ? m->glyphShelves : m->imageShelves).used(); }
+f32 Atlas::used(AtlasKind atlas) const { return (atlas == AtlasKind::Glyphs ? m->glyphShelves : m->imageShelves).used(m->pagesOf(atlas)); }
+u32 Atlas::pages(AtlasKind atlas) const { return static_cast<u32>((atlas == AtlasKind::Glyphs ? m->glyphShelves : m->imageShelves).pages.size()); }
 
 } // namespace mkui

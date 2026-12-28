@@ -13,7 +13,7 @@
 //      blend SrcAlpha / OneMinusSrcAlpha (straight alpha). Edges are feathered over one pixel.
 //      DrawTexture::Glyphs is the SDF glyph atlas (R8): alpha = smoothstep around 0.5, or an alpha test at 0.5, times the vertex color.
 //      Approximations: shadows fall off in a few straight pieces, radial gradients are interpolated across a fan, an image is made darker
-//      but not brighter (color1 white; Raster.h can draw those), backdrop blur isn't applied.
+//      but not brighter (color1 white; Raster.h can draw those), backdrop blur isn't applied and a layer (kQuadLayer) is drawn as if it wasn't one.
 namespace mkui {
 
 enum class DrawTexture : u8 {
@@ -35,6 +35,7 @@ struct DrawCommand {
     BlendMode blend = BlendMode::Normal; // Ui.h, kQuadBlendShift: the factors are for premultiplied colors (or draw it like the others)
     bool invert = false;                 // blend is Invert
     f32 clip[4] = {}; // scissor x0, y0, x1, y1 in pixels (may be far outside the screen: clamp it)
+    u32 page = 0;     // of the texture's atlas (0 unless Host::atlasPages gives more); the vertices' u is without it
 };
 
 struct DrawList {

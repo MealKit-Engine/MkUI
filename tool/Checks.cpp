@@ -156,7 +156,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     out.info = m_ui.info(screen);
     for (const std::string& e : out.info.errors) out.issues.push_back({Issue::Error, {}, 0, e, {}});
 
-    const AtlasPixels atlases{m_host.glyphs.data(), m_host.images.data()};
+    const AtlasPixels atlases = m_host.atlas();
     for (const TextFinding& f : checkTexts(out.boxes, m_quads, m_ui.quadBoxes(), out.info, m_viewport, rules.text, measure ? &atlases : nullptr, &m_picture)) {
         const NodeBox& b = out.boxes[f.box];
         const auto add = [&](std::vector<CheckIssue>& to, Issue issue) {
@@ -186,7 +186,7 @@ Canvas ScreenChecker::thumbnail(u32 width) {
     Canvas out;
     const f32 k = std::min(1.0f, static_cast<f32>(width) / std::max(m_viewport.width, m_viewport.height));
     out.clear(static_cast<u32>(std::max(1.0f, std::round(m_viewport.width * k))), static_cast<u32>(std::max(1.0f, std::round(m_viewport.height * k))), kGameColor);
-    const AtlasPixels atlases{m_host.glyphs.data(), m_host.images.data()};
+    const AtlasPixels atlases = m_host.atlas();
     std::vector<Quad> small;
     small.reserve(m_quads.size());
     for (const Quad& q : m_quads) small.push_back(scaledQuad(q, k));
