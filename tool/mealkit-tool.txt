@@ -5,3 +5,4 @@ exe MkUI
 version @MKUI_VERSION@
 protocol 1
 opens .ui
+writes .ui

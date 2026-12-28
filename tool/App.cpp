@@ -27,6 +27,10 @@ bool DesignerHost::readFile(const std::string& path, std::string& out) {
         out = themeDraft;
         return true;
     }
+    if (const auto draft = drafts.find(path); draft != drafts.end()) {
+        out = draft->second;
+        return true;
+    }
     if (readText(assetFile(path), out)) return true;
     return std::any_of(moduleAssets.begin(), moduleAssets.end(), [&](const std::filesystem::path& m) { return readText(m / pathOf(path), out); });
 }

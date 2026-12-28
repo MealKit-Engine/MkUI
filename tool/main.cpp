@@ -1,6 +1,8 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
 //   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang ko|en] [--game-lang <language>]
 //         [--command <name>] [--palette <text>] [--frames N --capture <png>]
+//   MkUI --write ui/menu.ui --from <text file> --project <project folder> [--base <text file>] [--dry-run]   the whole new text of a file, checked
+//         first; --undo-write ui/menu.ui --project <project folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkUI --focus-check|--theme-check --project <project folder>
 //   MkUI --convert [--dry-run] --project <project folder>
 //   MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]
@@ -25,13 +27,14 @@ namespace {
 
 int main(int argc, char** argv) {
     std::string project, file, show, values, take, gameLang;
-    bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false, convert = false, dryRun = false;
+    bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false, convert = false;
     mkui::tool::CheckOptions checks;
     float zoom = 1.0f;
+    mkcontract::WriteJob write;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     int resolution = 0;
     for (int i = 1; i < argc; ++i) {
-        if (common.take(i, argc, argv)) continue;
+        if (common.take(i, argc, argv) || write.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) file = argv[++i];
         else if (std::strcmp(argv[i], "--show") == 0 && i + 1 < argc) show = argv[++i];
@@ -45,7 +48,6 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--focus-check") == 0) focusCheck = true;
         else if (std::strcmp(argv[i], "--theme-check") == 0) themeCheck = true;
         else if (std::strcmp(argv[i], "--convert") == 0) convert = true;
-        else if (std::strcmp(argv[i], "--dry-run") == 0) dryRun = true;
         else if (std::strcmp(argv[i], "--layout-check") == 0) checks.layout = true;
         else if (std::strcmp(argv[i], "--text-check") == 0) checks.text = true;
         else if (std::strcmp(argv[i], "--image-check") == 0) checks.image = true;
@@ -57,6 +59,10 @@ int main(int argc, char** argv) {
             SDL_Log("MkUI %s", MKUI_VERSION);
             return 0;
         }
+    }
+    if (write.asked()) {
+        write.project = project;
+        return mkcontract::runWrite(write, {{".ui"}, [&](const std::string& text) { return mkui::tool::writeFindings(project, write.file, text); }});
     }
     if (taking) {
         if (project.empty()) {
@@ -77,7 +83,7 @@ int main(int argc, char** argv) {
             std::printf("--convert needs --project <folder>\n");
             return 1;
         }
-        return mkui::tool::convertProject(project, dryRun);
+        return mkui::tool::convertProject(project, write.dryRun);
     }
     if (focusCheck || themeCheck) {
         if (project.empty()) {
