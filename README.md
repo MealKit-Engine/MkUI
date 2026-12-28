@@ -436,6 +436,8 @@ MkUI --focus-check --project <project folder> [--file ui/menu.ui]   # no window:
 MkUI --take-backdrop [<set>] --project <project folder> --file ui/menu.ui   # no window: a running game's picture without its UI, shown behind the screen in Preview
 MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]   # no window: saves what a running game shows as a value set; exit 1 when it has no such screen open
 MkUI --convert [--dry-run] --project <project folder>   # no window: writes older `.ui` files, the modules' too, in today's version of the format (`include/mkui/Format.h`); exit 1 when one can't be read
+MkUI --write <ui/x.ui> --from <text file> --project <folder> [--base <text file>] [--dry-run]   # no window: the whole new text of that file under assets, checked first; prints the difference, exit 1 when it brings in a mistake (MealKit-Contract docs/CONTRACT.md "Writing asset files")
+MkUI --undo-write <ui/x.ui> --project <folder> [--dry-run]   # takes back the newest --write of that file, unless it was changed since
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures

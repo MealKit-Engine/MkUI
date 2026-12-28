@@ -2,6 +2,8 @@
 #include "Checks.h"
 #include "ThemeRename.h"
 
+#include <mkcontract/Files.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -164,6 +166,36 @@ void testNestedLists() {
     check(shared["squads[0].members"] == "1" && shared["squads[0].members[0].name"] == "All", "a list the rows share comes from the screen");
 }
 
+// What --write says about a new text
+void testWriteFindings() {
+    const Project project("write");
+    const std::string theme = "color accent #FF8000\nstyle big\n  fontSize 40\nend\n", hud = "board hud 1920 1080\nuse ok ui/components/button.ui\n  size 200 80\nend\ntext score\n  size 400 60\n  content 1234567\n  style big\nend\nend\n",
+                      button = "board button 200 80\nframe back\n  size 200 80\n  fill $accent\nend\nend\n";
+    project.write("assets/ui/theme.ui", theme), project.write("assets/ui/hud.ui", hud), project.write("assets/ui/components/button.ui", button);
+    fs::create_directories(project.dir / "assets" / "fonts");
+    fs::copy_file(TEST_FONT, project.dir / "assets" / "fonts" / "Pretendard-Regular.ttf");
+    const std::string dir = mkcontract::utf8Of(project.dir);
+    const auto findings = [&](const char* file, const std::string& text) {
+        std::string out;
+        for (const mkcontract::Finding& f : writeFindings(dir, file, text)) out += (f.error ? "error " : "warning ") + std::to_string(f.line) + " " + f.text + "\n";
+        return out;
+    };
+    const auto with = [](std::string text, const std::string& from, const std::string& to) { return text.replace(text.find(from), from.size(), to); };
+    const auto same = [&](const char* file, const std::string& text) {
+        const std::string found = findings(file, text);
+        if (!found.empty()) std::printf("%s: %s", file, found.c_str());
+        return found.empty();
+    };
+    check(same("ui/hud.ui", hud) && same("ui/theme.ui", theme) && same("ui/components/button.ui", button), "nothing is wrong with the files as they are");
+    check(same("ui/new.ui", hud), "a screen that isn't there yet");
+    check(findings("ui/hud.ui", with(hud, "  content", "  cotnent")).find("error 7 ") != std::string::npos, "a line that can't be read, with its number");
+    check(findings("ui/hud.ui", with(hud, "  style big", "  style bgi")).find("error 8 ") != std::string::npos, "a style nobody has");
+    check(findings("ui/theme.ui", with(theme, "accent", "accnet")).find("ui/components/button.ui") != std::string::npos, "a color of the theme that a component still uses");
+    check(findings("ui/hud.ui", with(hud, "button.ui", "botton.ui")).find("botton.ui") != std::string::npos, "a component that isn't there");
+    check(findings("ui/hud.ui", with(hud, "size 400 60", "size 4 60")).find("warning 0 score") != std::string::npos, "a cut text is a warning");
+    check(!findings("hud.ui", hud).empty(), "a screen outside of ui/");
+}
+
 } // namespace
 
 int main() {
@@ -171,6 +203,7 @@ int main() {
     testRename();
     testConvert();
     testNestedLists();
+    testWriteFindings();
     std::printf("mkui tool: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

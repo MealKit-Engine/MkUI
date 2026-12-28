@@ -55,6 +55,7 @@ public:
     std::vector<std::string> warnings;          // log lines since the screen was opened (shown in Problems)
     std::string themeDraft;                     // the Theme panel's unsaved text, read instead of ui/theme.ui while hasThemeDraft
     bool hasThemeDraft = false;
+    std::map<std::string, std::string> drafts;  // texts read instead of these files ("ui/components/button.ui")
     bool quiet = false;                         // drops log lines (the editor's own parse of the text on every edit)
     std::vector<u8> glyphs, images;             // the pages in use: kAtlasSize² (R8) and kAtlasSize² × 4 (RGBA8) each
     struct Region {
