@@ -24,7 +24,7 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkK
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 # Everything but main(), once for the app and its tests
-add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp PenpotServer.h PenpotServer.cpp Strings.h Strings.cpp)
+add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp PenpotServer.h PenpotServer.cpp Strings.h)
 target_link_libraries(mkui_app PUBLIC mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
     target_link_libraries(mkui_app PUBLIC ws2_32) # Penpot plugin server sockets
@@ -47,11 +47,11 @@ foreach(config Debug Release RelWithDebInfo MinSizeRel)
     set_target_properties(MkUI PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${upper} ${CMAKE_BINARY_DIR}/bin)
 endforeach()
 if(MKUI_BUILD_TESTS)
-    # Every tr() text of the app has its Korean line (engine docs/TOOL_DESIGN.md section 4)
-    add_executable(mkui_strings_test ../tests/StringsTest.cpp Strings.cpp)
+    # Every tr() text of the app has its line in every strings/<code>.txt (engine docs/TOOL_DESIGN.md section 4)
+    add_executable(mkui_strings_test ../tests/StringsTest.cpp)
     target_include_directories(mkui_strings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(mkui_strings_test PRIVATE mkkit_strings)
-    target_compile_definitions(mkui_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(mkui_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" STRINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../strings")
     if(MSVC)
         target_compile_options(mkui_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
@@ -91,6 +91,8 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
+# Language files, read from beside the executable
+mkkit_app_strings(MkUI ../strings)
 
 # App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
 mkkit_embed_file(MkUI res/MkUI.png kAppIconPng)

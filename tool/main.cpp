@@ -1,5 +1,5 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
-//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang ko|en] [--game-lang <language>]
+//   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang <code>] [--game-lang <language>]
 //         [--command <name>] [--palette <text>] [--frames N --capture <png>]
 //   MkUI --write ui/menu.ui --from <text file> --project <project folder> [--base <text file>] [--dry-run]   the whole new text of a file, checked
 //         first; --undo-write ui/menu.ui --project <project folder> [--dry-run] takes the last one back (mkcontract/Write.h)
