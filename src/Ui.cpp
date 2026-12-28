@@ -16,6 +16,7 @@ void System::Impl::loadScreen(Screen& s) {
     if (s.hasDraft) parseDocument(s.draft, s.path, s.doc, host, &theme);
     else loadDocument(s.path, s.doc, host, &theme);
     s.fileTime = host.fileTime(s.path);
+    if (atlas.streaming()) requestImages(s.doc);
     for (const std::string& e : s.doc.errors) warn("UI: " + e);
     s.baseNodes.clear();
     s.atHeld.clear();
@@ -523,6 +524,28 @@ void System::reloadTheme() {
     for (Screen& s : m->screens) m->loadScreen(s);
 }
 
+void System::Impl::requestImages(const Document& doc) {
+    for (const Node& d : doc.nodes) {
+        atlas.request(d.image);
+        atlas.request(d.mask);
+        for (size_t at = d.textContent.find("<img:"); at != std::string::npos; at = d.textContent.find("<img:", at + 5))
+            if (const size_t end = d.textContent.find_first_of("><{\n", at + 5); end != std::string::npos && d.textContent[end] == '>') atlas.request(d.textContent.substr(at + 5, end - at - 5));
+    }
+}
+
+void System::setImageStreaming(bool on, f32 budgetMs) {
+    m->atlas.setStreaming(on);
+    m->imageBudget = std::max(budgetMs, 0.0f);
+}
+bool System::imageStreaming() const { return m->atlas.streaming(); }
+void System::preloadImage(const std::string& assetPath) { m->atlas.request(assetPath); }
+void System::preload(const std::string& uiPath) {
+    m->ensureTheme();
+    Document doc;
+    if (loadDocument(uiPath, doc, m->host, &m->theme)) m->requestImages(doc);
+}
+u32 System::imagesLoading() const { return m->atlas.loading(); }
+
 ScreenId System::openWorld(const std::string& uiPath) {
     const ScreenId id = open(uiPath, 0);
     m->find(id)->worldTemplate = true;
@@ -675,6 +698,7 @@ const std::vector<Quad>& System::render() {
     for (int pass = 0;; ++pass) {
         m->baking = false;
         m->atlas.beginFrame();
+        if (pass == 0) m->atlas.pump(m->imageBudget);
         m->syncAtlas();
         const u32 rebuildsBefore = m->atlas.rebuilds();
         m->quadsWhole = false;

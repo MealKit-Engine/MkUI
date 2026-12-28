@@ -725,6 +725,7 @@ void System::Impl::rebuild(Screen& s, bool dataChanged) {
                 s.nodes[i].motion = o.motion;
                 s.nodes[i].shownAt = o.shownAt, s.nodes[i].pointerPlays = o.pointerPlays;
                 s.nodes[i].page = o.page;
+                s.nodes[i].shownImage = o.shownImage;
                 s.nodes[i].stateInit = o.stateInit;
                 s.nodes[i].wasWanted = o.wasWanted;
                 s.nodes[i].typeTime = o.typeTime, s.nodes[i].typeDone = o.typeDone;

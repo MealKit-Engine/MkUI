@@ -2,6 +2,7 @@
 
 #include "mkui/Types.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,17 @@ public:
     virtual void setClipboard(const std::string& /*text*/) {}
     // PNG/JPEG → RGBA8. false if it can't be decoded
     virtual bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) = 0;
+    // For pictures that load beside the game (System::setImageStreaming). runJob starts a job on another thread, a few at a time are asked for.
+    // false: there is none now, and System::render loads the picture itself, within its budget. A job that hasn't begun when the System is gone
+    // does nothing; one that runs is waited for. It calls loadImage: a host that takes jobs makes that one safe on any thread
+    virtual bool runJob(std::function<void()> /*job*/) { return false; }
+    virtual bool loadImage(const std::string& assetPath, u32& width, u32& height, std::vector<u8>& rgba) {
+        std::string bytes;
+        return readFile(assetPath, bytes) && decodeImage(bytes, width, height, rgba);
+    }
+    // The size decodeImage would give, without decoding (main thread): what is as large as its picture gets its place before the picture is there.
+    // false: not known, such a picture is loaded on the spot
+    virtual bool imageSize(const std::string& /*assetPath*/, u32& /*width*/, u32& /*height*/) { return false; }
     // How many pages an atlas may grow to (at most kMaxAtlasPages). A page more is only used once a single frame fills the ones before it.
     // With more than one, what is drawn from page p has p added to its u coordinates (Quad::uv, atlasPage), and uploads for it come with
     // p * kAtlasSize added to x

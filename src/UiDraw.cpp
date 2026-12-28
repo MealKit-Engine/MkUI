@@ -282,7 +282,7 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
                 const std::string& path = sh.images[static_cast<size_t>(g.image)];
                 const ImageInfo img = atlas.picture(path, (g.advance - run.letterSpacing) * k, run.size * k);
                 if (!img.valid) bindingError(s, "image assets/" + path + " not found (inline <img:>)");
-                else if (g.advance > 0.0f) {
+                else if (!img.loading && g.advance > 0.0f) {
                     const f32 h = run.size, w = g.advance - run.letterSpacing - g.shift * 2.0f;
                     const f32 top = baseline + (fm.descent - fm.ascent) * run.size * 0.5f - h * 0.5f;
                     Quad q;
@@ -788,6 +788,7 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const bool away = d.backHidden && facing < 0.0f;
     if (!ghost) n.shownAt.away = away;
     if (away) return leave();
+    if (!d.mask.empty() && atlas.picture(d.mask, r.w, r.h).loading) return leave(); // whole it would be wrong
     if (!d.sweepField.empty()) {
         Value sv;
         if (resolve(s, n, d.sweepField, sv)) v.sweep = static_cast<f32>(d.sweepRange.apply(numberOf(sv)));
@@ -912,6 +913,13 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     if (imagePath) {
         ImageInfo img = atlas.picture(*imagePath, 0.0f, 0.0f); // an .svg: only its size, the picture follows once it is known how large it is drawn
         if (!img.valid) bindingError(s, "image assets/" + *imagePath + " not found");
+        if (!d.imageField.empty() && n.listIndex < 0 && !s.worldTemplate && atlas.streaming()) {
+            if (img.loading && !n.shownImage.empty()) {
+                imagePath = &n.shownImage;
+                img = atlas.picture(*imagePath, 0.0f, 0.0f);
+            } else if (img.valid && !img.loading) n.shownImage = *imagePath;
+        }
+        if (img.loading) img.valid = false;
         Rect to = r; // where the picture goes: "fit" leaves room beside it or cuts it
         f32 cutX = 0.0f, cutY = 0.0f; // of the picture, on each side
         const bool sliced = d.slice[0] > 0 || d.slice[1] > 0 || d.slice[2] > 0 || d.slice[3] > 0;

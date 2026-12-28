@@ -13,7 +13,7 @@
 //   Vector pictures (.svg) are drawn into the image atlas at the size they are shown in, so they stay sharp; what the runtime draws
 //   itself (gradients of many colors, shapes, inner shadows) goes there too.
 // When an atlas fills up, what hasn't been drawn for the longest time makes room. When one frame needs more than fits, the atlas gets
-// another page if the host takes one (Host::atlasPages); only when all of them are full it's
+// another page if the host takes one (Host::atlasPages), as when only pictures loaded ahead could make room; only when all of them are full it's
 // cleared and rebaked (warning); images are then read again as they're drawn, and System::render draws that frame once more so no
 // quad keeps the old atlas regions. View-side only, so unrelated to determinism.
 namespace mkui {
@@ -56,6 +56,7 @@ struct ImageInfo {
     bool valid = false;
     u32 width = 0, height = 0; // source pixels
     f32 u0 = 0, v0 = 0, u1 = 0, v1 = 0;
+    bool loading = false; // valid, but nothing to draw yet (setStreaming): width and height are 0, sized() has them
 };
 
 class Atlas {
@@ -89,8 +90,19 @@ public:
     u32 sequence(i32& fontInOut, const u32* codepoints, size_t count, size_t& used);
 
     ImageInfo image(const std::string& assetPath);
+    // image() with its size known, also while it loads
+    ImageInfo measured(const std::string& assetPath);
     // The picture for a place of w x h pixels: an .svg is drawn at that size (0: only its own size is asked for), anything else is image()
     ImageInfo picture(const std::string& assetPath, f32 w, f32 h);
+
+    // Loading beside the game: image() of a picture that isn't there starts it and says `loading`, and beginFrame-time pump() puts finished
+    // ones into the atlas until budgetMs is spent (at least one). What was on the screen a frame ago never goes away for it: a picture
+    // that lost its region or whose file changed is loaded on the spot, as all are without streaming
+    void setStreaming(bool on);
+    bool streaming() const;
+    void request(const std::string& assetPath); // ahead of its first use, with or without streaming
+    void pump(f32 budgetMs);
+    u32 loading() const; // requested and not in the atlas
 
     // Pictures the caller draws, by a key that says all that is in them. false: not there (any more), draw it and give it to add()
     bool made(u64 key, ImageInfo& out);
