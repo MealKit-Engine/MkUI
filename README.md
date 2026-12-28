@@ -233,6 +233,7 @@ aren't put together. A text input shows right-to-left text in its order too; its
 | in `animate`: `delay <seconds>`, `loop loop\|pingpong <times>` | Waits first; stops after that many times |
 | in `animate`: `event <seconds> <action>`, `onEnd <action>` | Actions fired on the way (sounds) and when it is over |
 | in `animate`: `path <x0> <y0> <x1> <y1> ... [turn]` | Moves along a smooth line through the points at an even speed; `turn` also turns the node |
+| `animate` in `ui/theme.ui` | Every screen can `play` it; one of the same name in the screen comes first |
 | `playDelay <seconds> [<more>]` | Waits before the animation and the show look, `<more>` longer for each row or sibling before it |
 | `moveTransition <seconds> [easing]` | Glides when the layout puts the node elsewhere in its parent |
 | `countUp <seconds>` | Numbers in a text run to their new value |
@@ -317,7 +318,8 @@ Engines with their own reflection implement `mkui::Binder` instead (MealKit bind
 
 `mkui/Source.h` edits `.ui` text while keeping comments and order (what an editor uses).
 
-`mkui/AnimationSource.h` does the same for `animate` blocks.
+`mkui/AnimationSource.h` does the same for `animate` blocks (`copyAnimation` shares one through the theme); `playSteps` (`mkui/Document.h`) lists what moves
+when a screen opens, and when.
 
 `mkui/Raster.h` draws the quads on the CPU with the math of the reference shader, the same picture on every PC, and `mkui/Check.h` uses it
 to measure text size and contrast and to compare a screen with an earlier picture. For tools, not for games.
@@ -364,6 +366,10 @@ files the game reads as they are.
 - **Timeline** (beside Problems) edits `animate` blocks of the screen: a track per property, keys that are dragged, added with a double
   click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
   play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
+  Under the settings are the animation's `delay`, its `onEnd` action and its `path`, whose points are dragged in the preview (a double click on
+  the line adds one); actions sent on the way (`event`) have a track of their own. **Whole screen** puts every node that plays something when
+  the screen opens under the other, on one time line: a bar is dragged to let its node wait (`playDelay`), and the selected one shows its keys.
+  An animation moves to the theme with one button, where every screen can play it, and one of the theme is copied into the screen to change it there alone.
   The easing lists end in a **curve** with two handles to drag, which writes `bezier(...)`, and a dot that shows how it feels.
 - **Pen** (P over the preview) draws a `shape path`: a click makes a corner, a drag a curve, the first point closes it and Enter leaves it open.
   On a selected path it moves points and handles (Alt breaks a round point), a click on the outline adds a point, Delete takes one away

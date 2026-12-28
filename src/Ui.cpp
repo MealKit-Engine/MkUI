@@ -952,6 +952,10 @@ void System::setPreviewAnimation(ScreenId screen, i32 node, const std::string& a
     s->previewAnimTime = seconds;
 }
 
+void System::setPreviewClock(ScreenId screen, f32 seconds) {
+    if (Screen* s = m->find(screen)) s->previewClock = seconds;
+}
+
 void System::setDraft(ScreenId screen, const std::string* text) {
     Screen* s = m->find(screen);
     if (!s) return;

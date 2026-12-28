@@ -62,8 +62,19 @@ bool isEasing(const std::string& s) {
     Ease unused;
     return parseEase(s, unused);
 }
-// Lines the timeline doesn't show and keeps as they are
-bool isKept(const std::string& word) { return word == "delay" || word == "event" || word == "onEnd" || word == "path"; }
+bool readDelay(const std::vector<std::string>& w, f32& out) { return w.size() == 2 && number(w[1], out) && out >= 0.0f; }
+bool readEvent(const std::vector<std::string>& w, AnimationEvent& out) {
+    if (w.size() != 3 || !number(w[1], out.time) || out.time < 0.0f) return false;
+    out.action = w[2];
+    return true;
+}
+bool readPath(const std::vector<std::string>& w, std::vector<f32>& out, bool& turns) {
+    turns = w.back() == "turn";
+    out.assign(w.size() - (turns ? 2 : 1), 0.0f);
+    for (size_t i = 0; i < out.size(); ++i)
+        if (!number(w[i + 1], out[i])) return false;
+    return out.size() >= 4 && out.size() % 2 == 0;
+}
 
 // Index of the block's "end", lines.size() when there is none
 size_t endOf(const std::vector<std::string>& lines, size_t head) {
@@ -78,11 +89,33 @@ f32 lastKey(const AnimationBlock& b) {
     return last;
 }
 
+std::string pathLine(const AnimationBlock& b) {
+    std::string out = "path";
+    for (const f32 v : b.path) out += " " + written(v);
+    return out + (b.pathTurns ? " turn" : "");
+}
+
+// The lines before the board, blocks and all: where a new "animate" block goes, behind the last one there is
+size_t placeForAnimation(const std::string& text, const std::vector<std::string>& lines) {
+    if (const std::vector<AnimationBlock> old = animationBlocks(text); !old.empty()) return std::min(endOf(lines, old.back().line - 1) + 1, lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::vector<std::string> w = wordsOf(lines[i]);
+        if (!w.empty() && w[0] == "board") {
+            while (i > 0 && !lines[i - 1].empty() && lines[i - 1][0] == '#') --i; // the board's own comment stays on it
+            return i;
+        }
+        if (!w.empty() && w[0] == "style") i = endOf(lines, i);
+    }
+    return lines.size();
+}
+
 std::string keyLine(const AnimationKey& k) {
     return "key " + written(k.time) + " " + k.property + " " + k.value + (k.easing.empty() ? "" : " " + k.easing);
 }
 
 } // namespace
+
+bool AnimationBlock::isRaw(const std::string& word) const { return std::find(raw.begin(), raw.end(), word) != raw.end(); }
 
 std::vector<AnimationBlock> animationBlocks(const std::string& text) {
     const std::vector<std::string> lines = linesOf(text);
@@ -108,7 +141,23 @@ std::vector<AnimationBlock> animationBlocks(const std::string& text) {
             if (w.empty()) continue;
             f32 v = 0;
             if (w[0] == "duration" && w.size() == 2 && number(w[1], v) && v > 0.0f) b.duration = v, b.timed = true;
-            else if (isKept(w[0])) continue;
+            else if (w[0] == "delay") {
+                if (readDelay(w, v)) b.delay = v;
+                else b.raw.push_back(w[0]);
+            } else if (w[0] == "event") {
+                AnimationEvent e;
+                e.line = line;
+                if (readEvent(w, e)) b.events.push_back(std::move(e));
+                else b.raw.push_back(w[0]);
+            } else if (w[0] == "onEnd") {
+                if (w.size() == 2) b.onEnd = w[1];
+                else b.raw.push_back(w[0]);
+            } else if (w[0] == "path") {
+                std::vector<f32> points;
+                bool turns = false;
+                if (readPath(w, points, turns)) b.path = std::move(points), b.pathTurns = turns;
+                else b.raw.push_back(w[0]);
+            }
             else if (w[0] == "loop" && (w.size() == 2 || w.size() == 3)) b.loop = w.size() == 2 ? w[1] : w[1] + " " + w[2];
             else if (w[0] == "easing" && w.size() == 2 && isEasing(w[1])) b.easing = w[1];
             else if (w[0] == "key" && (w.size() == 4 || (w.size() == 5 && isEasing(w[4]))) && number(w[1], v) && v >= 0.0f && isProperty(w[2]))
@@ -145,7 +194,7 @@ u32 setAnimation(std::string& text, const AnimationBlock& block) {
         }
         return k.line && other && count == 2 && k.easing.empty() && other->easing.empty() && k.time == 0.0f && std::fabs(other->time - block.duration) < 1e-4f ? other : nullptr;
     };
-    bool allPairs = !block.keys.empty(), anyKey = false;
+    bool anyKey = false;
     struct Out {
         std::string text;
         const AnimationKey* key = nullptr; // of a "key" line
@@ -153,14 +202,39 @@ u32 setAnimation(std::string& text, const AnimationBlock& block) {
     std::vector<Out> body;
     std::vector<const AnimationKey*> placed;
     for (const AnimationKey& k : block.keys)
-        if (const AnimationKey* o = pair(k); !o && !(std::any_of(block.keys.begin(), block.keys.end(), [&](const AnimationKey& f) { return pair(f) == &k; }))) allPairs = false, anyKey = true;
+        if (const AnimationKey* o = pair(k); !o && !(std::any_of(block.keys.begin(), block.keys.end(), [&](const AnimationKey& f) { return pair(f) == &k; }))) anyKey = true;
     const f32 natural = anyKey ? lastKey(block) : 1.0f; // what the reader takes without a duration line
-    const bool writeDuration = block.timed || block.duration > natural + 1e-4f || (allPairs && std::fabs(block.duration - 1.0f) > 1e-4f);
-    bool hasDuration = false, hasLoop = false, hasEasing = false;
+    const bool writeDuration = block.timed || block.duration > natural + 1e-4f || (!anyKey && std::fabs(block.duration - 1.0f) > 1e-4f);
+    bool hasDuration = false, hasLoop = false, hasEasing = false, hasDelay = false, hasEnd = false, hasPath = false;
+    std::vector<const AnimationEvent*> fired;
     for (size_t l = head + 1; block.line && l < end; ++l) {
         const std::vector<std::string> w = wordsOf(lines[l]);
         const std::string indent = lines[l].substr(0, std::min(lines[l].find_first_not_of(" \t"), lines[l].size()));
-        if (w.empty() || isKept(w[0])) body.push_back({lines[l]});
+        f32 delay = 0.0f;
+        AnimationEvent event;
+        std::vector<f32> points;
+        bool turns = false;
+        if (w.empty()) body.push_back({lines[l]});
+        else if (w[0] == "delay" && readDelay(w, delay)) { // a line that says the same stays as it is written
+            if (delay == block.delay) body.push_back({lines[l]});
+            else if (block.delay > 0.0f && !hasDelay) body.push_back({indent + "delay " + written(block.delay)});
+            hasDelay = true;
+        } else if (w[0] == "event" && readEvent(w, event)) {
+            for (const AnimationEvent& e : block.events) {
+                if (e.line != l + 1) continue;
+                body.push_back({e.time == event.time && e.action == event.action ? lines[l] : indent + "event " + written(e.time) + " " + e.action});
+                fired.push_back(&e);
+                break;
+            }
+        } else if (w[0] == "onEnd" && w.size() == 2) {
+            if (w[1] == block.onEnd) body.push_back({lines[l]});
+            else if (!block.onEnd.empty() && !hasEnd) body.push_back({indent + "onEnd " + block.onEnd});
+            hasEnd = true;
+        } else if (w[0] == "path" && readPath(w, points, turns)) {
+            if (points == block.path && turns == block.pathTurns) body.push_back({lines[l]});
+            else if (!block.path.empty() && !hasPath) body.push_back({indent + pathLine(block)});
+            hasPath = true;
+        } else if (w[0] == "delay" || w[0] == "event" || w[0] == "onEnd" || w[0] == "path") body.push_back({lines[l]});
         else if (w[0] == "duration") {
             if (writeDuration && !std::exchange(hasDuration, true)) body.push_back({indent + "duration " + written(block.duration)});
         } else if (w[0] == "loop") {
@@ -184,6 +258,8 @@ u32 setAnimation(std::string& text, const AnimationBlock& block) {
     if (writeDuration && !hasDuration) settings.push_back("  duration " + written(block.duration));
     if (!block.loop.empty() && !hasLoop) settings.push_back("  loop " + block.loop);
     if (!block.easing.empty() && !hasEasing) settings.push_back("  easing " + block.easing);
+    if (block.delay > 0.0f && !hasDelay) settings.push_back("  delay " + written(block.delay));
+    if (!block.path.empty() && !hasPath) settings.push_back("  " + pathLine(block));
     for (size_t i = 0; i < settings.size(); ++i) body.insert(body.begin() + static_cast<std::ptrdiff_t>(i), Out{settings[i]});
     std::vector<const AnimationKey*> fresh;
     for (const AnimationKey& k : block.keys)
@@ -200,24 +276,15 @@ u32 setAnimation(std::string& text, const AnimationBlock& block) {
         if (best < 0.0f) at = first;
         body.insert(body.begin() + static_cast<std::ptrdiff_t>(at), Out{"  " + keyLine(*k), k});
     }
+    for (const AnimationEvent& e : block.events)
+        if (std::find(fired.begin(), fired.end(), &e) == fired.end()) body.push_back({"  event " + written(e.time) + " " + e.action});
+    if (!block.onEnd.empty() && !hasEnd) body.push_back({"  onEnd " + block.onEnd});
     std::vector<std::string> out{"animate " + block.name};
     for (Out& o : body) out.push_back(std::move(o.text));
     out.push_back("end");
     if (block.line) {
         lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(head), lines.begin() + static_cast<std::ptrdiff_t>(end) + 1);
-    } else {
-        head = lines.size();
-        for (size_t i = 0; i < lines.size(); ++i) {
-            const std::vector<std::string> w = wordsOf(lines[i]);
-            if (!w.empty() && w[0] == "board") {
-                head = i;
-                while (head > 0 && !lines[head - 1].empty() && lines[head - 1][0] == '#') --head; // the board's own comment stays on it
-                break;
-            }
-            if (!w.empty() && w[0] == "style") i = endOf(lines, i);
-        }
-        if (const std::vector<AnimationBlock> old = animationBlocks(text); !old.empty()) head = std::min(endOf(lines, old.back().line - 1) + 1, lines.size());
-    }
+    } else head = placeForAnimation(text, lines);
     lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(head), out.begin(), out.end());
     text = join(text, lines);
     return static_cast<u32>(head + 1);
@@ -232,6 +299,21 @@ bool removeAnimation(std::string& text, u32 line) {
     lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(line - 1), lines.begin() + static_cast<std::ptrdiff_t>(end) + 1);
     text = join(text, lines);
     return true;
+}
+
+u32 copyAnimation(const std::string& from, u32 line, std::string& to) {
+    const std::vector<std::string> source = linesOf(from);
+    if (line == 0 || line > source.size()) return 0;
+    const std::vector<std::string> w = wordsOf(source[line - 1]);
+    const size_t end = endOf(source, line - 1);
+    if (w.size() != 2 || w[0] != "animate" || end >= source.size()) return 0;
+    for (const AnimationBlock& b : animationBlocks(to))
+        if (b.name == w[1]) return 0;
+    std::vector<std::string> lines = linesOf(to);
+    const size_t at = placeForAnimation(to, lines);
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(at), source.begin() + static_cast<std::ptrdiff_t>(line - 1), source.begin() + static_cast<std::ptrdiff_t>(end) + 1);
+    to = join(to, lines);
+    return static_cast<u32>(at + 1);
 }
 
 std::vector<MachineBlock> machineBlocks(const std::string& text) {

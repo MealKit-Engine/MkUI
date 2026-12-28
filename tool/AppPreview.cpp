@@ -830,7 +830,7 @@ void App::drawPreview(double dt) {
 
     if (!m_interact && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (ImGui::IsKeyDown(ImGuiKey_Space)) startDrag(3, 0, mouse.x, mouse.y);
-        else if (pen || onSplit) {} // drawPen or the before/after line takes it
+        else if (pen || onSplit || m_timeline.pathHot >= 0) {} // drawPen, the before/after line or the animation's path takes it
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
@@ -906,6 +906,8 @@ void App::drawPreview(double dt) {
     }
     drawGuides(*draw, toPanel);
     if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
+    if (!pen && !m_interact && !m_eyes.mirrored) drawAnimationPath(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
+    else m_timeline.pathHot = -1;
     if (m_showFocus) drawFocusMap(*draw, toPanel);
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW

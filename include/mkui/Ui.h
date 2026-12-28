@@ -349,6 +349,8 @@ public:
     void setPreviewPopup(ScreenId screen, i32 node);
     // Editor timeline: this Document node plays the named animation, stopped at this time (node < 0: none)
     void setPreviewAnimation(ScreenId screen, i32 node, const std::string& animation, f32 seconds);
+    // Editor timeline: every animation that plays stands where it is this long after the screen opened, waiting ("playDelay") counted (below 0: they run)
+    void setPreviewClock(ScreenId screen, f32 seconds);
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);

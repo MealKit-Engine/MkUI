@@ -339,6 +339,7 @@ struct Screen {
     i32 previewAnimNode = -1;    // editor timeline
     std::string previewAnim;
     f32 previewAnimTime = 0.0f;
+    f32 previewClock = -1.0f;    // editor timeline over the whole screen
     std::vector<std::array<Visual, static_cast<size_t>(State::Count)>> stateVisuals; // nodes with states: drawing values per state
     std::vector<i32> stateIndex; // doc node → stateVisuals index (-1 none)
     Model vm;

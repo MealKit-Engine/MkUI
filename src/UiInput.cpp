@@ -44,7 +44,7 @@ void System::Impl::mirror(Screen& s) {
 }
 
 void System::Impl::toLocal(const Screen& s, i32 i, f32& x, f32& y, bool moved) {
-    if ((!s.bends && s.previewAnimNode < 0) || i < 0) return;
+    if ((!s.bends && s.previewAnimNode < 0 && s.previewClock < 0.0f) || i < 0) return;
     const RNode& n = s.nodes[static_cast<size_t>(i)];
     const Node& d = s.doc.nodes[n.src];
     toLocal(s, n.parent, x, y, moved && !s.isTip[n.src]);

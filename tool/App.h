@@ -41,6 +41,9 @@ struct SDL_Texture;
 
 // MkUI Designer: edits a project's assets/ui/*.ui (the files the game reads as they are) without the engine. Preview through
 // mkui::System + mkui::tessellate on SDL_Renderer, edits through mkui/Source.h (comments and order stay).
+namespace mkkit {
+class TimeArea;
+}
 namespace mkui::tool {
 
 // Files from <project>/assets, strings from assets/strings/<language>.txt, atlases kept on the CPU and uploaded to textures
@@ -229,8 +232,13 @@ private:
     std::shared_ptr<ChecksPanel> m_checks;
     // Timeline panel (tool/AppTimeline.cpp)
     void drawTimeline(double dt);
-    bool timelineTracks(AnimationBlock& block); // the ruler and the rows of keys; true when it changed the block
-    bool timelineKey(AnimationBlock& block);    // the picked key's settings
+    bool timelineTracks(AnimationBlock& block, const mkkit::TimeArea& area, float& y); // the rows of keys and actions; true when it changed the block
+    bool timelineKey(AnimationBlock& block);    // the settings of the picked key or action
+    bool timelineMore(AnimationBlock& block);   // its waiting, the action at its end, its path
+    void timelineShare(const AnimationBlock& block); // from the screen into the theme, or a copy of the theme's into the screen
+    enum class StepDrag : u8 { None, Picked, Moved };
+    StepDrag timelineStep(const PlayStep& step, const mkkit::TimeArea& area, float y); // a node's row of the whole screen; Moved: the text changed
+    void drawAnimationPath(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel, float x, float y, float reach, bool hovered); // over the preview
     void timelineWrite(const AnimationBlock& block); // into the screen or the theme; one undo step per drag or typed value
     int timelineNode(const std::string& name) const; // index in m_doc.nodes: the selected node, else the first that plays it; -1
     void timelinePlay(const std::string& name);      // the "play" line of the selected node
@@ -242,7 +250,14 @@ private:
         std::string property; // of the picked key
         f32 keyTime = 0.0f;
         bool picked = false, dragging = false;
+        int event = -1; // the picked action, in the block's events
         char fresh[48] = {};
+        bool whole = false;  // every node that plays something when the screen opens; time is the screen's then
+        f32 offset = 0.0f;   // when the shown animation begins in it
+        f32 span = 0.0f;     // what the ruler shows; stays while a step is dragged
+        f32 grabbed = 0.0f, grabbedAt = 0.0f; // a step's waiting and the mouse when it was taken
+        bool hasPath = false;   // the shown animation has a path the preview can show, on pathNode
+        int pathNode = -1, pathPoint = -1, pathHot = -1; // the dragged point, the one under the mouse
     } m_timeline;
     // Runtime and Machines panels (tool/AppRuntime.cpp)
     static constexpr int kCostFrames = 240;

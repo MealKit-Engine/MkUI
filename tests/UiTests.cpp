@@ -2425,6 +2425,33 @@ void testKeyframes() {
     check(near(b.ui.render()[0].rect[2], 50), "the timeline holds it at a time");
 }
 
+// A timeline over several nodes
+void testPlaySteps() {
+    Bench b;
+    const std::string shared = "animate rise\n  loop once\n  duration 0.5\n  y 100 0\nend\n";
+    b.open("@format ui 1\nanimate come\n  loop once\n  delay 0.2\n  duration 1\n  x -100 0\nend\nanimate glow\n  loop pingpong\n  opacity 0.5 1\nend\n"
+           "board t 1000 500\n  layout row\n  frame a\n    size 100 100\n    fill #FFFFFF\n    play come\n    playDelay 0.3\n  end\n  frame b\n    size 100 100\n    fill #FFFFFF\n    play rise\n    playDelay 0.1 0.4\n  end\n"
+           "  frame c\n    size 100 100\n    fill #FFFFFF\n    play glow\n  end\n  frame d\n    size 100 100\n    fill #FFFFFF\n    play nothing\n  end\nend\n", shared);
+    mkui::Document doc;
+    mkui::Theme theme;
+    mkui::loadTheme(theme, b.host);
+    mkui::parseDocument(b.host.files["ui/t.ui"], "ui/t.ui", doc, b.host, &theme);
+    const std::vector<mkui::PlayStep> steps = mkui::playSteps(doc, theme.animations);
+    check(steps.size() == 3 && !steps[0].shared && near(steps[0].wait, 0.3f) && near(steps[0].begins, 0.5f) && near(steps[0].seconds, 1.0f) && steps[0].ends, "a step begins after the node's and the animation's waiting");
+    check(steps.size() == 3 && steps[1].shared && near(steps[1].begins, 0.5f) && !steps[2].ends && near(steps[2].seconds, 2.0f) && near(mkui::playLength(steps), 2.0f), "one that waits longer behind others, one that goes on forever");
+    b.frame(0.1);
+    b.ui.setPreviewClock(b.screen, 0.75f);
+    b.frame(0.3);
+    std::vector<mkui::Quad> q = b.ui.render();
+    check(q.size() == 4 && near(q[0].rect[0], b.box("a").x - 75.0f) && near(q[1].rect[1], b.box("b").y + 50.0f) && near(q[1].rect[0], b.box("b").x), "the clock holds all of them at one moment");
+    b.ui.setPreviewClock(b.screen, 0.0f);
+    q = b.ui.render();
+    check(near(q[0].rect[0], b.box("a").x - 100.0f) && near(q[1].rect[1], b.box("b").y + 100.0f) && (q[2].color0 >> 24) == 128, "at the start those that wait stand at their start");
+    b.ui.setPreviewClock(b.screen, -1.0f);
+    q = b.ui.render();
+    check((q[2].color0 >> 24) > 153 && (q[2].color0 >> 24) < 204, "let go they run on");
+}
+
 void testAnimationSource() {
     std::string text = "@format ui 1\nanimate pulse\n  # breathes\n  opacity 0.4 1\n  duration 2\n  loop pingpong\nend\n\nanimate pop\n  loop once\n  key 0 scale 0\n  # lands\n  key 0.4 scale 1 easeOut\nend\n\n# the board\nboard t 10 10\nend\n";
     const std::string original = text;
@@ -2458,6 +2485,31 @@ void testAnimationSource() {
     mkui::setAnimation(theme, fresh);
     check(theme.rfind("color ink #000000\nanimate spin\n", 0) == 0, "in a theme at the end");
     check(mkui::animationBlocks("animate a\n  key $fast x 0\nend\n")[0].plain == false, "a block with a token is left alone");
+
+    // Waiting, events, the end and a path
+    std::string way = "@format ui 1\nanimate fly\n  delay 0.50\n  path 0 0  100.0 0 100 50 turn\n  duration 0.4\n  # clang\n  event 0.2 hit\n  event $late miss\n  onEnd landed\n  loop once\nend\nboard t 10 10\nend\n";
+    const std::string wayBefore = way;
+    blocks = mkui::animationBlocks(way);
+    check(blocks.size() == 1 && blocks[0].plain && near(blocks[0].delay, 0.5f) && blocks[0].path.size() == 6 && blocks[0].pathTurns && blocks[0].events.size() == 1 && blocks[0].onEnd == "landed" &&
+              blocks[0].isRaw("event") && !blocks[0].isRaw("path"),
+          "delay, path, event and onEnd are read, a line with a token is only marked");
+    check(mkui::setAnimation(way, blocks[0]) == 2 && way == wayBefore, "unchanged they stay as they are written");
+    blocks[0].delay = 0.25f, blocks[0].path[4] = 80.0f, blocks[0].pathTurns = false, blocks[0].events[0].time = 0.3f, blocks[0].onEnd.clear();
+    blocks[0].events.push_back({0.1f, "start", 0});
+    mkui::setAnimation(way, blocks[0]);
+    check(way == "@format ui 1\nanimate fly\n  delay 0.25\n  path 0 0 100 0 80 50\n  duration 0.4\n  # clang\n  event 0.3 hit\n  event $late miss\n  loop once\n  event 0.1 start\nend\nboard t 10 10\nend\n",
+          "changed, only their lines are written; what is not understood stays");
+    mkui::AnimationBlock slide;
+    slide.name = "slide", slide.duration = 0.5f, slide.delay = 1.0f, slide.path = {0, 0, 10, 0}, slide.onEnd = "there", slide.loop = "once";
+    std::string made;
+    mkui::setAnimation(made, slide);
+    check(made == "animate slide\n  duration 0.5\n  loop once\n  delay 1\n  path 0 0 10 0\n  onEnd there\nend\n", "one with a path alone keeps its duration");
+
+    // Into the theme, as it is written
+    theme = "color ink #000000\nanimate spin\n  rotation 0 360\nend\nnumber gap 4\n";
+    const mkui::u32 there = mkui::copyAnimation(original, 2, theme);
+    check(there == 5 && theme.find("end\nanimate pulse\n  # breathes\n  opacity 0.4 1\n  duration 2\n  loop pingpong\nend\nnumber gap 4\n") != std::string::npos, "an animation goes into the theme with its comments");
+    check(mkui::copyAnimation(original, 2, theme) == 0 && mkui::copyAnimation(original, 3, theme) == 0, "not twice, and only from its first line");
     check(mkui::bindingInputs("Axis2", "W S A D Up Down Left Right", "", "LeftStick", false) == "key.W key.A key.S key.D" &&
               mkui::bindingInputs("Axis2", "", "", "LeftStick", true) == "pad.LeftStick" && mkui::bindingInputs("", "E F", "Left", "X", false) == "key.E" &&
               mkui::bindingInputs("", "", "Left", "X", false) == "mouse.Left" && mkui::bindingInputs("", "E", "", "X", true) == "pad.X" &&
@@ -3941,6 +3993,7 @@ int main() {
     testMasks();
     testBlendInvert();
     testKeyframes();
+    testPlaySteps();
     testAnimationSource();
     testRaster();
     testTextChecks();

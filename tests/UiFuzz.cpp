@@ -178,7 +178,10 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
             return false;
         }
     }
-    mkui::animationBlocks(text);
+    std::string moved = text, shared = "color a #000000\n";
+    for (const mkui::AnimationBlock& b : mkui::animationBlocks(text)) mkui::copyAnimation(text, b.line, shared);
+    if (const std::vector<mkui::AnimationBlock> blocks = mkui::animationBlocks(text); !blocks.empty() && blocks[0].plain) mkui::setAnimation(moved, blocks[0]);
+    mkui::playLength(mkui::playSteps(doc, doc.animations));
     mkui::themeRefs(text, false);
 
     mkui::ValueModel vm;
@@ -196,6 +199,7 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
     if (random.chance(20)) ui.setReducedMotion(true);
     if (random.chance(20)) ui.setColorVision(static_cast<mkui::ColorVision>(random.below(4)), random.chance(50));
     if (random.chance(20)) ui.setHighContrast(true);
+    if (random.chance(20)) ui.setPreviewClock(screen, static_cast<f32>(random.below(30)) * 0.1f);
     const bool onPanel = random.chance(20);
     for (int f = 0; f < 8; ++f) {
         const mkui::Viewport view{0, 0, random.chance(20) ? 500.0f : 1280.0f, 720.0f};

@@ -664,10 +664,12 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const bool shownAnim = s.previewAnimNode == static_cast<i32>(n.src);
     if (shownAnim || !n.playing.empty())
         if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing)) {
+            const bool clocked = !shownAnim && s.previewClock >= 0.0f;
+            const f32 at = shownAnim ? s.previewAnimTime : clocked ? s.previewClock - waitOf(s, index) : n.animTime;
             const auto play = [&](Look& to) {
                 const Look still = to;
-                applyAnimation(to, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
-                if (calm && !d.keepMotion && !shownAnim) { // colors and fading stay
+                applyAnimation(to, *anim, at, theme);
+                if (calm && !d.keepMotion && !shownAnim && !clocked) { // colors and fading stay
                     to.moveX = still.moveX, to.moveY = still.moveY, to.scale = still.scale, to.turn = still.turn;
                     to.spin = still.spin, to.lean = still.lean;
                     std::copy(std::begin(still.zoom), std::end(still.zoom), std::begin(to.zoom));

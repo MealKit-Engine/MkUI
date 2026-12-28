@@ -863,6 +863,39 @@ AnimValue animationValue(const Animation& a, const AnimTrack& track, f32 t) {
     return out;
 }
 
+std::vector<PlayStep> playSteps(const Document& doc, const std::vector<Animation>& theme) {
+    std::vector<PlayStep> out;
+    for (size_t i = 0; i < doc.nodes.size(); ++i) {
+        const Node& n = doc.nodes[i];
+        if (!n.hasPlay || n.play.empty()) continue;
+        const auto find = [&](const std::vector<Animation>& list) -> const Animation* {
+            for (const Animation& a : list)
+                if (a.name == n.play) return &a;
+            return nullptr;
+        };
+        const Animation* a = find(doc.animations);
+        PlayStep step;
+        step.shared = !a;
+        if (!a && !(a = find(theme))) continue;
+        step.node = static_cast<u32>(i), step.animation = n.play;
+        u32 before = 0;
+        if (n.playStagger > 0.0f && n.parent >= 0 && doc.nodes[static_cast<size_t>(n.parent)].widget != WidgetKind::List)
+            for (size_t o = static_cast<size_t>(n.parent) + 1; o < i; ++o) before += doc.nodes[o].parent == n.parent && !doc.nodes[o].hidden ? 1 : 0;
+        step.wait = n.playDelay + n.playStagger * static_cast<f32>(before);
+        step.begins = step.wait + a->delay;
+        step.ends = a->ends();
+        step.seconds = step.ends ? a->length() : a->duration * (a->loop == AnimLoop::PingPong ? 2.0f : 1.0f);
+        out.push_back(std::move(step));
+    }
+    return out;
+}
+
+f32 playLength(const std::vector<PlayStep>& steps) {
+    f32 length = 0.0f;
+    for (const PlayStep& s : steps) length = std::max(length, s.begins + s.seconds);
+    return length;
+}
+
 size_t readAt(const std::string& line, AtRule& out) { return parseAt(split(line), out); }
 
 bool AtRule::holds(const ScreenShape& shape) const {

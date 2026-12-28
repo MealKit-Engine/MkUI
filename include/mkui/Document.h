@@ -624,6 +624,19 @@ struct Document {
     std::vector<std::string> errors;
 };
 
+// What starts to move when a screen opens, for a timeline over several nodes: every node with a "play" line of its own, in the order of the file
+struct PlayStep {
+    u32 node = 0;     // in Document::nodes
+    std::string animation;
+    bool shared = false;  // it is the theme's
+    f32 wait = 0.0f;      // "playDelay", with what a node behind others waits longer (of a list: the first row's)
+    f32 begins = 0.0f;    // and the animation's own "delay"
+    f32 seconds = 0.0f;   // until it is over; of one that goes on forever: one time there (and back)
+    bool ends = false;
+};
+std::vector<PlayStep> playSteps(const Document& doc, const std::vector<Animation>& theme);
+f32 playLength(const std::vector<PlayStep>& steps); // when the last one is over, or has been there once
+
 // A named resource of the theme: "paint name <fill arguments>", "shadow name <dx dy blur spread color>" (the same name again adds
 // another shadow), "font name <file>", "image name <assets path>". A node writes "fill $name", "shadow $name", "font $name" or
 // "src $name"; they are replaced by their lines when reading
