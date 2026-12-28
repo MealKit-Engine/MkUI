@@ -174,6 +174,11 @@ Speaking is the game's part: MkUI gives the sentences (`Locale` has the words ar
 
 `System::toast(path, seconds, model)` shows a screen for some seconds, one after the other.
 
+**Pictures that load beside the game.** `setImageStreaming(true)`: the host's jobs read and decode the pictures (`Host::runJob`, `loadImage`, `imageSize`),
+and `render()` uploads what is finished within a time per frame. Until then the place of a picture stays empty, with its size already; a picture
+from a field shows the one before it. `open()` asks for all that a screen names, `preload("ui/shop.ui")` does it ahead, and a loading screen waits
+until `imagesLoading()` is 0. A host without threads needs nothing more: `render()` then loads them itself, one after the other.
+
 **Drawing.** Gradients of many colors, shapes and vector pictures are drawn once into the image atlas at the size they are shown in.
 
 | Lines | What they do |

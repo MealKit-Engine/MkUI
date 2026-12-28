@@ -18,16 +18,20 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <tuple>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace {
 
@@ -406,6 +410,188 @@ void testAtlasRebuild() {
     ui.open("ui/huge.ui");
     ui.update(input, viewport, 1.0 / 60.0);
     check(imageQuads(ui.render()).size() == 2 && host.atlasFull == 2, "a working set that can't fit is redrawn only once (one restart a pass)");
+}
+
+// Pictures that load beside the game: jobs run when the test says so
+class LoadingHost : public ImageHost {
+public:
+    bool jobs = true;
+    int decoded = 0;
+    std::vector<std::function<void()>> waiting;
+    bool runJob(std::function<void()> job) override { return jobs && (waiting.push_back(std::move(job)), true); }
+    bool imageSize(const std::string& path, mkui::u32& w, mkui::u32& h) override { return files.count(path) && std::sscanf(files[path].c_str(), "%u %u", &w, &h) == 2; }
+    bool decodeImage(const std::string& bytes, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& pixels) override {
+        ++decoded;
+        return ImageHost::decodeImage(bytes, w, h, pixels);
+    }
+    void work() {
+        for (auto& job : std::exchange(waiting, {})) job();
+    }
+};
+
+void testImageStreaming() {
+    NoBinder binder;
+    const mkui::Viewport viewport{0, 0, 1920, 1080};
+    const auto images = [&](mkui::System& ui) {
+        ui.update({}, viewport, 1.0 / 60.0);
+        return imageQuads(ui.render()).size();
+    };
+    LoadingHost host;
+    host.files["ui/pair.ui"] = imageScreen("pair", {"ui/a.png", "ui/b.png"});
+    host.files["ui/hug.ui"] = "@format ui 1\nboard hug 1920 1080\n  image pic\n    pos 0 0\n    size hug hug\n    src ui/a.png\n  end\nend\n";
+    host.files["ui/big.ui"] = imageScreen("big", {"ui/big.png"});
+    host.files["ui/other.ui"] = imageScreen("other", {"ui/big2.png"});
+    host.files["ui/none.ui"] = imageScreen("none", {"ui/none.png"});
+    host.files["ui/a.png"] = "300 200", host.files["ui/b.png"] = "100 100";
+    host.files["ui/big.png"] = host.files["ui/big2.png"] = "2000 1500";
+    {
+        mkui::System ui(host, binder);
+        ui.setImageStreaming(true, 0.0f);
+        const mkui::ScreenId pair = ui.open("ui/pair.ui");
+        check(host.waiting.size() == 2 && ui.imagesLoading() == 2, "opening a screen asks for its pictures");
+        check(images(ui) == 0 && host.decoded == 0 && host.warnings == 0 && ui.info(pair).errors.empty(), "nothing waits for them, and it is no fault");
+        host.work();
+        check(images(ui) == 1 && images(ui) == 2 && ui.imagesLoading() == 0 && host.decoded == 2, "at least one a frame, no more without a budget");
+
+        ui.close(pair);
+        host.files["ui/a.png"] = "300 201";
+        ui.open("ui/hug.ui");
+        images(ui);
+        check(host.decoded == 2, "a picture that is there isn't loaded again");
+    }
+    { // its place is there before the picture
+        LoadingHost h;
+        h.files = host.files;
+        mkui::System ui(h, binder);
+        ui.setImageStreaming(true);
+        const mkui::ScreenId hug = ui.open("ui/hug.ui");
+        check(images(ui) == 0 && ui.boxes(hug).size() == 2 && ui.boxes(hug)[1].w == 300.0f && ui.boxes(hug)[1].h == 201.0f, "the size of a picture that loads");
+        h.work();
+        check(images(ui) == 1 && ui.boxes(hug)[1].w == 300.0f, "and nothing moves when it comes");
+    }
+    { // what is on the screen never goes away for another one, a preload least of all
+        LoadingHost h;
+        h.files = host.files;
+        mkui::System ui(h, binder);
+        ui.setImageStreaming(true, 100.0f);
+        const mkui::ScreenId big = ui.open("ui/big.ui");
+        h.work();
+        check(images(ui) == 1, "the first one");
+        ui.preloadImage("ui/big2.png");
+        h.work();
+        for (int i = 0; i < 3; ++i) check(images(ui) == 1, "a preload without room takes nothing away");
+        check(ui.imagesLoading() == 0, "and is given up");
+        ui.close(big);
+        ui.open("ui/other.ui");
+        images(ui);
+        h.work();
+        images(ui);
+        check(images(ui) == 1 && h.atlasFull == 0, "then it gets the place");
+        ui.open("ui/big.ui");
+        for (int i = 0; i < 4; ++i) h.work(), images(ui);
+        check(images(ui) == 2 && images(ui) == 2, "more than fits: slow, but all of it is drawn");
+    }
+    { // several preloads don't push each other out while there is another page
+        struct Pages : LoadingHost {
+            mkui::u32 atlasPages(mkui::AtlasKind) override { return 2; }
+        } h;
+        h.files = host.files;
+        mkui::System ui(h, binder);
+        ui.setImageStreaming(true, 100.0f);
+        ui.preloadImage("ui/big.png");
+        ui.preloadImage("ui/big2.png");
+        h.work();
+        images(ui);
+        check(ui.imagesLoading() == 1, "two large ones not in the same frame, whatever the budget");
+        for (int i = 0; i < 2; ++i) images(ui);
+        ui.open("ui/big.ui");
+        ui.open("ui/other.ui");
+        check(images(ui) == 2 && h.decoded == 2 && ui.imagesLoading() == 0, "both are there when they are drawn");
+    }
+    { // no threads: one a frame, in render()
+        LoadingHost h;
+        h.files = host.files;
+        h.jobs = false;
+        mkui::System ui(h, binder);
+        ui.setImageStreaming(true, 0.0f);
+        ui.open("ui/pair.ui");
+        check(h.decoded == 0 && images(ui) == 1 && h.decoded == 1 && images(ui) == 2, "without jobs one a frame");
+        const mkui::ScreenId none = ui.open("ui/none.ui");
+        for (int i = 0; i < 3; ++i) images(ui);
+        check(h.warnings == 2 && !ui.info(none).errors.empty() && ui.imagesLoading() == 0, "a missing one is told once");
+    }
+    { // preload without streaming, and a job that comes after the end
+        LoadingHost h;
+        h.files = host.files;
+        {
+            mkui::System ui(h, binder);
+            ui.preload("ui/pair.ui");
+            check(h.waiting.size() == 2, "all a screen names");
+            h.waiting.front()();
+            h.waiting.erase(h.waiting.begin());
+            ui.open("ui/pair.ui");
+            check(images(ui) == 2 && h.decoded == 2, "the first frame waits for the rest");
+            ui.preloadImage("ui/big.png");
+        }
+        h.work();
+        check(h.decoded == 2, "too late: nothing");
+    }
+    { // threads
+        struct Threads : LoadingHost {
+            std::vector<std::thread> threads;
+            bool runJob(std::function<void()> job) override { return threads.emplace_back(std::move(job)), true; }
+            bool loadImage(const std::string&, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& pixels) override {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                return w = h = 64, pixels.assign(64 * 64 * 4, 255), true;
+            }
+        } h;
+        for (int i = 0; i < 40; ++i) h.files["ui/t" + std::to_string(i) + ".png"] = "64 64";
+        for (int round = 0; round < 10; ++round) {
+            mkui::System ui(h, binder);
+            for (int i = 0; i < 40; ++i) ui.preloadImage("ui/t" + std::to_string(i) + ".png");
+            for (int i = 0; i < (round == 0 ? 2000 : round) && ui.imagesLoading() > 0; ++i) {
+                images(ui);
+                if (round == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (round == 0) check(ui.imagesLoading() == 0, "all forty come");
+        }
+        for (std::thread& t : h.threads) t.join();
+    }
+}
+
+// A picture from a field: the one before it stays until the next one is there
+void testImageFieldStreaming() {
+    struct FieldBinder : NoBinder {
+        std::string* value = nullptr;
+        bool resolve(const mkui::Model&, const std::string&, mkui::Value& out) const override {
+            out = {};
+            out.kind = mkui::ValueKind::String, out.data = value;
+            return true;
+        }
+    } binder;
+    std::string path = "ui/a.png";
+    binder.value = &path;
+    LoadingHost host;
+    host.files["ui/a.png"] = "300 200", host.files["ui/b.png"] = "100 100";
+    host.files["ui/f.ui"] = "@format ui 1\nboard f 1920 1080\n  image pic\n    pos 0 0\n    size 100 100\n    src {portrait}\n  end\nend\n";
+    mkui::System ui(host, binder);
+    ui.setImageStreaming(true);
+    const mkui::ScreenId screen = ui.open("ui/f.ui");
+    int type = 0;
+    ui.bind(screen, {&type, &type});
+    const auto draw = [&] {
+        ui.update({}, {0, 0, 1920, 1080}, 1.0 / 60.0);
+        return imageQuads(ui.render());
+    };
+    check(draw().empty(), "nothing before the first one");
+    host.work();
+    const std::vector<mkui::Quad> a = draw();
+    path = "ui/b.png";
+    const std::vector<mkui::Quad> still = draw();
+    host.work();
+    const std::vector<mkui::Quad> b = draw();
+    check(a.size() == 1 && still.size() == 1 && still[0].uv[0] == a[0].uv[0] && still[0].uv[2] == a[0].uv[2], "the old one stays");
+    check(b.size() == 1 && (b[0].uv[0] != a[0].uv[0] || b[0].uv[1] != a[0].uv[1]), "until the new one is there");
 }
 
 // A host with a real font that keeps what is uploaded, to look at the drawn letters
@@ -4014,6 +4200,8 @@ int main() {
     testTessellate();
     testValueModel();
     testAtlasRebuild();
+    testImageStreaming();
+    testImageFieldStreaming();
     testGlyphEviction();
     testAtlasPages();
     testLargeText();

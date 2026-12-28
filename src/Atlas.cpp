@@ -8,10 +8,15 @@
 #include "stb_truetype.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <memory>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace mkui {
 namespace {
@@ -214,6 +219,25 @@ struct Image {
     bool placed = false; // has a region at x, y
     u32 x = 0, y = 0;
     u32 used = 0; // the last frame that drew it
+    bool ahead = false; // loaded before anything drew it: it keeps its place while the host has another page
+};
+
+constexpr size_t kMostUploaded = 4u << 20; // bytes a frame, more only for a single picture: a host has a few MB a frame for all it sends to the GPU
+constexpr size_t kMostLoads = 8; // decoded or being decoded at a time: they wait in memory for their upload
+
+struct ImageLoad { // of a picture, shared with its job
+    enum State : int { Waiting, Running, Done };
+    std::string path;
+    u64 time = 0;
+    u32 w = 0, h = 0;
+    std::vector<u8> padded; // what goes into the atlas
+    bool decoded = false;
+    u32 wanted = 0;         // the last frame that would have drawn it, 0: only asked for ahead
+    bool sent = false;      // a job has it, or it was refused one (here)
+    bool here = false;      // no job took it
+    bool whenDrawn = false; // no room for it without what is on the screen: its first use makes some
+    u32 sizeW = 0, sizeH = 0; // Host::imageSize
+    std::atomic<int> state{Waiting};
 };
 
 struct VectorFile {
@@ -270,6 +294,9 @@ struct Atlas::Impl {
     Shelves glyphShelves, imageShelves;
     std::unordered_map<std::string, Image> images; // by asset path, or madeName
     std::unordered_map<std::string, VectorFile> vectors;
+    bool streaming = false;
+    std::vector<std::shared_ptr<ImageLoad>> loads; // in the order asked for
+    std::unordered_set<std::string> atOnce; // pictures that lost their region while they were shown: not to be missing for a frame
     std::unordered_map<u64, std::vector<Size>> sizes; // settle()
     Glyph none;
     ImageInfo noImage;
@@ -386,23 +413,50 @@ struct Atlas::Impl {
         }
         return glyphShelves.grow(pagesOf(AtlasKind::Glyphs)) && glyphShelves.place(w, h, x, y);
     }
-    bool placeImage(u32 w, u32 h, u32& x, u32& y) {
+    bool onScreen(const Image& i) const { return i.used + 1 >= frame; }
+    // ahead: for a picture nothing draws yet, which takes no place from what is on the screen
+    bool placeImage(u32 w, u32 h, u32& x, u32& y, bool ahead = false) {
         for (;;) {
             if (imageShelves.place(w, h, x, y)) return true;
-            auto old = images.end();
-            for (auto it = images.begin(); it != images.end(); ++it)
-                if (it->second.placed && it->second.used != frame && (old == images.end() || it->second.used < old->second.used)) old = it;
-            if (old == images.end()) return imageShelves.grow(pagesOf(AtlasKind::Images)) && imageShelves.place(w, h, x, y);
+            const auto oldest = [&](bool loadedAhead) {
+                auto old = images.end();
+                for (auto it = images.begin(); it != images.end(); ++it)
+                    if (it->second.placed && it->second.ahead == loadedAhead && it->second.used != frame && !(ahead && onScreen(it->second)) &&
+                        (old == images.end() || it->second.used < old->second.used))
+                        old = it;
+                return old;
+            };
+            auto old = oldest(false);
+            if (old == images.end()) {
+                if (imageShelves.grow(pagesOf(AtlasKind::Images))) return imageShelves.place(w, h, x, y);
+                if (old = oldest(true); old == images.end()) return false;
+            }
             imageShelves.release(old->second.x, old->second.y);
+            if (streaming && onScreen(old->second)) atOnce.insert(old->first);
             images.erase(old);
         }
     }
 
+    // One texel of border around each image repeats its edge texels (as clamp-to-edge would): bilinear filtering at the
+    // quad's edge then reads the image itself, not the transparent black gap between atlas neighbours (a dark line along
+    // edges that end in solid colour, such as a picture cut into bands)
+    static std::vector<u8> paddedOf(std::vector<u8>& pixels, u32 w, u32 h) {
+        bleedEdges(pixels, w, h);
+        return extrudeEdges(pixels, w, h);
+    }
+
     // Puts pixels into the image atlas for img. false: larger than the atlas
-    bool upload(Image& img, u32 w, u32 h, std::vector<u8>& pixels) {
-        // One texel of border around each image repeats its edge texels (as clamp-to-edge would): bilinear filtering at the
-        // quad's edge then reads the image itself, not the transparent black gap between atlas neighbours (a dark line along
-        // edges that end in solid colour, such as a picture cut into bands)
+    bool upload(Image& img, u32 w, u32 h, std::vector<u8>& pixels) { return w + 2 < kSize && h + 2 < kSize && uploadPadded(img, w, h, paddedOf(pixels, w, h)); }
+
+    void show(Image& img, u32 w, u32 h, u32 x, u32 y, const std::vector<u8>& padded) {
+        host->uploadAtlas(AtlasKind::Images, x, y, w + 2, h + 2, padded.data());
+        img.placed = true;
+        img.x = x, img.y = y;
+        const Region at(x + 1, y + 1, w, h);
+        img.info = {true, w, h, at.u0, at.v0, at.u1, at.v1};
+    }
+
+    bool uploadPadded(Image& img, u32 w, u32 h, const std::vector<u8>& padded) {
         const u32 pw = w + 2, ph = h + 2;
         u32 x = 0, y = 0;
         const bool fits = pw < kSize && ph < kSize;
@@ -413,17 +467,91 @@ struct Atlas::Impl {
             host->log(LogLevel::Warn, "UI: image atlas full (" + std::to_string(images.size()) + " images in one frame) - rebuilding");
             ++rebuilds;
             imageShelves.clear();
+            if (streaming)
+                for (const auto& [path, i] : images)
+                    if (path[0] != '\x01') atOnce.insert(path);
             images.clear();
             placed = imageShelves.place(pw, ph, x, y);
         }
         if (!placed) return false;
-        bleedEdges(pixels, w, h);
-        const std::vector<u8> padded = extrudeEdges(pixels, w, h);
-        host->uploadAtlas(AtlasKind::Images, x, y, pw, ph, padded.data());
-        img.placed = true;
-        img.x = x, img.y = y;
-        const Region at(x + 1, y + 1, w, h);
-        img.info = {true, w, h, at.u0, at.v0, at.u1, at.v1};
+        show(img, w, h, x, y, padded);
+        return true;
+    }
+
+    // ---- Pictures that load beside the game
+
+    static void decode(Host& host, ImageLoad& l) { // any thread
+        std::vector<u8> pixels;
+        l.decoded = host.loadImage(l.path, l.w, l.h, pixels);
+        if (l.decoded && l.w + 2 < kSize && l.h + 2 < kSize) l.padded = paddedOf(pixels, l.w, l.h);
+    }
+
+    // Here and now, or when its job is done with it
+    void finish(ImageLoad& l) const {
+        int state = ImageLoad::Waiting;
+        if (l.state.compare_exchange_strong(state, ImageLoad::Running)) { // a job that comes later finds nothing to do
+            decode(*host, l);
+            l.state = ImageLoad::Done;
+            return;
+        }
+        while (l.state.load(std::memory_order_acquire) != ImageLoad::Done) std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
+    void dropLoads() {
+        for (const auto& l : loads) {
+            int state = ImageLoad::Waiting;
+            if (!l->state.compare_exchange_strong(state, ImageLoad::Done)) finish(*l); // the host may be gone after this
+        }
+        loads.clear();
+        atOnce.clear();
+    }
+
+    std::vector<std::shared_ptr<ImageLoad>>::iterator loadOf(const std::string& path) {
+        return std::find_if(loads.begin(), loads.end(), [&](const auto& l) { return l->path == path; });
+    }
+
+    void start(const std::string& path, bool draws) {
+        loads.push_back(std::make_shared<ImageLoad>());
+        loads.back()->path = path;
+        loads.back()->wanted = draws ? frame : 0;
+        loads.back()->time = host->fileTime(path);
+        sendLoads();
+    }
+
+    void sendLoads() {
+        size_t busy = 0;
+        for (const auto& l : loads) busy += l->sent && !l->whenDrawn;
+        for (const bool ahead : {false, true}) // what is to be seen comes first
+            for (size_t i = 0; i < loads.size() && busy < kMostLoads; ++i) {
+                const std::shared_ptr<ImageLoad> l = loads[i];
+                if (l->sent || (l->wanted == 0) != ahead) continue;
+                l->sent = true;
+                ++busy;
+                l->here = !host->runJob([l, h = host] {
+                    int state = ImageLoad::Waiting;
+                    if (!l->state.compare_exchange_strong(state, ImageLoad::Running)) return; // the host may be gone
+                    decode(*h, *l);
+                    l->state.store(ImageLoad::Done, std::memory_order_release);
+                });
+            }
+    }
+
+    // A finished one takes its place among the images. ahead: only if there is room beside what is on the screen. Without room it waits for
+    // its next use, and one that nothing draws is given up
+    bool publish(size_t at, bool ahead) {
+        const std::shared_ptr<ImageLoad> l = loads[at];
+        Image img;
+        img.time = l->time;
+        img.used = frame;
+        img.ahead = ahead && l->wanted == 0;
+        if (!l->decoded) host->log(LogLevel::Warn, "UI: cannot load image assets/" + l->path);
+        else if (l->padded.empty()) host->log(LogLevel::Warn, "UI: image larger than the atlas - assets/" + l->path + " is not shown");
+        else if (u32 x = 0, y = 0; !ahead) uploadPadded(img, l->w, l->h, l->padded);
+        else if (placeImage(l->w + 2, l->h + 2, x, y, true)) show(img, l->w, l->h, x, y, l->padded);
+        else if (l->wanted + 2 >= frame && l->wanted > 0) return !(l->whenDrawn = true);
+        else return loads.erase(loads.begin() + static_cast<std::ptrdiff_t>(at)), true;
+        images[l->path] = std::move(img);
+        loads.erase(loads.begin() + static_cast<std::ptrdiff_t>(at));
         return true;
     }
 
@@ -590,9 +718,13 @@ struct Atlas::Impl {
 };
 
 Atlas::Atlas() : m(new Impl()) {}
-Atlas::~Atlas() { delete m; }
+Atlas::~Atlas() {
+    m->dropLoads();
+    delete m;
+}
 
 void Atlas::setHost(Host* host) {
+    m->dropLoads(); // with the old host
     m->host = host;
     m->fontsScanned = false;
     m->resetGlyphs(); // a new host's atlas is empty
@@ -735,12 +867,28 @@ f32 Atlas::kerning(i32 font, u32 a, u32 b) {
 ImageInfo Atlas::image(const std::string& assetPath) {
     if (const auto it = m->images.find(assetPath); it != m->images.end()) {
         it->second.used = m->frame;
+        it->second.ahead = false;
         return it->second.info;
     }
     if (!m->host) return m->noImage;
     if (isSvg(assetPath)) {
         const VectorFile& f = m->vectorFile(assetPath);
         return f.valid ? picture(assetPath, f.image.width, f.image.height) : m->noImage;
+    }
+    auto load = m->loadOf(assetPath);
+    const bool atOnce = m->atOnce.erase(assetPath) > 0 || !m->streaming;
+    if (load == m->loads.end() && !atOnce) m->start(assetPath, true), load = m->loadOf(assetPath);
+    if (load != m->loads.end()) {
+        ImageLoad& l = **load;
+        l.wanted = m->frame;
+        if (!atOnce && !(l.whenDrawn && l.state.load(std::memory_order_acquire) == ImageLoad::Done)) {
+            ImageInfo out;
+            out.valid = out.loading = true;
+            return out;
+        }
+        m->finish(l);
+        m->publish(static_cast<size_t>(load - m->loads.begin()), false);
+        return m->images[assetPath].info;
     }
     Image img;
     img.used = m->frame;
@@ -758,6 +906,51 @@ ImageInfo Atlas::image(const std::string& assetPath) {
     m->images[assetPath] = std::move(img);
     return info;
 }
+
+ImageInfo Atlas::measured(const std::string& assetPath) {
+    ImageInfo out = picture(assetPath, 0.0f, 0.0f);
+    if (!out.loading) return out;
+    ImageLoad& l = **m->loadOf(assetPath);
+    if (l.sizeW == 0 && !m->host->imageSize(assetPath, l.sizeW, l.sizeH)) {
+        m->atOnce.insert(assetPath);
+        return image(assetPath);
+    }
+    out.width = l.sizeW, out.height = l.sizeH;
+    return out;
+}
+
+void Atlas::setStreaming(bool on) {
+    m->streaming = on;
+    if (!on) m->atOnce.clear();
+}
+bool Atlas::streaming() const { return m->streaming; }
+
+void Atlas::request(const std::string& assetPath) {
+    if (!m->host || assetPath.empty() || isSvg(assetPath) || m->images.count(assetPath) || m->loadOf(assetPath) != m->loads.end()) return;
+    m->start(assetPath, false);
+}
+
+void Atlas::pump(f32 budgetMs) {
+    if (m->loads.empty()) return;
+    const auto start = std::chrono::steady_clock::now();
+    size_t uploaded = 0;
+    for (size_t i = 0; i < m->loads.size();) {
+        ImageLoad& l = *m->loads[i];
+        if (l.here && l.state == ImageLoad::Waiting) m->finish(l); // the budget ends the frame's loads after this one
+        const bool done = !l.whenDrawn && l.state.load(std::memory_order_acquire) == ImageLoad::Done;
+        const size_t bytes = done ? l.padded.size() : 0;
+        if (done && uploaded && uploaded + bytes > kMostUploaded) break;
+        if (!done || !m->publish(i, true)) {
+            ++i;
+            continue;
+        }
+        uploaded += bytes;
+        m->sendLoads();
+        if (std::chrono::duration<f32, std::milli>(std::chrono::steady_clock::now() - start).count() >= budgetMs) break;
+    }
+}
+
+u32 Atlas::loading() const { return static_cast<u32>(m->loads.size()); }
 
 bool Atlas::made(u64 key, ImageInfo& out) {
     const auto it = m->images.find(madeName(key));
@@ -849,6 +1042,7 @@ void Atlas::reloadChanged() {
             continue;
         }
         if (it->second.placed) m->imageShelves.release(it->second.x, it->second.y); // reread on next use
+        if (m->streaming && m->onScreen(it->second)) m->atOnce.insert(it->first);
         it = m->images.erase(it);
     }
     for (auto it = m->vectors.begin(); it != m->vectors.end();) it = host.fileTime(it->first) == it->second.time ? std::next(it) : m->vectors.erase(it);

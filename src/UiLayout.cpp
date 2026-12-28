@@ -64,7 +64,7 @@ void System::Impl::intrinsic(Screen& s, i32 index, f32 availW, f32& outW, f32& o
     const Node& d = s.doc.nodes[n.src];
     if (d.kind == NodeKind::Image) { // hug = the image's own size (source pixels = logical units)
         const std::string* path = imagePathOf(s, n, d);
-        const ImageInfo img = path ? atlas.picture(*path, 0.0f, 0.0f) : ImageInfo{};
+        const ImageInfo img = !path ? ImageInfo{} : d.wMode == SizeMode::Hug || d.hMode == SizeMode::Hug ? atlas.measured(*path) : atlas.picture(*path, 0.0f, 0.0f);
         outW = d.wMode == SizeMode::Hug ? (img.valid ? static_cast<f32>(img.width) : 0.0f) : d.w;
         outH = d.hMode == SizeMode::Hug ? (img.valid ? static_cast<f32>(img.height) : 0.0f) : d.h;
         return;

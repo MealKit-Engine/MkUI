@@ -262,6 +262,17 @@ public:
     // Rereads the theme alone and lays the open screens out with it; the atlases stay (an editor changing a color while it is dragged)
     void reloadTheme();
 
+    // Pictures (PNG, JPEG) load beside the game: the host's jobs read and decode them (Host::runJob), and render() uploads what is finished
+    // for budgetMs and 4 MB, at least one a frame. Until then the place of a picture stays empty, with its size already; a picture from a field shows
+    // the one before it (not in list rows and tags). open() asks for all a screen names. Off (the default): the first frame that draws a
+    // picture waits for it. Vector pictures, fonts and what the runtime draws itself are made when they are drawn, either way
+    void setImageStreaming(bool on, f32 budgetMs = 2.0f);
+    bool imageStreaming() const;
+    // Ahead of their use, in either way: a picture, or all that a .ui file names (not those that only a view model knows)
+    void preloadImage(const std::string& assetPath);
+    void preload(const std::string& uiPath);
+    u32 imagesLoading() const; // asked for and not there yet: a loading screen waits until it is 0
+
     ScreenId open(const std::string& uiPath, i32 layer = 0);
     ScreenId openWorld(const std::string& uiPath);
     void close(ScreenId screen);

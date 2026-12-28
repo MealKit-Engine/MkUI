@@ -198,6 +198,7 @@ struct RNode {
         bool away = false;                 // "backHidden" and seen from behind: neither it nor what is in it was drawn
         f32 m[4] = {1.0f, 0.0f, 0.0f, 1.0f}, x = 0.0f, y = 0.0f;
     } shownAt;
+    std::string shownImage; // "src {field}": the last picture that was drawn, shown while the next one loads
     bool pointerPlays = false; // "playing" comes from such a state
     bool flipped = false; // shows mirrored (setMirrored, and no "mirror off" on or around it)
     i32 thumbTarget = -2; // thumb nodes: the slider or scroll area it follows (-2 not looked up yet, -1 none)
@@ -709,6 +710,7 @@ struct System::Impl {
     };
     std::vector<LaterTip> laterTips; // rebind: frames of open popups and the tooltip
     u32 lastQuadCount = 0;
+    f32 imageBudget = 2.0f; // ms
     u32 atlasRebuilds = 0; // atlas.rebuilds() the shaped text was made with
     // Buffers kept between frames
     std::vector<Scratch> scratch; // per tree depth
@@ -743,6 +745,7 @@ struct System::Impl {
         return resolve(s, n, pathBuf, v);
     }
     void bindingError(Screen& s, const std::string& message);
+    void requestImages(const Document& doc); // all it names
     void missingField(Screen& s, std::string_view path, const char* where = nullptr);
     static void advanceAnimation(RNode& n, const std::string& name, f32 dt);
     static f32 waitOf(const Screen& s, i32 index);
