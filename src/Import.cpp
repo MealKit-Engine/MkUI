@@ -304,7 +304,7 @@ struct FigmaReader {
             if (type == "DROP_SHADOW") line(out, "shadow " + shadow);
             else if (type == "INNER_SHADOW" && !text) line(out, "innerShadow " + shadow);
             else if (type == "BACKGROUND_BLUR" && !text) line(out, "backdropBlur " + num(e["radius"].num()));
-            else note("a blurred layer: sharp here");
+            else if (type == "LAYER_BLUR") line(out, "blur " + num(e["radius"].num()));
         }
         if (const f64 o = n["opacity"].num(1.0); o < 1.0) line(out, "opacity " + fraction(o));
         const std::string blend = n["blendMode"].str("PASS_THROUGH");

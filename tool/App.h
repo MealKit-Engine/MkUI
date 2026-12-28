@@ -10,6 +10,7 @@
 #include "mkui/Format.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
+#include "mkui/Raster.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
@@ -40,6 +41,9 @@ struct SDL_Texture;
 
 // MkUI Designer: edits a project's assets/ui/*.ui (the files the game reads as they are) without the engine. Preview through
 // mkui::System + mkui::tessellate on SDL_Renderer, edits through mkui/Source.h (comments and order stay).
+namespace mkkit {
+class TimeArea;
+}
 namespace mkui::tool {
 
 // Files from <project>/assets, strings from assets/strings/<language>.txt, atlases kept on the CPU and uploaded to textures
@@ -52,8 +56,13 @@ public:
     std::string themeDraft;                     // the Theme panel's unsaved text, read instead of ui/theme.ui while hasThemeDraft
     bool hasThemeDraft = false;
     bool quiet = false;                         // drops log lines (the editor's own parse of the text on every edit)
-    std::vector<u8> glyphs, images;             // kAtlasSize² (R8) and kAtlasSize² × 4 (RGBA8)
-    int dirty[2][4] = {{1 << 30, 1 << 30, -1, -1}, {1 << 30, 1 << 30, -1, -1}}; // changed region per atlas: x0 y0 x1 y1
+    std::vector<u8> glyphs, images;             // the pages in use: kAtlasSize² (R8) and kAtlasSize² × 4 (RGBA8) each
+    struct Region {
+        int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
+        bool any() const { return x1 > x0 && y1 > y0; }
+    };
+    std::vector<Region> dirty[2]; // changed, for each page of an atlas
+    AtlasPixels atlas() const { return {glyphs.data(), images.data(), static_cast<u32>(dirty[0].size()), static_cast<u32>(dirty[1].size())}; }
 
     bool gamepad = false;                       // which device's inputs <action:name> shows
     struct Binding {
@@ -72,6 +81,8 @@ public:
     void log(LogLevel level, const std::string& message) override;
     const std::string& text(const std::string& key) override;
     bool decodeImage(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) override;
+    u32 atlasPages(AtlasKind) override { return 4; }
+    bool drawsLayers() override { return true; }
     void uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) override;
     bool loadStrings(const std::string& language); // false if the file is missing (keys are shown)
     std::filesystem::path assetFile(const std::string& path) const;
@@ -221,8 +232,13 @@ private:
     std::shared_ptr<ChecksPanel> m_checks;
     // Timeline panel (tool/AppTimeline.cpp)
     void drawTimeline(double dt);
-    bool timelineTracks(AnimationBlock& block); // the ruler and the rows of keys; true when it changed the block
-    bool timelineKey(AnimationBlock& block);    // the picked key's settings
+    bool timelineTracks(AnimationBlock& block, const mkkit::TimeArea& area, float& y); // the rows of keys and actions; true when it changed the block
+    bool timelineKey(AnimationBlock& block);    // the settings of the picked key or action
+    bool timelineMore(AnimationBlock& block);   // its waiting, the action at its end, its path
+    void timelineShare(const AnimationBlock& block); // from the screen into the theme, or a copy of the theme's into the screen
+    enum class StepDrag : u8 { None, Picked, Moved };
+    StepDrag timelineStep(const PlayStep& step, const mkkit::TimeArea& area, float y); // a node's row of the whole screen; Moved: the text changed
+    void drawAnimationPath(ImDrawList& draw, const std::function<ImVec2(float, float)>& toPanel, float x, float y, float reach, bool hovered); // over the preview
     void timelineWrite(const AnimationBlock& block); // into the screen or the theme; one undo step per drag or typed value
     int timelineNode(const std::string& name) const; // index in m_doc.nodes: the selected node, else the first that plays it; -1
     void timelinePlay(const std::string& name);      // the "play" line of the selected node
@@ -234,7 +250,14 @@ private:
         std::string property; // of the picked key
         f32 keyTime = 0.0f;
         bool picked = false, dragging = false;
+        int event = -1; // the picked action, in the block's events
         char fresh[48] = {};
+        bool whole = false;  // every node that plays something when the screen opens; time is the screen's then
+        f32 offset = 0.0f;   // when the shown animation begins in it
+        f32 span = 0.0f;     // what the ruler shows; stays while a step is dragged
+        f32 grabbed = 0.0f, grabbedAt = 0.0f; // a step's waiting and the mouse when it was taken
+        bool hasPath = false;   // the shown animation has a path the preview can show, on pathNode
+        int pathNode = -1, pathPoint = -1, pathHot = -1; // the dragged point, the one under the mouse
     } m_timeline;
     // Runtime and Machines panels (tool/AppRuntime.cpp)
     static constexpr int kCostFrames = 240;
@@ -304,7 +327,10 @@ private:
     void layoutDocks(unsigned dockspace);
 
     void renderPreview(int width, int height);
-    void drawList();     // m_list into the current target
+    void drawList(SDL_Texture* picture = nullptr); // m_list into the current target
+    void drawPreviewQuads(const std::vector<Quad>& quads);
+    SDL_Texture* blurredPart(SDL_Texture* from, float radius, SDL_FRect& area, size_t index);
+    static void dropTextures(std::vector<SDL_Texture*>& list);
     void drawMaskedRun(const std::vector<Quad>& quads, size_t first, size_t last, size_t index); // quads under a picture mask and brightened images, drawn by the CPU
     // The "at" line that gives a node its value for this property on the preview's screen shape; nullptr without one
     SourceItem* atLine(SourceNode& node, const char* key, std::string* value = nullptr, std::string* head = nullptr) const;
@@ -368,10 +394,11 @@ private:
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Texture* m_target = nullptr;
-    SDL_Texture* m_glyphTexture = nullptr;
-    SDL_Texture* m_imageTexture = nullptr;
+    std::vector<SDL_Texture*> m_atlasTextures[2]; // glyphs and images, a texture for each page
     int m_targetW = 0, m_targetH = 0;
-    std::vector<u8> m_glyphRgba; // glyph SDF turned into white with alpha (SDL_Renderer has no SDF shader)
+    std::vector<SDL_Texture*> m_layers;  // of the preview's size: what "blur" is drawn into
+    std::vector<SDL_Texture*> m_shrunk;  // of half its size, a quarter and so on
+    std::vector<SDL_Texture*> m_blurred; // the blurred pictures of the last frame, in the order they were drawn
 
     DesignerHost m_host;
     std::unique_ptr<System> m_ui;

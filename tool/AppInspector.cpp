@@ -130,16 +130,48 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         }
         if (ImGui::DragFloat((std::string("##") + key).c_str(), &n[0], speed, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) set(key, num(n[0]));
     };
+    const auto wordsRow = [&](const char* name, const char* key, std::initializer_list<const char*> hints, const char* tip) {
+        std::string line;
+        std::vector<std::string> w = get(node, key, line) ? words(line) : std::vector<std::string>{};
+        while (w.size() > hints.size()) { // the last one takes the rest of the line (a tooltip's text)
+            w[w.size() - 2] += " " + w.back();
+            w.pop_back();
+        }
+        w.resize(hints.size());
+        const float full = label(name, key), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        bool edited = false;
+        size_t i = 0;
+        for (const char* hint : hints) {
+            if (i) ImGui::SameLine(0, gap);
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::SetNextItemWidth((full - gap * static_cast<float>(hints.size() - 1)) / static_cast<float>(hints.size()));
+            edited |= ImGui::InputTextWithHint((std::string("##") + key).c_str(), hint, w[i].data(), w[i].capacity() + 1, ImGuiInputTextFlags_CallbackResize, stringCallback, &w[i]);
+            ImGui::SetItemTooltip("%s", tip);
+            ImGui::PopID();
+            ++i;
+        }
+        if (!edited) return;
+        std::string out;
+        for (size_t n = 0; n < w.size(); ++n) // the last one keeps a space typed at its end, or the next word could never start
+            if (const std::string s = n + 1 == w.size() ? w[n] : trim(w[n]); !trim(s).empty()) out += (out.empty() ? "" : " ") + s;
+        if (trim(w[0]).empty()) unset(key);
+        else set(key, out);
+    };
     NodeBox drawn{};
     const bool hasBox = !style && selectedBox(drawn);
     std::string parentLayout;
-    bool placedByLayout = false, inList = false;
+    bool placedByLayout = false, inList = false, inTree = false, inUse = false;
     if (!style && !m_selected.empty()) {
+        for (size_t depth = 1; depth < m_selected.size() && !inTree; ++depth) {
+            std::string field;
+            if (const SourceNode* p = findNode(m_source, Path(m_selected.begin(), m_selected.begin() + static_cast<std::ptrdiff_t>(depth)))) inTree = get(*p, "foldBy", field);
+        }
         const Path up(m_selected.begin(), m_selected.end() - 1);
         if (const SourceNode* p = findNode(m_source, up)) {
             std::string field;
             placedByLayout = get(*p, "layout", parentLayout);
             inList = get(*p, "list", field);
+            inUse = p->kind == "use";
         }
     }
 
@@ -193,6 +225,12 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             ImGui::PopID();
         }
         if (sizeChanged) set("size", parts[0] + " " + parts[1]);
+        if (node.kind == "frame" || node.kind == "image" || style)
+            wordsRow(tr("Aspect ratio"), "aspectRatio", {"16", "9"}, tr("Width and height stay in this ratio. The width decides, or the height when the width fits its content; with fill on both it is as large as fits"));
+        if (words(parentLayout).size() && words(parentLayout)[0] == "map") {
+            wordsRow(tr("Place on the map"), "mapAt", {"x", "y", tr("edge or empty")}, tr("Fields or numbers in the world. edge: stays at the edge of the map when it is outside; edgeCircle: of a round one"));
+            wordsRow(tr("Size in the world"), "mapSize", {tr("Width"), tr("Height")}, tr("For the ground and zones: as large as this in the world, and it turns with the map"));
+        }
     }
     if (!style && !placedByLayout && node.kind != "board") {
         // Anchor: 3x3 grid (which edge or center it stays attached to), with stretch/scale per axis beside it
@@ -251,17 +289,24 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         label(tr("Children"), "layout");
         if (ImGui::BeginCombo("##children", hasLayout ? kind.c_str() : tr("free (pos)"))) {
             if (ImGui::Selectable(tr("free (pos)"), !hasLayout) && hasLayout) unset("layout");
+            if (ImGui::Selectable("map", kind == "map") && kind != "map") set("layout", "map playerX playerY 1");
             for (const char* k : {"row", "column", "grid"})
                 if (ImGui::Selectable(k, kind == k) && kind != k) {
                     std::string line = k; // row <-> column keeps reverse/wrap; grid starts plain
-                    if (std::string(k) != "grid" && kind != "grid" && kind != "radial")
+                    if (std::string(k) != "grid" && kind != "grid" && kind != "radial" && kind != "map")
                         for (size_t i = 1; i < parts.size(); ++i) line += " " + parts[i];
                     set("layout", line);
                 }
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip(tr("How the children are placed. Free: each by its own pos"));
-        if (hasLayout && kind != "grid" && kind != "radial") {
+        if (kind == "map") {
+            std::string places = layout.size() > 4 ? layout.substr(4) : std::string();
+            label(tr("Map"), "layout");
+            if (inputLine("##map", places)) set("layout", "map " + places);
+            ImGui::SetItemTooltip("%s", tr("What of the world is in the middle (x y), how large a unit of it is drawn, and \"turn\" with how far it is turned: fields or numbers. yUp at the end when y grows upwards"));
+        }
+        if (hasLayout && kind != "grid" && kind != "radial" && kind != "map") {
             bool wrap = std::find(parts.begin(), parts.end(), "wrap") != parts.end();
             form::label("");
             if (checkbox(tr("Wrap"), &wrap)) {
@@ -271,11 +316,18 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                 set("layout", wrap ? line + " wrap" : line);
             }
         }
-        if (hasLayout) {
+        if (hasLayout && kind != "map") {
             combo(tr("Justify"), "justify", kJustify, std::size(kJustify));
             combo(tr("Align"), "align", kAlign, std::size(kAlign));
             number(tr("Gap"), "gap", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         }
+        bool group = get(node, "focusGroup", value);
+        form::label("");
+        if (checkbox(tr("Focus group"), &group)) {
+            if (group) set("focusGroup", "");
+            else unset("focusGroup");
+        }
+        ImGui::SetItemTooltip("%s", tr("With a gamepad or keyboard: directions stay in it while they can, coming back goes to where the focus was, and Tab passes it as one stop"));
         bool safe = get(node, "safeArea", value);
         form::label("");
         if (checkbox(tr("Keep out of covered edges"), &safe)) {
@@ -490,33 +542,6 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     }
 
     // ---- Behaviour: what the node does when the player uses it
-    const auto wordsRow = [&](const char* name, const char* key, std::initializer_list<const char*> hints, const char* tip) {
-        std::string line;
-        std::vector<std::string> w = get(node, key, line) ? words(line) : std::vector<std::string>{};
-        while (w.size() > hints.size()) { // the last one takes the rest of the line (a tooltip's text)
-            w[w.size() - 2] += " " + w.back();
-            w.pop_back();
-        }
-        w.resize(hints.size());
-        const float full = label(name, key), gap = ImGui::GetStyle().ItemInnerSpacing.x;
-        bool edited = false;
-        size_t i = 0;
-        for (const char* hint : hints) {
-            if (i) ImGui::SameLine(0, gap);
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth((full - gap * static_cast<float>(hints.size() - 1)) / static_cast<float>(hints.size()));
-            edited |= ImGui::InputTextWithHint((std::string("##") + key).c_str(), hint, w[i].data(), w[i].capacity() + 1, ImGuiInputTextFlags_CallbackResize, stringCallback, &w[i]);
-            ImGui::SetItemTooltip("%s", tip);
-            ImGui::PopID();
-            ++i;
-        }
-        if (!edited) return;
-        std::string out;
-        for (size_t n = 0; n < w.size(); ++n) // the last one keeps a space typed at its end, or the next word could never start
-            if (const std::string s = n + 1 == w.size() ? w[n] : trim(w[n]); !trim(s).empty()) out += (out.empty() ? "" : " ") + s;
-        if (trim(w[0]).empty()) unset(key);
-        else set(key, out);
-    };
     if (node.kind == "frame" || node.kind == "text" || node.kind == "image") {
         form::section(tr("Effects"));
         if (node.kind == "frame") {
@@ -551,8 +576,10 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             }
             wordsRow(tr("Inner shadow"), "innerShadow", {"0", "4", "12", "0", "#00000080"}, tr("Across, down, blur, spread, color"));
             number(tr("Backdrop blur"), "backdropBlur", 0.0f, 0.25f, 0.0f, 200.0f, "%.0f");
-            ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box. The engine doesn't draw it yet, so the preview doesn't either"));
+            ImGui::SetItemTooltip("%s", tr("Blurs what is behind the box"));
         }
+        number(tr("Blur"), "blur", 0.0f, 0.25f, 0.0f, 200.0f, "%.0f");
+        ImGui::SetItemTooltip("%s", tr("Blurs this node and everything in it. \"on hide blur 12\" with a transition makes a screen go out of focus"));
         if (node.kind == "text") {
             static constexpr const char* kWriting[] = {"horizontal", "vertical"};
             static constexpr const char* kDirections[] = {"auto", "ltr", "rtl"};
@@ -612,6 +639,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                               {"step", tr("Stepper (adds to a number field)"), "count 1 0 10", false},
                               {"pad", tr("Pad (a point dragged in a box)"), "x01 y01", false},
                               {"typeKey", tr("Key of an on-screen keyboard"), "a", false},
+                              {"resizes", tr("Handle of a column (resizes it)"), "column", false},
                               {"textInput", tr("Text input (string field)"), "text", true}};
         int current = -1;
         std::string line;
@@ -645,6 +673,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             else if (key == "step") names = {"Field", "Amount", "Minimum", "Maximum", "wrap or empty"};
             else if (key == "pad") names = {"Field across", "Field down", "Action (optional)"};
             else if (key == "typeKey") names = {"Types", "With Shift (optional)"};
+            else if (key == "resizes") names = {"Same width group", "Minimum", "Maximum", "Field (optional)"};
             else if (key == "scroll") names = {"Direction (horizontal or empty)"};
             if (w.size() < names.size()) w.resize(names.size());
             bool edited = false;
@@ -716,16 +745,28 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                     if (lazy) set("virtual", "");
                     else unset("virtual");
                 }
-                ImGui::SetItemTooltip("%s", tr("Inside a scroll area, with rows of one size: hundreds of rows cost as much as the ones on the screen"));
+                ImGui::SetItemTooltip("%s", tr("Inside a scroll area: hundreds of rows cost as much as the ones on the screen. In a column every row may have a height of its own"));
                 wordsRow(tr("Sort by"), "sort", {tr("Row field"), "descending"}, tr("Several fields: rank descending name"));
                 wordsRow(tr("Sort by a field"), "sortBy", {tr("Field"), tr("Field: descending")}, tr("View model fields: the name of the row field to sort by, and whether downwards. For the headers of a table"));
                 wordsRow(tr("Filter"), "filter", {tr("{field} == value and ...")}, tr("Only the rows all these hold for: {price} < 30 and {owned}"));
                 wordsRow(tr("Filter by a field"), "filterBy", {tr("Row field"), tr("Field")}, tr("Only the rows whose field reads like that field of the view model (a tab). An empty one shows all"));
                 wordsRow(tr("Search"), "search", {tr("Field"), tr("Row fields")}, tr("Only the rows with that text in one of these fields"));
                 wordsRow(tr("Group by"), "group", {tr("Row field")}, tr("Rows with the same value go together, under a child with \"rowFor header\""));
+                wordsRow(tr("Fold by"), "foldBy", {tr("Depth field"), "closed"}, tr("A tree: a number in the row says how deep it is, and a node with \"folds\" hides the deeper rows after it. closed: folded at first"));
                 wordsRow(tr("Row key"), "rowKey", {tr("Row field")}, tr("What tells rows apart (an id): they keep their state and glide when the list changes"));
             }
         }
+        if (current <= 0 && inTree) {
+            bool folds = get(node, "folds", line);
+            form::label("");
+            if (checkbox(tr("Folds the rows below"), &folds)) {
+                if (folds) set("folds", "");
+                else unset("folds");
+            }
+            ImGui::SetItemTooltip("%s", tr("In a list with \"foldBy\". {row.parent} tells whether the row has rows of its own, {row.folded} whether they are hidden"));
+        }
+        if (inUse) wordsRow(tr("Goes into"), "into", {tr("Slot")}, tr("Which slot of the component it goes to, when that has several"));
+        if (m_file.find("components/") != std::string::npos && node.kind == "frame") wordsRow(tr("Slot"), "slot", {tr("Name (optional)")}, tr("What is written inside a \"use\" of this component goes here. Several slots need names"));
         if (inList) {
             wordsRow(tr("Row for"), "rowFor", {"{kind} == shop"}, tr("A condition: this child is the template of the rows it holds for. header: before each group. empty: when there are no rows"));
             wordsRow(tr("Leaves"), "leave", {tr("Seconds"), "x", "y"}, tr("A row that goes away fades this long, moving by x and y. Needs a row key on the list"));

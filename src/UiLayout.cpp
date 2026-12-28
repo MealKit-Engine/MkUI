@@ -72,7 +72,8 @@ void System::Impl::intrinsic(Screen& s, i32 index, f32 availW, f32& outW, f32& o
     if (d.kind == NodeKind::Text) {
         const bool column = d.vertical && d.widget != WidgetKind::TextInput;
         const f32 fixedH = d.hMode == SizeMode::Fixed ? d.h : -1.0f;
-        const f32 wrap = column ? fixedH : d.wMode == SizeMode::Hug ? -1.0f : (d.wMode == SizeMode::Fixed ? d.w : availW);
+        const f32 set = setWidth(s, d); // of a column that was resized
+        const f32 wrap = column ? fixedH : set > 0.0f ? set : d.wMode == SizeMode::Hug ? -1.0f : (d.wMode == SizeMode::Fixed ? d.w : availW);
         const f32 across = column ? (d.wMode == SizeMode::Fixed ? d.w : -1.0f) : fixedH;
         // A box whose size the layout gives fits its text when it is placed: what was found there last time does until then
         const bool later = d.fitMin > 0.0f && n.shapedText == n.text && n.shapedWidth > -2.0f && (column ? d.hMode : d.hMode == SizeMode::Fixed ? d.wMode : d.hMode) == SizeMode::Fill;
@@ -175,6 +176,7 @@ void System::Impl::virtualExtent(Screen& s, i32 index, f32 innerW, f32& w, f32& 
     const u32 lines = d.wrap ? (n.virtualTotal + r.perLine - 1) / r.perLine : n.virtualTotal;
     if (d.column || d.wrap) {
         h = static_cast<f32>(lines) * r.stepY - d.rowGap;
+        if (const RowSizes* z = sizesOf(s, index); z && z->starts.size() == n.virtualTotal + 1ull) h = z->starts.back() - d.rowGap;
         if (d.wrap) w = static_cast<f32>(std::min(r.perLine, n.virtualTotal)) * r.stepX - d.columnGap;
     } else {
         w = static_cast<f32>(lines) * r.stepX - d.columnGap;
@@ -189,7 +191,107 @@ void System::Impl::virtualExtent(Screen& s, i32 index, f32 innerW, f32& w, f32& 
     }
 }
 
+i32 System::Impl::areaOf(const Screen& s, i32 index) {
+    i32 a = s.nodes[static_cast<size_t>(index)].parent;
+    while (a >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(a)].src].widget != WidgetKind::Scroll) a = s.nodes[static_cast<size_t>(a)].parent;
+    return a;
+}
+
+RowSizes* System::Impl::sizesOf(Screen& s, i32 index) {
+    const RNode& n = s.nodes[static_cast<size_t>(index)];
+    if (!s.ownHeights[n.src]) return nullptr;
+    for (RowSizes& z : s.rowSizes)
+        if (z.src == n.src && z.listIndex == n.listIndex) return &z;
+    return nullptr;
+}
+
+// A virtual list whose rows have heights of their own: measures those that are made. The others count as high as those are on average, so
+// where a row starts can change when rows above it are made; what is in view then stays where it is and the scroll position moves
+void System::Impl::measureRows(Screen& s, i32 index, f32 innerW) {
+    const RNode& n = s.nodes[static_cast<size_t>(index)];
+    const Node& d = s.doc.nodes[n.src];
+    RowSizes* z = sizesOf(s, index);
+    if (!z) {
+        s.rowSizes.push_back({});
+        z = &s.rowSizes.back();
+        z->src = n.src, z->listIndex = n.listIndex;
+    }
+    if (std::fabs(z->width - innerW) > 0.5f) { // texts break elsewhere
+        z->known.clear();
+        z->sum = 0.0, z->guessedAt = 0;
+        z->width = innerW;
+    }
+    const u32 total = n.virtualTotal;
+    bool changed = z->starts.size() != total + 1ull;
+    const i32 a = areaOf(s, index);
+    const f32 top = a >= 0 ? s.nodes[static_cast<size_t>(a)].scroll - z->lead : 0.0f;
+    u64 anchor = 0; // the row at the top of the view
+    size_t anchorAt = 0;
+    f32 anchorStart = 0.0f;
+    if (top > 0.0f && !z->rows.empty()) {
+        anchorAt = static_cast<size_t>(std::upper_bound(z->starts.begin(), z->starts.end() - 1, top) - z->starts.begin()) - 1;
+        anchor = z->rows[anchorAt], anchorStart = z->starts[anchorAt];
+    }
+    if (z->build != s.builds || changed) {
+        const auto rowId = [&](u32 k) -> u64 {
+            if (n.rowsCount) {
+                const RowView& row = s.rows[n.rowsAt + k];
+                return row.key ? row.key : keyWith(row.src, row.index + 1ull);
+            }
+            return k + 1ull;
+        };
+        z->rows.resize(total);
+        for (u32 k = 0; k < total; ++k) {
+            const u64 id = rowId(k);
+            changed |= z->rows[k] != id;
+            z->rows[k] = id;
+        }
+        z->build = s.builds;
+    }
+    u32 k = n.virtualFirst;
+    for (i32 c = index + 1; c < static_cast<i32>(n.end) && k < total; c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end), ++k) {
+        const Node& cd = s.doc.nodes[s.nodes[static_cast<size_t>(c)].src];
+        f32 w = 0, h = 0;
+        childSize(s, c, innerW - cd.margin[1] - cd.margin[3], w, h);
+        h += cd.margin[0] + cd.margin[2];
+        const auto [at, fresh] = z->known.try_emplace(z->rows[k], 0.0f);
+        if (!fresh && std::fabs(at->second - h) < 0.01f) continue;
+        z->sum += static_cast<f64>(h) - at->second;
+        at->second = h;
+        changed = true;
+    }
+    if (const f32 mean = static_cast<f32>(z->sum / static_cast<f64>(std::max<size_t>(z->known.size(), 1)));
+        !z->known.empty() && (z->known.size() >= z->guessedAt * 2 || std::fabs(mean - z->guess) > z->guess * 0.1f)) { // seldom, or the bar would never rest
+        z->guess = mean;
+        z->guessedAt = z->known.size();
+        changed = true;
+    }
+    if (!changed) return;
+    z->starts.resize(total + 1ull);
+    f32 at = 0.0f;
+    for (u32 i = 0; i < total; ++i) {
+        z->starts[i] = at;
+        const auto known = z->known.find(z->rows[i]);
+        at += (known != z->known.end() ? known->second : z->guess) + d.rowGap;
+    }
+    z->starts[total] = at;
+    s.again = true; // the list is as long as they are together
+    if (!anchor || a < 0) return;
+    if (anchorAt >= total || z->rows[anchorAt] != anchor) anchorAt = static_cast<size_t>(std::find(z->rows.begin(), z->rows.end(), anchor) - z->rows.begin());
+    if (anchorAt >= total) return; // it is gone
+    const f32 by = z->starts[anchorAt] - anchorStart;
+    s.nodes[static_cast<size_t>(a)].scroll += by;
+    s.nodes[static_cast<size_t>(a)].scrollTarget += by;
+    if (drag.screen == s.id && drag.node == a) drag.startScroll += by;
+}
+
 void System::Impl::placeRows(Screen& s, i32 index, const Rect& inner) {
+    if (s.ownHeights[s.nodes[static_cast<size_t>(index)].src]) {
+        const i32 a = areaOf(s, index);
+        const f32 lead = a >= 0 ? inner.y - s.nodes[static_cast<size_t>(a)].rect.y + s.nodes[static_cast<size_t>(a)].scroll : 0.0f;
+        measureRows(s, index, inner.w);
+        sizesOf(s, index)->lead = lead;
+    }
     const Node& d = s.doc.nodes[s.nodes[static_cast<size_t>(index)].src];
     const u32 first = s.nodes[static_cast<size_t>(index)].virtualFirst, total = s.nodes[static_cast<size_t>(index)].virtualTotal;
     const Rows r = rowsOf(s, index, inner.w);
@@ -212,7 +314,7 @@ void System::Impl::placeRows(Screen& s, i32 index, const Rect& inner) {
             const f32 room = inner.w - cd.margin[1] - cd.margin[3];
             if (cd.wMode == SizeMode::Fill || (self == Align::Stretch && cd.wMode != SizeMode::Fixed)) w = std::clamp(room, cd.minW, cd.maxW);
             x += self == Align::Center ? (room - w) * 0.5f : self == Align::End ? room - w : 0.0f;
-            y += static_cast<f32>(k) * r.stepY;
+            y += rowStart(s, index, r, k, true);
         } else if (d.wrap) {
             x += static_cast<f32>(k % r.perLine) * r.stepX;
             y += static_cast<f32>(k / r.perLine) * r.stepY;
@@ -243,7 +345,12 @@ bool System::Impl::rowsReach(Screen& s) {
         const f32 step = vertical ? r.stepY : r.stepX;
         const f32 from = vertical ? view.y - n.rect.y - d.padding[0] : view.x - n.rect.x - d.padding[3];
         const u32 lines = (n.virtualTotal + r.perLine - 1) / r.perLine;
-        const auto line = [&](f32 at) { return static_cast<u32>(std::clamp(std::floor(at / step), 0.0f, static_cast<f32>(lines - 1))); };
+        const RowSizes* sizes = sizesOf(s, static_cast<i32>(i));
+        const auto line = [&](f32 at) {
+            if (sizes && sizes->starts.size() == n.virtualTotal + 1ull) // the last one that starts before it
+                return static_cast<u32>(std::max<std::ptrdiff_t>(std::upper_bound(sizes->starts.begin(), sizes->starts.end() - 1, at) - sizes->starts.begin(), 1) - 1);
+            return static_cast<u32>(std::clamp(std::floor(at / step), 0.0f, static_cast<f32>(lines - 1)));
+        };
         const u32 top = line(from), bottom = line(from + (vertical ? view.h : view.w));
         const u32 have = static_cast<u32>(childCount(s, i));
         const u32 needFirst = top * r.perLine, needEnd = std::min(n.virtualTotal, (bottom + 1) * r.perLine);
@@ -264,18 +371,31 @@ bool System::Impl::rowsReach(Screen& s) {
 void System::Impl::childSize(Screen& s, i32 index, f32 availW, f32& w, f32& h) {
     const Node& d = s.doc.nodes[s.nodes[static_cast<size_t>(index)].src];
     f32 iw = d.w, ih = d.h;
+    const f32 set = setWidth(s, d);
+    if (set > 0.0f) availW = set;
     if (d.wMode == SizeMode::Hug || d.hMode == SizeMode::Hug || d.kind == NodeKind::Text) intrinsic(s, index, availW, iw, ih);
     w = d.wMode == SizeMode::Fixed ? d.w : d.wMode == SizeMode::Hug ? iw : d.minW;
     h = d.hMode == SizeMode::Fixed ? d.h : d.hMode == SizeMode::Hug ? ih : d.minH;
     w = std::clamp(w, d.minW, d.maxW);
     h = std::clamp(h, d.minH, d.maxH);
     if (!d.widthGroup.empty()) {
-        size_t g = 0;
-        while (g < s.widths.size() && s.widths[g].name != d.widthGroup) ++g;
-        if (g == s.widths.size()) s.widths.push_back({d.widthGroup, 0.0f, 0.0f});
-        s.widths[g].now = std::max(s.widths[g].now, w);
-        w = std::max(w, s.widths[g].used);
+        WidthGroup& g = widthGroup(s, d.widthGroup);
+        if (g.set > 0.0f) w = g.now = g.set;
+        g.now = std::max(g.now, w);
+        w = std::max(w, g.used);
+        if (g.set > 0.0f) w = g.set;
     }
+    if (d.ratio > 0.0f && !(d.wMode == SizeMode::Fill && d.hMode == SizeMode::Fill)) {
+        if (d.wMode == SizeMode::Hug) w = std::clamp(h * d.ratio, d.minW, d.maxW);
+        else h = std::clamp((d.wMode == SizeMode::Fill && availW >= 0.0f ? std::clamp(availW, d.minW, d.maxW) : w) / d.ratio, d.minH, d.maxH);
+    }
+}
+
+WidthGroup& System::Impl::widthGroup(Screen& s, const std::string& name) {
+    size_t g = 0;
+    while (g < s.widths.size() && s.widths[g].name != name) ++g;
+    if (g == s.widths.size()) s.widths.push_back({name});
+    return s.widths[g];
 }
 
 // After a layout: whether every "sameWidth" group was laid out with the width its widest node wants
@@ -291,6 +411,14 @@ bool System::Impl::widthsSettled(Screen& s) {
 void System::Impl::place(Screen& s, i32 index, Rect r) {
     RNode& n = s.nodes[static_cast<size_t>(index)];
     const Node& d = s.doc.nodes[n.src];
+    if (d.ratio > 0.0f) {
+        const Rect given = r;
+        if (d.wMode == SizeMode::Fill && d.hMode == SizeMode::Fill) { // as large as fits
+            r.w = std::min(given.w, given.h * d.ratio), r.h = r.w / d.ratio;
+            r.x += (given.w - r.w) * 0.5f, r.y += (given.h - r.h) * 0.5f;
+        } else if (d.wMode == SizeMode::Hug) r.w = r.h * d.ratio;
+        else r.h = r.w / d.ratio;
+    }
     if (!d.widthRatioField.empty()) { // width ratio binding (health bars)
         Value v;
         if (resolve(s, n, d.widthRatioField, v)) r.w *= static_cast<f32>(std::clamp(d.widthRatioRange.apply(numberOf(v)), 0.0, 1.0));
@@ -329,7 +457,7 @@ void System::Impl::place(Screen& s, i32 index, Rect r) {
     n.rect = r;
     if (d.moveTime > 0.0f) trackMove(s, n, d);
     if (d.kind == NodeKind::Text) {
-        const f32 alongX = d.wMode == SizeMode::Hug ? -1.0f : r.w, alongY = d.hMode == SizeMode::Hug ? -1.0f : r.h;
+        const f32 alongX = d.wMode == SizeMode::Hug && setWidth(s, d) <= 0.0f ? -1.0f : r.w, alongY = d.hMode == SizeMode::Hug ? -1.0f : r.h;
         const bool column = d.vertical && d.widget != WidgetKind::TextInput;
         shapeText(s, index, column ? alongY : alongX, column ? alongX : alongY);
         if (s.editing == index && n.shaped.plain) followCaret(n, d);
@@ -424,11 +552,12 @@ void System::Impl::layoutChildren(Screen& s, i32 index) {
         // A node with an "on hide" look stays (and takes its place) until it has blended to it
         cn.visible = !s.isTip[cn.src] && (wants(s, cn, cd) || (cd.hasHide && cn.stateInit && !gone(s, cn, cd)));
         if (!cn.visible) continue;
-        if (d.layout == LayoutKind::None || cd.absolute) placeConstrained(s, c, cd.bleed ? r : safe, designW, designH, sx, sy);
+        if (d.layout == LayoutKind::None || cd.absolute || (d.layout == LayoutKind::Map && cd.mapX.empty())) placeConstrained(s, c, cd.bleed ? r : safe, designW, designH, sx, sy);
         else flow.push_back(c);
     }
     if (d.layout == LayoutKind::Flex && !flow.empty()) flex(s, index, flow, sx, sy);
     if (d.layout == LayoutKind::Grid && !flow.empty()) grid(s, index, flow, sx, sy);
+    if (d.layout == LayoutKind::Map && !flow.empty()) placeOnMap(s, index, flow, without(safe, d.padding), sx, sy);
     if (d.layout == LayoutKind::Radial && !flow.empty()) { // around the middle, clockwise
         const Rect inner = without(safe, d.padding);
         const bool full = std::fabs(d.radialSweep) >= 359.9f;
@@ -452,6 +581,41 @@ void System::Impl::layoutChildren(Screen& s, i32 index) {
     }
 }
 
+// A number of a "layout map" frame or its children: written out, or a field
+f32 System::Impl::mapNumber(Screen& s, const RNode& n, const std::string& fieldOrNumber) {
+    if (fieldOrNumber.empty()) return 0.0f;
+    char* end = nullptr;
+    const f32 number = std::strtof(fieldOrNumber.c_str(), &end);
+    if (!*end) return number;
+    Value v;
+    if (resolve(s, n, fieldOrNumber, v)) return static_cast<f32>(numberOf(v));
+    missingField(s, fieldOrNumber);
+    return 0.0f;
+}
+
+// Children where their "mapAt" is in the world, seen from above
+void System::Impl::placeOnMap(Screen& s, i32 index, const std::vector<i32>& flow, const Rect& inner, f32 sx, f32 sy) {
+    const RNode& n = s.nodes[static_cast<size_t>(index)];
+    const Node& d = s.doc.nodes[n.src];
+    const f32 middleX = mapNumber(s, n, d.map[0]), middleY = mapNumber(s, n, d.map[1]), units = std::max(mapNumber(s, n, d.map[2]), 0.0f), turn = mapNumber(s, n, d.map[3]);
+    const f32 co = std::cos(turn * kDegToRad), si = std::sin(turn * kDegToRad);
+    for (const i32 c : flow) {
+        RNode& cn = s.nodes[static_cast<size_t>(c)];
+        const Node& cd = s.doc.nodes[cn.src];
+        f32 w = 0, h = 0;
+        if (cd.mapSize[0] > 0.0f) w = cd.mapSize[0] * units, h = cd.mapSize[1] * units, cn.mapTurn = turn;
+        else childSize(s, c, inner.w, w, h);
+        const f32 awayX = (mapNumber(s, cn, cd.mapX) - middleX) * units, awayY = (mapNumber(s, cn, cd.mapY) - middleY) * (d.mapUp ? -units : units);
+        f32 x = awayX * co - awayY * si, y = awayX * si + awayY * co;
+        const f32 halfW = std::max((inner.w - w) * 0.5f, 0.0f), halfH = std::max((inner.h - h) * 0.5f, 0.0f);
+        f32 over = 0.0f; // how many times too far out
+        if (cd.mapEdge == Node::MapEdge::Box) over = std::max(std::fabs(x) / std::max(halfW, 1e-3f), std::fabs(y) / std::max(halfH, 1e-3f));
+        if (cd.mapEdge == Node::MapEdge::Circle) over = std::sqrt(x * x + y * y) / std::max(std::min(halfW, halfH), 1e-3f);
+        if (over > 1.0f) x /= over, y /= over;
+        place(s, c, {inner.x + inner.w * 0.5f + x - w * 0.5f - sx, inner.y + inner.h * 0.5f + y - h * 0.5f - sy, w, h});
+    }
+}
+
 // The children `flow` of a flex frame, measured, into t.items. innerW < 0: its width isn't known
 void System::Impl::flowItems(Screen& s, const Node& d, const std::vector<i32>& flow, f32 innerW, Scratch& t) {
     const bool col = d.column;
@@ -462,7 +626,7 @@ void System::Impl::flowItems(Screen& s, const Node& d, const std::vector<i32>& f
         FlexItem it;
         const SizeMode mainMode = col ? cd.hMode : cd.wMode, crossMode = col ? cd.wMode : cd.hMode;
         it.grow = mainMode == SizeMode::Fill;
-        it.late = !col && it.grow && cd.hMode == SizeMode::Hug && cd.widthGroup.empty();
+        it.late = !col && it.grow && (cd.hMode == SizeMode::Hug || (cd.ratio > 0.0f && cd.hMode != SizeMode::Fill)) && cd.widthGroup.empty();
         f32 w = cd.minW, h = cd.minH;
         if (!it.late) childSize(s, c, col && innerW >= 0.0f ? innerW - cd.margin[1] - cd.margin[3] : -1.0f, w, h);
         it.node = c;
@@ -537,6 +701,9 @@ void System::Impl::flex(Screen& s, i32 index, const std::vector<i32>& flow, f32 
     Scratch& t = scratchAt(d.depth);
     std::vector<FlexItem>& items = t.items;
     flowItems(s, d, flow, innerW, t);
+    for (FlexItem& it : items) // a height that fills gives the width
+        if (const Node& cd = s.doc.nodes[s.nodes[static_cast<size_t>(it.node)].src]; cd.ratio > 0.0f && !col && !d.wrap && cd.wMode == SizeMode::Hug && it.stretch)
+            it.main = std::clamp((innerH - it.c0 - it.c1) * cd.ratio, it.minMain, it.maxMain);
     std::vector<FlexLine>& lines = t.lines;
     flowLines(s, d, mainSize, true, t);
     if (lines.size() == 1 && !d.wrap) lines[0].cross = crossSize; // a single line takes the whole cross axis
@@ -1084,6 +1251,11 @@ void System::Impl::layout(Screen& s, f32 rootW, f32 rootH) {
             }
         }
         n.disabled = !d.disabledField.empty() && flag(s, n, d.disabledField);
+        if (d.widget == WidgetKind::Sizer && !d.field.empty()) {
+            Value v;
+            if (resolve(s, n, d.field, v)) widthGroup(s, d.sizes).set = std::max(0.0f, static_cast<f32>(numberOf(v)));
+            else missingField(s, d.field);
+        }
         n.draggable = !d.dragGroup.empty() && (d.dragField.empty() || flag(s, n, d.dragField));
         n.checked = false;
         if (d.widget == WidgetKind::Toggle) {

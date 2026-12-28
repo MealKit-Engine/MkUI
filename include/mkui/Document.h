@@ -59,7 +59,7 @@ class Host;
 
 enum class NodeKind : u8 { Frame, Text, Image };
 enum class SizeMode : u8 { Fixed, Hug, Fill };
-enum class LayoutKind : u8 { None, Flex, Grid, Radial };
+enum class LayoutKind : u8 { None, Flex, Grid, Radial, Map };
 enum class TrackKind : u8 { Fixed, Flex, Percent, Auto };
 enum class Justify : u8 { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };
 enum class Align : u8 { Auto, Start, Center, End, Stretch };
@@ -67,7 +67,7 @@ enum class Constraint : u8 { Start, End, Both, Center, Scale }; // horizontal: l
 enum class PaintKind : u8 { None, Solid, Linear, Radial, Conic };
 enum class StrokeSide : u8 { Inside, Center, Outside };
 enum class ImageFit : u8 { Fill, Contain, Cover };
-enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key };
+enum class WidgetKind : u8 { None, Button, Toggle, Slider, Select, Scroll, List, TextInput, Radio, Step, Pad, Key, Sizer };
 // Where a popup opens: beside the node that opened it (the other side when there is no room), at the pointer, or in the middle of the screen
 enum class PopupSide : u8 { Below, Above, Left, Right, Pointer, Center };
 enum class TextAlign : u8 { Left, Center, Right, Justify };
@@ -108,7 +108,9 @@ struct ListView {
     std::vector<std::string> searchIn;     // ... some of these row fields must contain
     std::string group;                     // rows with the same value go together, in the order the values first appear
     std::string rowKey;                    // what tells rows apart when the array changes (else their place in it)
-    bool any() const { return !sort.empty() || !sortField.empty() || !filters.empty() || !sameRow.empty() || !searchField.empty() || !group.empty() || !rowKey.empty(); }
+    std::string foldField;                 // "foldBy": how deep a row is (a number); the deeper rows after it belong to it and can be folded away
+    bool foldClosed = false;               // folded until opened
+    bool any() const { return !foldField.empty() || !sort.empty() || !sortField.empty() || !filters.empty() || !sameRow.empty() || !searchField.empty() || !group.empty() || !rowKey.empty(); }
 };
 enum class RowFor : u8 { Row, When, Header, Empty }; // any row, rows its condition holds for, before each group, instead of no rows
 
@@ -164,6 +166,7 @@ struct Visual {
     StrokeSide strokeSide = StrokeSide::Inside; // "strokeAlign": on which side of the edge the stroke lies
     f32 dash[2] = {}, dashSpeed = 0.0f; // "dash <drawn> <left out> [<units a second>]"
     f32 backdropBlur = 0.0f;            // what is behind the node's box gets blurred (kQuadBackdrop, for renderers that know it)
+    f32 layerBlur = 0.0f;               // "blur <radius>": the node and everything in it (kQuadLayer, Host::drawsLayers)
     // Move the node with everything in it, about its pivot. The layout doesn't change; a click lands where the node is
     // drawn, except for what the pointer itself does to it (hover, pressed, focus, dragged, drop: it would slip away from under it)
     f32 turn = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // lean: "skew" of a frame or picture; tilt: around the x and y axis
@@ -201,8 +204,8 @@ f32 easeProgress(f32 p, f32 time, f32 delay, Ease ease);
 // or keys, "key <seconds> <property> <value> [easing]": the easing is how the value gets to that key from the one before (the animation's
 // when none is given), and it stays at the last key. x, y (logical units) and scale (about the centre) move the node with everything in it,
 // turn, zoomX, zoomY, skew, tiltX and tiltY move it with everything in it about its pivot, rotation (degrees) turns only the node's own shape or picture; they don't change the layout; a click lands where the node is drawn
-enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep, Turn, ZoomX, ZoomY, Skew, TiltX, TiltY };
-inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep", "turn", "zoomX", "zoomY", "skew", "tiltX", "tiltY"};
+enum class AnimProp : u8 { Opacity, Brightness, Radius, Fill, Color, Tint, X, Y, Scale, Rotation, Sweep, Turn, ZoomX, ZoomY, Skew, TiltX, TiltY, Blur };
+inline constexpr const char* kAnimPropNames[] = {"opacity", "brightness", "radius", "fill", "color", "tint", "x", "y", "scale", "rotation", "sweep", "turn", "zoomX", "zoomY", "skew", "tiltX", "tiltY", "blur"};
 inline constexpr bool isColorProp(AnimProp p) { return p == AnimProp::Fill || p == AnimProp::Color || p == AnimProp::Tint; }
 enum class AnimLoop : u8 { Once, Repeat, PingPong };
 struct AnimKey {
@@ -275,14 +278,34 @@ struct StateOverride {
     bool hasPlay = false;
 };
 
-// "at <portrait|landscape|ultrawide|aspect <op> <number>> <property line>": the line applies while the screen has that shape
-// (width / height). portrait: below 1, landscape: 1 and up, ultrawide: from 2.3
-struct AtRule {
-    Cmp cmp = Cmp::Lt;
-    f32 aspect = 1.0f;
-    std::vector<std::string> lines;
-    bool holds(f32 screenAspect) const;
+inline constexpr const char* kDeviceNames[] = {"desktop", "phone", "tablet", "handheld", "tv", "headset"};
+// The display (or the part of it) a screen is laid out in, for "at" lines. width and height as at 96 dots an inch, so 1080 pixels of a
+// phone with 432 of them count as 240
+struct ScreenShape {
+    f32 aspect = 16.0f / 9.0f, width = 1920.0f, height = 1080.0f, dpi = 96.0f;
+    DeviceClass device = DeviceClass::Desktop;
+    static ScreenShape of(f32 pixelsWide, f32 pixelsHigh, f32 dpi = 96.0f, DeviceClass device = DeviceClass::Desktop) {
+        const f32 h = std::max(pixelsHigh, 1.0f), inches = dpi > 0.0f ? 96.0f / dpi : 1.0f;
+        return {pixelsWide / h, pixelsWide * inches, h * inches, dpi > 0.0f ? dpi : 96.0f, device};
+    }
 };
+
+// "at <condition> <property line>": the line applies while the display is so. A condition is portrait (width / height below 1), landscape
+// (1 and up), ultrawide (from 2.3), aspect|width|height|dpi <op> <number>, or device <name>. Several one after the other ("at portrait at
+// width < 500 size fill 80") must all hold
+struct AtTest {
+    enum class What : u8 { Aspect, Width, Height, Dpi, Device } what = What::Aspect;
+    Cmp cmp = Cmp::Lt;
+    f32 value = 1.0f; // Device: its number
+    bool operator==(const AtTest&) const = default;
+};
+struct AtRule {
+    std::vector<AtTest> tests;
+    std::vector<std::string> lines;
+    bool holds(const ScreenShape& shape) const;
+};
+// The conditions a line begins with: how many of its words they take, from the first "at" on (0: none that is valid)
+size_t readAt(const std::string& line, AtRule& out);
 
 struct TextStyle {
     std::string font;      // file name in assets/fonts (first font if empty)
@@ -369,6 +392,15 @@ struct Node {
     bool safeArea = false;   // children are laid out inside what the screen shows safely (notch, TV edge); the node itself still fills
     bool bleed = false;      // a child of a safeArea node (outside its layout) that goes to the edges all the same: a background
     std::vector<AtRule> ats; // see applyAtRules
+    f32 ratio = 0.0f;        // "aspectRatio <w> <h>": width / height stays this. The width decides, with "size hug <h>" the height, and with
+                             // "size fill fill" it is as large as fits, in the middle
+    // "layout map <x> <y> <units> [turn <degrees>] [yUp]": children lie where their "mapAt" is in the world. Fields or numbers: the world
+    // position in the middle, units on the screen for one in the world, and how far the map is turned (clockwise)
+    std::string map[4];
+    bool mapUp = false;      // y grows upwards in the world
+    std::string mapX, mapY;  // "mapAt <x> <y> [edge|edgeCircle]", of a child: fields or numbers
+    enum class MapEdge : u8 { None, Box, Circle } mapEdge = MapEdge::None; // stays at the edge of the map when it lies outside
+    f32 mapSize[2] = {};     // "mapSize <w> <h>": the child is this large in the world and turns with the map (its ground, a zone)
     // How much of the node's own shape or picture is drawn, as a share of a turn: cooldowns, progress rings. Children stay whole
     f32 sweep = 1.0f;
     f32 sweepFrom = 0.0f;    // degrees clockwise from the top
@@ -517,11 +549,17 @@ struct Node {
     RowFor rowFor = RowFor::Row; // on a child of a list: the rows it is the template of
     WhenRule rowWhen;            // RowFor::When
     f32 leaveTime = 0.0f, leaveShift[2] = {}; // "leave": a row that went away fades this long, moving by this much
-    bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows have a fixed size along the scrolling
+    bool virtualRows = false; // "virtual" on a list in a scroll area: only the rows in view are made. Rows of a column may have any height
+    bool folds = false;       // "folds": a press folds the rows below its row away, or shows them again ("foldBy")
+    std::string sizes;        // "resizes <group> [<min> <max> [<field>]]": dragged sideways it sets the width of a "sameWidth" group
+    f32 sizeMin = 20.0f, sizeMax = 1e9f;
+    bool focusGroup = false;  // "focusGroup": directions stay in it while they can, coming back goes to where the focus was, Tab passes it as one
     std::string tooltip, tooltipKey; // "tooltip <frame> [strings key or text]": that frame shows by the node while it is pointed at or focused
     std::string dragGroup, dragField; // "drag <group> [field]": can be carried to a "drop" node of the group (while the field holds)
     std::string dropGroup, dropAction; // "drop <group> <action>"
-    bool slot = false;        // "slot": in a component, where the children written inside a "use" block go
+    bool slot = false;        // "slot [name]": in a component, where the children written inside a "use" block go
+    std::string slotName;
+    std::string into;         // "into <slot>": which of the component's slots a child of a "use" block goes to (none: the one without a name)
     bool thumb = false;       // "thumb [widget name]": this node is the thumb of a slider or of a scroll area's bar
     std::string thumbOf;      // that widget's node name (empty: the nearest ancestor that is a slider or scroll area)
     std::string focusNext[4]; // node names to go to for up, down, left, right (nearest if empty)
@@ -586,6 +624,19 @@ struct Document {
     std::vector<std::string> errors;
 };
 
+// What starts to move when a screen opens, for a timeline over several nodes: every node with a "play" line of its own, in the order of the file
+struct PlayStep {
+    u32 node = 0;     // in Document::nodes
+    std::string animation;
+    bool shared = false;  // it is the theme's
+    f32 wait = 0.0f;      // "playDelay", with what a node behind others waits longer (of a list: the first row's)
+    f32 begins = 0.0f;    // and the animation's own "delay"
+    f32 seconds = 0.0f;   // until it is over; of one that goes on forever: one time there (and back)
+    bool ends = false;
+};
+std::vector<PlayStep> playSteps(const Document& doc, const std::vector<Animation>& theme);
+f32 playLength(const std::vector<PlayStep>& steps); // when the last one is over, or has been there once
+
 // A named resource of the theme: "paint name <fill arguments>", "shadow name <dx dy blur spread color>" (the same name again adds
 // another shadow), "font name <file>", "image name <assets path>". A node writes "fill $name", "shadow $name", "font $name" or
 // "src $name"; they are replaced by their lines when reading
@@ -636,7 +687,7 @@ std::vector<std::string> expandStyles(const std::vector<std::string>& lines, con
 // Applies one property line to a node (state overrides use this function too). false for unknown properties
 bool applyProperty(Node& node, const std::string& line, const Theme* theme, std::string* error = nullptr);
 
-// The node as its "at" lines make it on a screen of this shape (width / height)
-Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme);
+// The node as its "at" lines make it on a display like this
+Node applyAtRules(const Node& base, const ScreenShape& shape, const Theme* theme);
 
 } // namespace mkui

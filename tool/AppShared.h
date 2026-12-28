@@ -95,12 +95,20 @@ struct Resolution {
     int w, h;
     float safe[4] = {};  // what the device covers at the top, right, bottom, left
     bool shape = false;  // checked only for screens that say something about the screen's shape ("at", "safeArea")
+    float dpi = 96.0f;
+    DeviceClass device = DeviceClass::Desktop;
+    bool look = false;   // only to look at in the preview, no approved pictures
 };
+inline Viewport viewportOf(const Resolution& r) {
+    return {0, 0, static_cast<f32>(r.w), static_cast<f32>(r.h), {r.safe[0], r.safe[1], r.safe[2], r.safe[3]}, r.dpi, r.device};
+}
+inline ScreenShape shapeOf(const Resolution& r) { return ScreenShape::of(static_cast<f32>(r.w), static_cast<f32>(r.h), r.dpi, r.device); }
 inline constexpr Resolution kResolutions[] = {
     {"1920 x 1080", 1920, 1080}, {"1280 x 720", 1280, 720}, {"2560 x 1440", 2560, 1440},
     {"1280 x 800 (16:10)", 1280, 800}, {"1080 x 1920 (portrait)", 1080, 1920},
-    {"3440 x 1440 (ultrawide)", 3440, 1440, {}, true}, {"2400 x 1080 (phone)", 2400, 1080, {0, 100, 50, 100}, true},
-    {"1080 x 2400 (phone, portrait)", 1080, 2400, {110, 0, 60, 0}, true},
+    {"3440 x 1440 (ultrawide)", 3440, 1440, {}, true}, {"2400 x 1080 (phone)", 2400, 1080, {0, 100, 50, 100}, true, 432.0f, DeviceClass::Phone},
+    {"1080 x 2400 (phone, portrait)", 1080, 2400, {110, 0, 60, 0}, true, 432.0f, DeviceClass::Phone},
+    {"2360 x 1640 (tablet)", 2360, 1640, {40, 0, 40, 0}, true, 264.0f, DeviceClass::Tablet, true}, {"3840 x 2160 (TV)", 3840, 2160, {}, true, 96.0f, DeviceClass::Tv, true},
 };
 
 // Glyph SDF value → alpha. The engine's shader sharpens by the drawn size (sdfScale); a fixed ramp around 0.5 is enough here
@@ -290,6 +298,19 @@ inline const Widget kWidgets[] = {
      "  end\n  frame choice6\n    size 96 96\n    layout row\n    justify center\n    align center\n    radius 8\n"
      "    fill #FFFFFF1F\n    button choose6\n    radius 48\n    on hover fill #FFFFFF33\n    on focus stroke 3 #FFFFFF\n"
      "    text choice6Label\n      content 6\n      fontSize 24\n      color #FFFFFF\n    end\n  end\nend\n"},
+    {WidgetIcon::Portrait, trn("Minimap"), trn("A round map around the player that turns with them; every marker lies where it is in the world"),
+     "frame minimap\n  size 240 240\n  radius 120\n  clip round\n  fill #101820CC\n  layout map playerX playerY mapUnits turn mapTurn\n  image ground\n    mapAt 0 0\n    mapSize 1000 1000\n    opacity 0.6\n  end\n"
+     "  frame markers\n    size 240 240\n    layout map playerX playerY mapUnits turn mapTurn\n    list markers\n    frame marker\n      size 12 12\n      radius 6\n      fill #E05050\n      mapAt x y edgeCircle\n    end\n  end\n"
+     "  frame me\n    pos 113 113\n    size 14 14\n    radius 7\n    fill #FFFFFF\n  end\nend\n"},
+    {WidgetIcon::List, trn("Tree"), trn("Rows with their depth in a field; a row with deeper rows after it folds them away"),
+     "frame tree\n  size 420 hug\n  layout column\n  gap 2\n  list nodes\n  foldBy depth\n  rowKey id\n  frame treeRow\n    size fill 40\n    layout row\n    gap 6\n    align center\n    indent depth 24\n    padding 0 8\n    radius 6\n    button node.select\n    on hover fill #FFFFFF1A\n"
+     "    frame treeArrow\n      size 24 24\n      folds\n      frame treeMark\n        size 24 24\n        shape path 24 24 M8 6L16 12L8 18Z\n        fill #FFFFFFCC\n        turn 90\n        visible {row.parent}\n        when {row.folded} turn 0\n        transition transform 0.12 easeOut\n      end\n    end\n"
+     "    text treeName\n      content {name}\n      fontSize 22\n      color #FFFFFF\n    end\n  end\nend\n"},
+    {WidgetIcon::Grid, trn("Table"), trn("Columns that are as wide as their widest cell, until the player drags the line beside a heading"),
+     "frame table\n  size hug hug\n  layout column\n  frame tableHead\n    size hug 40\n    layout row\n    align center\n    text headName\n      size hug 28\n      sameWidth tableName\n      wrap none\n      overflow ellipsis\n      content Name\n      fontSize 20\n      color #FFFFFF99\n    end\n"
+     "    frame gripName\n      size 16 40\n      resizes tableName 60 600\n      frame gripLine\n        pos 7 8\n        size 2 24\n        fill #FFFFFF33\n      end\n    end\n    text headScore\n      size hug 28\n      sameWidth tableScore\n      content Score\n      fontSize 20\n      color #FFFFFF99\n    end\n  end\n"
+     "  frame tableRows\n    size hug hug\n    layout column\n    list rows\n    frame tableRow\n      size hug 36\n      layout row\n      gap 16\n      align center\n      text cellName\n        size hug 28\n        sameWidth tableName\n        wrap none\n        overflow ellipsis\n        content {name}\n        fontSize 22\n        color #FFFFFF\n      end\n"
+     "      text cellScore\n        size hug 28\n        sameWidth tableScore\n        content {score:n0}\n        fontSize 22\n        color #FFFFFF\n      end\n    end\n  end\nend\n"},
     {WidgetIcon::Color, trn("Color picker"), trn("Saturation and brightness in a box, the hue on a slider (float fields)"),
      "frame picker\n  size hug hug\n  layout column\n  gap 14\n  frame shadeBox\n    size 320 240\n"
      "    pad saturation brightness01\n    padRange 0 1 1 0\n    fillHsv hue 1 1\n    frame toWhite\n      size fill fill\n"

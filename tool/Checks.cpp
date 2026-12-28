@@ -112,7 +112,7 @@ std::vector<CheckView> ScreenChecker::views(const std::string& file, bool everyR
     for (const std::string& set : sets)
         for (const std::string& l : languages)
             for (const Resolution& r : kResolutions)
-                if ((everyResolution && (shapes || !r.shape)) || (r.w == kReferenceW && r.h == kReferenceH)) out.push_back({file, l, set, r.w, r.h});
+                if ((everyResolution && !r.look && (shapes || !r.shape)) || (r.w == kReferenceW && r.h == kReferenceH)) out.push_back({file, l, set, r.w, r.h});
     return out;
 }
 
@@ -140,7 +140,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     m_ui.bind(screen, model.model());
     m_viewport = {0, 0, static_cast<f32>(view.width), static_cast<f32>(view.height)};
     for (const Resolution& r : kResolutions)
-        if (r.w == view.width && r.h == view.height) std::copy(std::begin(r.safe), std::end(r.safe), m_viewport.safe);
+        if (r.w == view.width && r.h == view.height) m_viewport = viewportOf(r);
     // A small board is a template the game draws in the world (a name tag): at its own size, not blown up to the screen, and what
     // hangs over its edge is still on the screen
     const bool inWorld = doc.boardW * 2.0f < kReferenceW && doc.boardH * 2.0f < kReferenceH;
@@ -156,7 +156,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     out.info = m_ui.info(screen);
     for (const std::string& e : out.info.errors) out.issues.push_back({Issue::Error, {}, 0, e, {}});
 
-    const AtlasPixels atlases{m_host.glyphs.data(), m_host.images.data()};
+    const AtlasPixels atlases = m_host.atlas();
     for (const TextFinding& f : checkTexts(out.boxes, m_quads, m_ui.quadBoxes(), out.info, m_viewport, rules.text, measure ? &atlases : nullptr, &m_picture)) {
         const NodeBox& b = out.boxes[f.box];
         const auto add = [&](std::vector<CheckIssue>& to, Issue issue) {
@@ -186,7 +186,7 @@ Canvas ScreenChecker::thumbnail(u32 width) {
     Canvas out;
     const f32 k = std::min(1.0f, static_cast<f32>(width) / std::max(m_viewport.width, m_viewport.height));
     out.clear(static_cast<u32>(std::max(1.0f, std::round(m_viewport.width * k))), static_cast<u32>(std::max(1.0f, std::round(m_viewport.height * k))), kGameColor);
-    const AtlasPixels atlases{m_host.glyphs.data(), m_host.images.data()};
+    const AtlasPixels atlases = m_host.atlas();
     std::vector<Quad> small;
     small.reserve(m_quads.size());
     for (const Quad& q : m_quads) small.push_back(scaledQuad(q, k));

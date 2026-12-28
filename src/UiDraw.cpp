@@ -52,7 +52,6 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
         if (edit.selectTo > edit.selectFrom) range(edit.selectFrom, edit.selectTo, withAlpha(theme.color({0, "selection"}, rgba(70, 130, 255, 120)), opacity), false);
         if (edit.composeTo > edit.composeFrom) range(edit.composeFrom, edit.composeTo, withAlpha(v.textColor, opacity), true);
     }
-    const f32 sdfUnits = atlas.sdfUnitsPerPixel();
     // Outline: width (logical units, capped by the atlas padding) and colour (none: each glyph's own colour)
     f32 outline = d.outline;
     if (!d.outlineField.empty()) {
@@ -101,6 +100,12 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
         for (const PaintStop& stop : p.stops) textStops.push_back({stop.at, theme.color(stop.color, stop.color.rgba)});
         area[0] = s.originX + lineLeft(n, d, sh.width) * k, area[1] = s.originY + y * k, area[2] = std::max(sh.width * k, 1.0f), area[3] = std::max(sh.height * k, 1.0f);
     }
+    // How far from a letter's edge something of it is drawn, for the picture of a large one
+    const auto reachOf = [&](f32 size) {
+        f32 most = 0.0f;
+        for (const Shadow& sh : *v.shadows) most = std::max(most, std::max(sh.spread, 0.0f) + sh.blur);
+        return std::min(std::max(outline, 0.0f), size * kMaxOutlineEm) / size + most / size;
+    };
     const auto paintLetter = [&](Quad& q) {
         const Paint& p = d.textFill;
         const f32 u0 = (q.rect[0] - area[0]) / area[2], v0 = (q.rect[1] - area[1]) / area[3], uw = q.rect[2] / area[2], vh = q.rect[3] / area[3];
@@ -188,11 +193,13 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
             if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.cp); // not drawn for long: its region was given away
             const bool colored = g.glyph.color;
             if (!colored && !(g.glyph.u1 > g.glyph.u0)) return;
+            const Glyph large = !colored && size * k > kLargeText ? atlas.sized(g.font, g.cp, size * k, reachOf(size)) : Glyph{};
+            const Glyph& pic = large.valid ? large : g.glyph;
             Quad q;
-            q.rect[0] = s.originX + sq(penX + g.shift + g.glyph.x0 * size) * k;
-            q.rect[1] = s.originY + (base + g.glyph.y0 * size) * k;
-            q.rect[2] = (g.glyph.x1 - g.glyph.x0) * size * sx * k;
-            q.rect[3] = (g.glyph.y1 - g.glyph.y0) * size * k;
+            q.rect[0] = s.originX + sq(penX + g.shift + pic.x0 * size) * k;
+            q.rect[1] = s.originY + (base + pic.y0 * size) * k;
+            q.rect[2] = (pic.x1 - pic.x0) * size * sx * k;
+            q.rect[3] = (pic.y1 - pic.y0) * size * k;
             std::memcpy(q.clip, clip, sizeof(q.clip));
             if (colored) {
                 const ImageInfo img = atlas.colorGlyph(g.font, g.cp, size * k);
@@ -201,10 +208,10 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
                 q.color0 = withAlpha(0xFFFFFFFFu, opacity * alpha);
                 q.flags = kQuadImage;
             } else {
-                q.uv[0] = g.glyph.u0, q.uv[1] = g.glyph.v0, q.uv[2] = g.glyph.u1, q.uv[3] = g.glyph.v1;
+                q.uv[0] = pic.u0, q.uv[1] = pic.v0, q.uv[2] = pic.u1, q.uv[3] = pic.v1;
                 q.color0 = color;
                 q.flags = kQuadGlyph;
-                q.sdfScale = sdfUnits * size * k / kBakePixels;
+                q.sdfScale = pic.sdfPerEm * size * k;
                 if (effect && effect->kind == LetterEffect::Rainbow) {
                     const f32 hue = static_cast<f32>(std::fmod(time * static_cast<f64>(effect->speed) * 0.3, 1.0)) - static_cast<f32>(index) * effect->amount;
                     q.color0 = hsvToRgba((hue - std::floor(hue)) * 360.0f, 0.75f, 1.0f, static_cast<f32>(color >> 24) / 255.0f);
@@ -657,10 +664,12 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const bool shownAnim = s.previewAnimNode == static_cast<i32>(n.src);
     if (shownAnim || !n.playing.empty())
         if (const Animation* anim = findAnimation(s.doc.animations, theme.animations, shownAnim ? s.previewAnim : n.playing)) {
+            const bool clocked = !shownAnim && s.previewClock >= 0.0f;
+            const f32 at = shownAnim ? s.previewAnimTime : clocked ? s.previewClock - waitOf(s, index) : n.animTime;
             const auto play = [&](Look& to) {
                 const Look still = to;
-                applyAnimation(to, *anim, shownAnim ? s.previewAnimTime : n.animTime, theme);
-                if (calm && !d.keepMotion && !shownAnim) { // colors and fading stay
+                applyAnimation(to, *anim, at, theme);
+                if (calm && !d.keepMotion && !shownAnim && !clocked) { // colors and fading stay
                     to.moveX = still.moveX, to.moveY = still.moveY, to.scale = still.scale, to.turn = still.turn;
                     to.spin = still.spin, to.lean = still.lean;
                     std::copy(std::begin(still.zoom), std::end(still.zoom), std::begin(to.zoom));
@@ -683,10 +692,10 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const f32 pivotX = n.flipped ? 1.0f - d.pivot[0] : d.pivot[0];
     const bool evenZoom = v.zoom[0] == v.zoom[1];
     if (evenZoom) v.scale *= v.zoom[0];
-    n.turnBy = 0.0f;
+    n.turnBy = n.mapTurn;
     if (!d.turnField.empty()) {
         Value tv;
-        if (resolve(s, n, d.turnField, tv)) n.turnBy = static_cast<f32>(numberOf(tv));
+        if (resolve(s, n, d.turnField, tv)) n.turnBy += static_cast<f32>(numberOf(tv));
         else missingField(s, d.turnField);
     }
     if (!ghost) {
@@ -762,9 +771,13 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     const auto leave = [&] {
         if (maps) {
             const f32 px = r.x + r.w * pivotX, py = r.y + r.h * d.pivot[1];
+            u32 inside = 0; // a layer's end is clipped, not what is in it
             for (size_t i = mapQuads; i < quads.size(); ++i) {
                 bend(quads[i], map, px, py);
-                if (quads[i].rect[2] > 0.0f) std::memcpy(quads[i].clip, outerClip, sizeof(quads[i].clip));
+                const bool layer = (quads[i].flags & kQuadKinds) == kQuadLayer;
+                if (layer && (quads[i].flags & kQuadLayerEnd)) --inside;
+                if (quads[i].rect[2] > 0.0f && !inside) std::memcpy(quads[i].clip, outerClip, sizeof(quads[i].clip));
+                if (layer && !(quads[i].flags & kQuadLayerEnd)) ++inside;
             }
             for (size_t i = mapMasks; i < masks.size(); ++i) bend(masks[i], map, px, py);
             --mapped;
@@ -787,6 +800,30 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
         q.flags = kind;
         return q;
     };
+    if (v.blur > 0.0f) {
+        Quad q = boxMask(kQuadBackdrop);
+        std::memcpy(q.clip, clip, sizeof(q.clip));
+        for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
+        q.color1 = withAlpha(0xFFFFFFFFu, opacity);
+        q.softness = v.blur * k;
+        q.flags |= mask << kQuadMaskShift;
+        quads.push_back(q);
+    }
+    // "blur": everything from here on goes into a layer. What cuts the node cuts the blurred layer
+    const bool layered = v.layerBlur * k > 0.05f && layers < kMaxLayers && !s.panel && host.drawsLayers();
+    const size_t layerAt = quads.size();
+    Quad layerEnd;
+    if (layered) {
+        static constexpr f32 kNoClip[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+        std::memcpy(layerEnd.clip, clip, sizeof(layerEnd.clip));
+        layerEnd.softness = v.layerBlur * k;
+        layerEnd.color1 = 0xFFFFFFFFu;
+        layerEnd.flags = kQuadLayer | kQuadLayerEnd | mask << kQuadMaskShift | quadBlendBits(d.blend);
+        clip = kNoClip, mask = 0;
+        quads.push_back(layerEnd);
+        quads.back().flags = kQuadLayer;
+        ++layers;
+    }
     if (!d.mask.empty()) { // a picture's alpha: the node and everything in it
         const ImageInfo img = atlas.picture(d.mask, r.w, r.h);
         if (!img.valid) bindingError(s, "image assets/" + d.mask + " not found (mask)");
@@ -803,16 +840,6 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     };
     const bool flipX = d.flipX != (n.flipped && d.mirror == Node::MirrorMode::Picture);
     const bool shaped = d.kind == NodeKind::Frame && d.shape.kind != Shape::Kind::Box;
-    if (v.blur > 0.0f) {
-        Quad q;
-        base(q);
-        q.rect[0] = r.x, q.rect[1] = r.y, q.rect[2] = r.w, q.rect[3] = r.h;
-        for (int i = 0; i < 4; ++i) q.radii[i] = v.radii[i] * k;
-        q.color1 = withAlpha(0xFFFFFFFFu, opacity);
-        q.softness = v.blur * k;
-        q.flags = kQuadBackdrop;
-        quads.push_back(q);
-    }
     if (d.kind != NodeKind::Text) {
         for (const Shadow& sh : *v.shadows) {
             if (shaped) {
@@ -1038,9 +1065,9 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
         }
         for (size_t i = firstQuad; i < quads.size(); ++i) quads[i].flags |= own << kQuadMaskShift;
     }
-    if (d.blend != BlendMode::Normal)
+    if (d.blend != BlendMode::Normal && !layered)
         for (size_t i = firstQuad; i < quads.size(); ++i)
-            if (const u32 kind = quads[i].flags & kQuadKinds; kind != kQuadShadow && kind != kQuadBackdrop) quads[i].flags |= quadBlendBits(d.blend);
+            if (const u32 kind = quads[i].flags & kQuadKinds; kind != kQuadShadow) quads[i].flags |= quadBlendBits(d.blend);
     // Focus indicator (when moving with gamepad/keyboard)
     const bool previewFocus = s.previewNode == static_cast<i32>(n.src) && s.previewState == State::Focus;
     if (((index == s.focus && (focusVisible || focusAlways)) || previewFocus) && !ghost && (d.widget != WidgetKind::None || !d.dragGroup.empty() || !d.dropGroup.empty()) &&
@@ -1082,6 +1109,24 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
     for (i32 c = index + 1; c < static_cast<i32>(n.end); c = static_cast<i32>(s.nodes[static_cast<size_t>(c)].end))
         if (s.nodes[static_cast<size_t>(c)].visible && !s.isTip[s.nodes[static_cast<size_t>(c)].src]) emitNode(s, c, opacity, childClip, mask);
     if (d.widget == WidgetKind::List && !s.leaving.empty() && !ghost && !mapped) emitLeaving(s, index, childClip, 1.0f);
+    if (layered) {
+        --layers;
+        f32 all[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+        for (size_t i = layerAt + 1; i < quads.size(); ++i) {
+            f32 box[4];
+            quadBounds(quads[i], box);
+            if (box[0] >= box[2] || box[1] >= box[3]) continue;
+            for (int side = 0; side < 4; ++side) all[side] = side < 2 ? std::min(all[side], box[side]) : std::max(all[side], box[side]);
+        }
+        if (all[0] < all[2]) {
+            const f32 reach = layerEnd.softness + 1.0f;
+            layerEnd.rect[0] = all[0] - reach, layerEnd.rect[1] = all[1] - reach;
+            layerEnd.rect[2] = all[2] - all[0] + reach * 2.0f, layerEnd.rect[3] = all[3] - all[1] + reach * 2.0f;
+            std::memcpy(quads[layerAt].rect, layerEnd.rect, sizeof(layerEnd.rect));
+            quads.push_back(layerEnd);
+        } else quads.resize(layerAt); // nothing in it
+        quadBoxes.resize(quads.size(), static_cast<u32>(index));
+    }
     leave();
 }
 
@@ -1115,7 +1160,7 @@ void System::Impl::emitCarried() {
 void System::Impl::arrange(Screen& s) {
     for (int pass = 0; pass < 3; ++pass) {
         layout(s, s.rootW, s.rootH);
-        const bool settled = widthsSettled(s), reach = rowsReach(s);
+        const bool settled = widthsSettled(s) && !std::exchange(s.again, false), reach = rowsReach(s);
         if (settled && reach) break;
         if (!reach && pass < 2) rebuild(s); // new rows need another layout
     }
@@ -1135,7 +1180,7 @@ void System::Impl::prepare(Screen& s) {
     placeOrigin(s);
     const f32 viewportW = s.hasPart ? std::max(1.0f, s.part.width) : viewW, viewportH = s.hasPart ? std::max(1.0f, s.part.height) : viewH;
     const f32* covered = s.hasPart ? s.part.safe : viewSafe;
-    applyShape(s, viewportW / std::max(1.0f, viewportH));
+    applyShape(s, s.hasPart ? ScreenShape::of(viewportW, viewportH, s.part.dpi, s.part.device) : ScreenShape::of(viewportW, viewportH, viewDpi, viewDevice));
     if (s.rebuild) rebuild(s);
     else if (!s.listCounts.empty() && !rebind(s)) rebuild(s, true);
     const f32 bw = std::max(1.0f, s.doc.boardW), bh = std::max(1.0f, s.doc.boardH);

@@ -44,7 +44,7 @@ void System::Impl::mirror(Screen& s) {
 }
 
 void System::Impl::toLocal(const Screen& s, i32 i, f32& x, f32& y, bool moved) {
-    if ((!s.bends && s.previewAnimNode < 0) || i < 0) return;
+    if ((!s.bends && s.previewAnimNode < 0 && s.previewClock < 0.0f) || i < 0) return;
     const RNode& n = s.nodes[static_cast<size_t>(i)];
     const Node& d = s.doc.nodes[n.src];
     toLocal(s, n.parent, x, y, moved && !s.isTip[n.src]);
@@ -234,10 +234,14 @@ void System::Impl::activate(Screen& s, i32 index, i32 step) {
         break;
     case WidgetKind::Pad: padHeld = padHeld == keyOf(s, index) ? NodeKey{} : keyOf(s, index); break; // then the directions move its point
     case WidgetKind::Key: pressKey(d); break;
+    case WidgetKind::Sizer: // a click does nothing; confirm goes back to the width of the widest
+        if (focusVisible) dragSizer(s, index, 0.0f);
+        break;
     case WidgetKind::None: pressLink(s, index); break;
     default: break;
     }
     if (d.widget != WidgetKind::Button && !d.localSets.empty()) setLocals(s, d);
+    if (d.folds) toggleFold(s, index);
     if (d.closes) closeTop(s, d.closesAll);
     if (!d.opens.empty() && !d.opensAlt) openFrom(s, index);
 }
@@ -330,6 +334,14 @@ f32 System::Impl::snapPoint(const Screen& s, i32 index, f32 from, int dir) const
     if (s.isVirtual[hn.src]) {
         const Rows r = rowsOf(s, holder, hn.rect.w - hd.padding[1] - hd.padding[3]);
         const f32 start = d.scrollHorizontal ? hn.rect.x + hd.padding[3] - origin : hn.rect.y + hd.padding[0] - origin;
+        if (const RowSizes* z = sizesOf(s, holder); z && !z->starts.empty()) {
+            const f32 first = start + n.scroll - lead, at = from - first;
+            const auto begin = z->starts.begin(), end = z->starts.end() - 1;
+            const auto after = std::upper_bound(begin, end, at + (dir > 0 ? 1.0f : 0.0f)); // the first row that starts behind it
+            const f32 next = after == end ? 1e30f : *after, here = after == begin ? 0.0f : *(after - 1);
+            const f32 before = after - begin >= 2 && here > at - 1.0f ? *(after - 2) : here;
+            return std::clamp(first + (dir > 0 ? next : dir < 0 ? before : at - here <= next - at ? here : next), 0.0f, most);
+        }
         return every(d.scrollHorizontal ? r.stepX : r.stepY, start + n.scroll - lead);
     }
     f32 best = dir > 0 ? most : 0.0f, bestAway = 1e30f;
@@ -480,28 +492,157 @@ i32 System::Impl::neighbor(Screen& s, i32 from, int dir) {
     const f32 ax = a.x + a.w * 0.5f, ay = a.y + a.h * 0.5f;
     i32 best = -1;
     f32 bestScore = 1e30f;
-    for (size_t i = 0; i < s.nodes.size(); ++i) {
-        if (static_cast<i32>(i) == from || !focusable(s, static_cast<i32>(i))) continue;
-        const Rect b = s.nodes[i].rect;
-        const f32 bx = b.x + b.w * 0.5f, by = b.y + b.h * 0.5f;
-        const f32 dx = bx - ax, dy = by - ay;
-        const f32 primary = dir == 0 ? -dy : dir == 1 ? dy : dir == 2 ? -dx : dx;
-        const f32 secondary = dir <= 1 ? std::fabs(dx) : std::fabs(dy);
-        if (primary <= 1.0f) continue;
-        const f32 score = primary + secondary * 2.0f;
-        if (score < bestScore) {
-            bestScore = score;
-            best = static_cast<i32>(i);
+    for (i32 group = focusGroupOf(s, from);; group = focusGroupOf(s, group)) { // in the innermost "focusGroup", then further out
+        const size_t begin = group < 0 ? 0 : static_cast<size_t>(group) + 1, end = group < 0 ? s.nodes.size() : s.nodes[static_cast<size_t>(group)].end;
+        for (size_t i = begin; i < end; ++i) {
+            if (static_cast<i32>(i) == from || !focusable(s, static_cast<i32>(i))) continue;
+            const Rect b = s.nodes[i].rect;
+            const f32 bx = b.x + b.w * 0.5f, by = b.y + b.h * 0.5f;
+            const f32 dx = bx - ax, dy = by - ay;
+            const f32 primary = dir == 0 ? -dy : dir == 1 ? dy : dir == 2 ? -dx : dx;
+            const f32 secondary = dir <= 1 ? std::fabs(dx) : std::fabs(dy);
+            if (primary <= 1.0f) continue;
+            const f32 score = primary + secondary * 2.0f;
+            if (score < bestScore) {
+                bestScore = score;
+                best = static_cast<i32>(i);
+            }
         }
+        if (best >= 0 || group < 0) break;
     }
-    return best;
+    return best < 0 ? best : enterGroup(s, best, from);
+}
+
+i32 System::Impl::focusGroupOf(const Screen& s, i32 i) {
+    for (i32 a = s.nodes[static_cast<size_t>(i)].parent; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent)
+        if (s.doc.nodes[s.nodes[static_cast<size_t>(a)].src].focusGroup) return a;
+    return -1;
+}
+
+i32 System::Impl::groupWithout(const Screen& s, i32 i, i32 outside) {
+    i32 found = -1;
+    for (i32 g = focusGroupOf(s, i); g >= 0 && !(outside > g && outside < static_cast<i32>(s.nodes[static_cast<size_t>(g)].end)); g = focusGroupOf(s, g)) found = g;
+    return found;
+}
+
+// Going from one node to another: into a "focusGroup" it goes to the node that had the focus there last
+i32 System::Impl::enterGroup(Screen& s, i32 to, i32 from) {
+    const i32 group = groupWithout(s, to, from);
+    if (group < 0) return to;
+    const NodeKey key = keyOf(s, group);
+    for (const FocusMemory& m : s.memories) {
+        if (!(m.group == key)) continue;
+        const NodeKey last = m.last;
+        i32 at = indexOf(s, last);
+        if (at < 0) at = bringBack(s, last); // its row had been scrolled away
+        return at >= 0 && focusable(s, at) ? at : indexOf(s, key) == group ? to : -1;
+    }
+    return to;
+}
+
+void System::Impl::rememberFocus(Screen& s) {
+    if (s.focus < 0 || static_cast<size_t>(s.focus) >= s.nodes.size()) return;
+    for (i32 g = focusGroupOf(s, s.focus); g >= 0; g = focusGroupOf(s, g)) {
+        const NodeKey key = keyOf(s, g);
+        const auto at = std::find_if(s.memories.begin(), s.memories.end(), [&](const FocusMemory& m) { return m.group == key; });
+        if (at == s.memories.end()) s.memories.push_back({key, keyOf(s, s.focus)});
+        else at->last = keyOf(s, s.focus);
+    }
+}
+
+// The pointer or a finger holds a slider or a pad: its value goes to that point of its box
+void System::Impl::dragValue(Screen& s, i32 index, f32 x, f32 y) {
+    const Node& d = s.doc.nodes[s.nodes[static_cast<size_t>(index)].src];
+    if (d.widget != WidgetKind::Slider && d.widget != WidgetKind::Pad) return;
+    const Rect r = s.nodes[static_cast<size_t>(index)].rect;
+    const f32 across = (x - r.x) / std::max(r.w, 1.0f);
+    const bool changed = d.widget == WidgetKind::Slider ? setSlider(s, index, d.sliderMin + static_cast<f64>(std::clamp(across, 0.0f, 1.0f)) * (d.sliderMax - d.sliderMin))
+                                                        : setPad(s, index, across, (y - r.y) / std::max(r.h, 1.0f));
+    if (changed) actions.back().dragging = true;
+}
+
+// A "resizes" handle: gives its columns this width, 0 their own again. true if it changed
+bool System::Impl::dragSizer(Screen& s, i32 index, f32 width) {
+    const RNode& n = s.nodes[static_cast<size_t>(index)];
+    const Node& d = s.doc.nodes[n.src];
+    WidthGroup& g = widthGroup(s, d.sizes);
+    const f32 to = width > 0.0f ? std::clamp(width, std::max(d.sizeMin, 1.0f), std::max(d.sizeMax, 1.0f)) : 0.0f;
+    if (to == g.set) return false;
+    g.set = to;
+    if (d.field.empty()) return true;
+    Value v;
+    if (!resolve(s, n, d.field, v)) return missingField(s, d.field), true;
+    writeNumber(v, static_cast<f64>(to));
+    emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+    actions.back().dragging = true;
+    return true;
+}
+
+// The fingers besides the first: each holds the widget it came down on until it is lifted
+void System::Impl::useFingers(const FrameInput& in, f32 dt) {
+    if (fingers.empty() && !in.fingerCount) return;
+    for (Finger& f : fingers) f.here = false;
+    const auto under = [&](f32 x, f32 y) -> NodeKey { // the topmost screen's widget there
+        for (Screen* sp : order) {
+            if (sp->nodes.empty() || sp->panel) continue;
+            bool blocks = false;
+            if (const i32 h = hit(*sp, boardX(*sp, x), boardY(*sp, y), blocks); h >= 0) return keyOf(*sp, h);
+            if (blocks) break;
+        }
+        return {};
+    };
+    for (u32 i = 0; i < in.fingerCount; ++i) {
+        const FrameInput::Finger& now = in.fingers[i];
+        auto f = std::find_if(fingers.begin(), fingers.end(), [&](const Finger& o) { return o.id == now.id; });
+        if (f == fingers.end()) {
+            Finger made;
+            made.id = now.id, made.on = under(now.x, now.y);
+            if (made.on) {
+                const Node& d = find(made.on.screen)->doc.nodes[made.on.src];
+                if (d.widget == WidgetKind::None || d.widget == WidgetKind::Scroll || d.widget == WidgetKind::TextInput || d.widget == WidgetKind::Sizer) made.on = {};
+                else made.repeatAt = d.repeatDelay;
+            }
+            fingers.push_back(made);
+            f = fingers.end() - 1;
+        }
+        f->x = now.x, f->y = now.y, f->here = true;
+    }
+    for (size_t i = 0; i < fingers.size(); ++i) {
+        Finger f = fingers[i];
+        Screen* s = f.on ? find(f.on.screen) : nullptr;
+        const i32 index = s && !s->closing ? indexOf(*s, f.on) : -1;
+        if (index < 0 || s->nodes[static_cast<size_t>(index)].disabled || !s->nodes[static_cast<size_t>(index)].visible) {
+            fingers[i].on = {};
+            continue;
+        }
+        const Node& d = s->doc.nodes[f.on.src];
+        const bool drags = d.widget == WidgetKind::Slider || d.widget == WidgetKind::Pad;
+        f.over = drags || under(f.x, f.y) == f.on;
+        if (f.here && drags) {
+            f32 x = boardX(*s, f.x), y = boardY(*s, f.y);
+            toLocal(*s, index, x, y);
+            dragValue(*s, index, x, y);
+        } else if (f.here && f.over && d.repeat && (d.widget == WidgetKind::Button || d.widget == WidgetKind::Step || d.widget == WidgetKind::Key)) {
+            f.held += dt;
+            if (f.held >= f.repeatAt) {
+                activate(*s, index);
+                f.again = true, f.repeatAt = std::max(f.repeatAt + std::max(d.repeatEvery, 0.01f), f.held - 0.25f);
+            }
+        } else if (!f.here && drags) {
+            emit(*s, index, d.action.empty() ? "changed" : d.action, d.field);
+        } else if (!f.here && f.over && !f.again) {
+            activate(*s, index);
+        }
+        fingers[i] = f;
+    }
+    std::erase_if(fingers, [](const Finger& f) { return !f.here; });
 }
 
 // A finger on a scroll area: past kDragStart it scrolls the area and the press it started (a button under the finger) is
 // dropped, so a drag never clicks. Sliders keep their drag
 void System::Impl::touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken, f32 dt) {
     if (clicked && mouseHere && hitNode >= 0)
-        if (const WidgetKind w = s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget; w == WidgetKind::Slider || w == WidgetKind::Pad) return;
+        if (const WidgetKind w = s.doc.nodes[s.nodes[static_cast<size_t>(hitNode)].src].widget; w == WidgetKind::Slider || w == WidgetKind::Pad || w == WidgetKind::Sizer) return;
     if (clicked && mouseHere) {
         drag = {};
         for (i32 i = static_cast<i32>(s.nodes.size()) - 1; i >= 0; --i) { // the innermost scroll area under the finger
@@ -855,11 +996,15 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
 
 // Tab: the next widget in the order of the file, around at the end. A text input is typed in at once, all of it selected
 void System::Impl::tabFocus(Screen& s, i32 dir) {
-    const i32 count = static_cast<i32>(s.nodes.size());
-    i32 at = s.focus;
-    for (i32 tried = 0; tried < count; ++tried) {
+    const i32 count = static_cast<i32>(s.nodes.size()), from = s.focus < count ? s.focus : -1;
+    i32 at = from;
+    i32 group = from >= 0 ? groupWithout(s, from, -1) : -1; // a "focusGroup" is one stop: on to what comes after it
+    for (i32 tried = 0; tried < count * 2; ++tried) {
+        if (tried == count && group >= 0) group = -1, at = from; // there is nothing else
+        else if (tried == count) return;
         at = at < 0 ? (dir > 0 ? 0 : count - 1) : ((at + (dir > 0 ? 1 : -1)) % count + count) % count;
-        if (!focusable(s, at)) continue;
+        if (!focusable(s, at) || (group >= 0 && at > group && at < static_cast<i32>(s.nodes[static_cast<size_t>(group)].end))) continue;
+        if (group >= 0 || from < 0 || groupWithout(s, at, from) >= 0) at = std::max(enterGroup(s, at, from), 0);
         s.focus = at;
         focusVisible = true;
         scrollIntoView(s, at);

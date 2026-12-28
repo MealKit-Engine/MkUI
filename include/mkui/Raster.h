@@ -18,16 +18,18 @@ struct Canvas {
     const u8* at(u32 x, u32 y) const { return &pixels[(static_cast<size_t>(y) * width + x) * 4]; }
 };
 
-// The two atlases as Host::uploadAtlas filled them: kAtlasSize² bytes, and kAtlasSize² × 4
+// The two atlases as Host::uploadAtlas filled them: kAtlasSize² bytes a page, and kAtlasSize² × 4, the pages one after another
 struct AtlasPixels {
     const u8* glyphs = nullptr;
     const u8* images = nullptr;
+    u32 glyphPages = 1, imagePages = 1; // what is on a page after them isn't drawn
 };
 
-// quads: the whole list the quad is from, for its masks (nullptr: drawn without)
+// quads: the whole list the quad is from, for its masks (nullptr: drawn without). Layers (kQuadLayer) need drawQuads
 void drawQuad(const Quad& quad, const AtlasPixels& atlases, Canvas& canvas, const std::vector<Quad>* quads = nullptr);
 void drawQuads(const std::vector<Quad>& quads, const AtlasPixels& atlases, Canvas& canvas);
 Quad scaledQuad(Quad quad, f32 factor); // for a thumbnail: laid out for the real screen, drawn small
+void blur(Canvas& canvas, f32 radius); // as "blur" and "backdropBlur" do; what would be beyond the canvas doesn't count
 void flatten(Canvas& canvas, u32 behind); // puts an opaque color behind what is drawn
 
 // What is drawn so far under a glyph's strokes, as premultiplied 0..1 RGBA. Gives how many pixels the strokes cover (0: none on the canvas)

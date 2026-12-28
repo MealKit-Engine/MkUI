@@ -29,6 +29,9 @@ void System::Impl::loadScreen(Screen& s) {
     s.tip = s.tipOwner = -1;
     s.popups.clear();
     s.widths.clear();
+    s.rowSizes.clear();
+    s.folded.clear();
+    s.memories.clear();
     for (size_t i = 1; i < s.doc.nodes.size(); ++i) {
         const Node& d = s.doc.nodes[i];
         if (d.popup) s.isTip[i] = 1;
@@ -83,6 +86,7 @@ void System::Impl::prepareNodes(Screen& s) {
     // A virtual list needs a scroll area around it and rows of one size
     s.isVirtual.assign(s.doc.nodes.size(), 0);
     s.hasView.assign(s.doc.nodes.size(), 0);
+    s.ownHeights.assign(s.doc.nodes.size(), 0);
     for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
         const Node& d = s.doc.nodes[i];
         if (d.widget == WidgetKind::List && d.view.any()) s.hasView[i] = 1;
@@ -90,6 +94,24 @@ void System::Impl::prepareNodes(Screen& s) {
     }
     for (size_t i = 0; i < s.doc.nodes.size(); ++i) {
         const Node& d = s.doc.nodes[i];
+        const auto mistake = [&](const std::string& what) {
+            const std::string message = s.path + ": " + d.name + ": " + what;
+            if (std::find(s.doc.errors.begin(), s.doc.errors.end(), message) == s.doc.errors.end()) s.doc.errors.push_back(message);
+        };
+        if (!d.view.foldField.empty() && (!d.view.sort.empty() || !d.view.sortField.empty() || !d.view.group.empty()))
+            mistake("foldBy shows the rows in the order of the array: no \"sort\", \"sortBy\" or \"group\"");
+        if (d.folds) {
+            i32 list = d.parent;
+            while (list >= 0 && s.doc.nodes[static_cast<size_t>(list)].view.foldField.empty()) list = s.doc.nodes[static_cast<size_t>(list)].parent;
+            if (list < 0) mistake("folds is for the rows of a list with \"foldBy\"");
+        }
+        if (!d.mapX.empty() || d.mapSize[0] > 0.0f) {
+            const i32 up = d.parent;
+            if (up < 0 || s.doc.nodes[static_cast<size_t>(up)].layout != LayoutKind::Map) mistake("mapAt and mapSize are for the children of a \"layout map\" frame");
+            else if (d.mapX.empty()) mistake("mapSize needs a \"mapAt\" line for its middle");
+        }
+        if (d.widget == WidgetKind::Sizer && std::none_of(s.doc.nodes.begin(), s.doc.nodes.end(), [&](const Node& o) { return o.widthGroup == d.sizes; }))
+            mistake("no node has \"sameWidth " + d.sizes + "\" for it to resize");
         if (!d.virtualRows) continue;
         i32 area = d.parent;
         while (area >= 0 && s.doc.nodes[static_cast<size_t>(area)].widget != WidgetKind::Scroll) area = s.doc.nodes[static_cast<size_t>(area)].parent;
@@ -97,17 +119,17 @@ void System::Impl::prepareNodes(Screen& s) {
         const char* problem = nullptr;
         if (d.widget != WidgetKind::List) problem = "is for lists";
         else if (area < 0) problem = "needs a scroll area around the list";
-        else if (s.hasView[i] == 2) problem = "needs rows of one template (no \"rowFor\")";
+        else if (s.hasView[i] == 2 && (!d.column || d.wrap)) problem = "needs rows of one template (no \"rowFor\"), except in a column";
         else if (d.layout != LayoutKind::Flex || d.reverse) problem = "needs \"layout column\", \"layout row\" or \"layout row wrap\"";
         else if (s.doc.nodes[static_cast<size_t>(area)].scrollHorizontal != (!d.column && !d.wrap) || (d.column && d.wrap)) problem = "needs a layout that grows the way its scroll area scrolls";
-        else if (row && ((d.column || d.wrap) ? row->hMode : row->wMode) != SizeMode::Fixed) problem = "needs rows with a fixed size along the scrolling";
+        else if (row && (d.wrap ? row->hMode : d.column ? SizeMode::Fixed : row->wMode) != SizeMode::Fixed) problem = "needs rows with a fixed size along the scrolling, except in a column";
         else if (row && d.wrap && row->wMode != SizeMode::Fixed) problem = "needs cells with a fixed width to wrap them";
         if (!problem) {
             s.isVirtual[i] = row ? 1 : 0; // without a row there is nothing to measure
+            if (row && d.column && !d.wrap) s.ownHeights[i] = s.hasView[i] == 2 || row->hMode != SizeMode::Fixed || row->ratio > 0.0f;
             continue;
         }
-        const std::string message = s.path + ": " + d.name + ": virtual " + problem;
-        if (std::find(s.doc.errors.begin(), s.doc.errors.end(), message) == s.doc.errors.end()) s.doc.errors.push_back(message);
+        mistake(std::string("virtual ") + problem);
     }
     // Build per-state drawing values in advance
     s.stateVisuals.clear();
@@ -137,21 +159,21 @@ void System::Impl::prepareNodes(Screen& s) {
     if (scratch.size() < maxDepth + 1) scratch.resize(maxDepth + 1);
 }
 
-// The nodes as their "at" lines make them on a screen of this shape
-void System::Impl::applyShape(Screen& s, f32 aspect) {
+// The nodes as their "at" lines make them on a display like this
+void System::Impl::applyShape(Screen& s, const ScreenShape& shape) {
     if (s.baseNodes.empty()) return;
     bool changed = s.atHeld.empty();
     size_t k = 0;
     for (const Node& d : s.baseNodes)
         for (const AtRule& rule : d.ats) {
-            const u8 holds = rule.holds(aspect) ? 1 : 0;
+            const u8 holds = rule.holds(shape) ? 1 : 0;
             if (k == s.atHeld.size()) s.atHeld.push_back(holds);
             else changed |= std::exchange(s.atHeld[k], holds) != holds;
             ++k;
         }
     if (!changed) return;
     for (size_t i = 0; i < s.baseNodes.size(); ++i)
-        if (!s.baseNodes[i].ats.empty()) s.doc.nodes[i] = applyAtRules(s.baseNodes[i], aspect, &theme);
+        if (!s.baseNodes[i].ats.empty()) s.doc.nodes[i] = applyAtRules(s.baseNodes[i], shape, &theme);
     const Node& board = s.doc.nodes[0];
     const bool sized = board.w != s.baseNodes[0].w || board.h != s.baseNodes[0].h;
     s.doc.boardW = sized ? board.w : s.baseW, s.doc.boardH = sized ? board.h : s.baseH;
@@ -241,14 +263,12 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
             f32 ox = lx, oy = ly; // in its own box
             toLocal(s, s.pressed, ox, oy);
             const Node& pd = s.doc.nodes[s.nodes[static_cast<size_t>(s.pressed)].src];
-            if (pd.widget == WidgetKind::Slider && down) {
-                const Rect r = s.nodes[static_cast<size_t>(s.pressed)].rect;
-                const f64 t = std::clamp((ox - r.x) / std::max(r.w, 1.0f), 0.0f, 1.0f);
-                if (setSlider(s, s.pressed, pd.sliderMin + t * (pd.sliderMax - pd.sliderMin))) actions.back().dragging = true;
-            }
-            if (pd.widget == WidgetKind::Pad && down) {
-                const Rect r = s.nodes[static_cast<size_t>(s.pressed)].rect;
-                if (setPad(s, s.pressed, (ox - r.x) / std::max(r.w, 1.0f), (oy - r.y) / std::max(r.h, 1.0f))) actions.back().dragging = true;
+            if (down) dragValue(s, s.pressed, ox, oy);
+            if (pd.widget == WidgetKind::Sizer && down) { // by the board: the handle itself moves with the width
+                const f32 to = s.mirrored && !s.nodes[static_cast<size_t>(s.pressed)].flipped ? -lx : lx;
+                if (clicked) sizerFrom = to, sizerWidth = widthGroup(s, pd.sizes).used;
+                if (clicked && clicks == 2) dragSizer(s, s.pressed, 0.0f);
+                else if (!clicked && to != sizerFrom) dragSizer(s, s.pressed, std::max(sizerWidth + to - sizerFrom, 1.0f));
             }
             if (pd.widget == WidgetKind::TextInput && down && edit.selecting && s.editing == s.pressed && !clicked) {
                 const f64 touched = edit.touched;
@@ -265,7 +285,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
                 }
             }
             if (!down) {
-                if (pd.widget == WidgetKind::Slider || pd.widget == WidgetKind::Pad) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
+                if (pd.widget == WidgetKind::Slider || pd.widget == WidgetKind::Pad || (pd.widget == WidgetKind::Sizer && !pd.field.empty())) emit(s, s.pressed, pd.action.empty() ? "changed" : pd.action, pd.field); // released
                 else if (s.pressed == h && pd.widget == WidgetKind::TextInput && in.touch) pointText(s, h, ox, oy, false, clicks);
                 else if (s.pressed == h && !(pd.repeat && repeats > 0)) activate(s, h);
                 edit.selecting = false;
@@ -275,6 +295,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
         if (mouse && in.wheel != 0.0f && mouseHere && wheelScroll(s, lx, ly, in.wheel)) mouseTaken = true;
         if (s.hover >= 0 || s.pressed >= 0) mouseTaken = true;
     }
+    useFingers(in, step);
     if (carryPointer(in, clicked, down, static_cast<f32>(dt))) mouseTaken = true;
     wantsMouse = mouseTaken;
     // The mouse meets a panel after the screens in front of it; keys go to the one with the focus first
@@ -305,7 +326,10 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
             navigate(nav, static_cast<i32>(p), step);
         }
     actingPlayer = 0;
-    for (Screen& s : screens) s.fresh = false;
+    for (Screen& s : screens) {
+        s.fresh = false;
+        rememberFocus(s);
+    }
     updateTip(in, clicked, step);
     for (Screen& s : screens) glide(s, step);
     for (Screen& s : screens) {
@@ -351,6 +375,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
                 true, s.hover == static_cast<i32>(i), s.pressed == static_cast<i32>(i),
                 s.focus == static_cast<i32>(i) && (focusVisible || focusAlways), n.disabled, n.checked, false, !want || leaving,
                 carry.active && carry.from == keyOf(s, static_cast<i32>(i)), carry.active && carry.over == keyOf(s, static_cast<i32>(i))};
+            for (const Finger& f : fingers) target[static_cast<int>(State::Pressed)] |= f.over && f.on == keyOf(s, static_cast<i32>(i));
             for (size_t w = 0; w < d.whens.size(); ++w) target[static_cast<size_t>(State::When0) + w] = whenHolds(s, n, d.whens[w]);
             if (d.widget == WidgetKind::TextInput)
                 if (const std::string* typed = inputText(s, n, d, s.editing == static_cast<i32>(i) && edit.at == keyOf(s, s.editing)))
@@ -415,7 +440,7 @@ i32 System::Impl::bringBack(Screen& s, const NodeKey& key) {
         const Node& d = s.doc.nodes[n.src];
         const Rows r = rowsOf(s, static_cast<i32>(i), n.rect.w - d.padding[1] - d.padding[3]);
         const bool vertical = d.column || d.wrap;
-        const f32 at = static_cast<f32>(place / r.perLine) * (vertical ? r.stepY : r.stepX);
+        const f32 at = rowStart(s, static_cast<i32>(i), r, place, vertical);
         const f32 start = vertical ? n.rect.y + d.padding[0] - area.rect.y + area.scroll : n.rect.x + d.padding[3] - area.rect.x + area.scroll;
         const f32 view = vertical ? area.rect.h : area.rect.w;
         area.gliding = false, area.scrollSpeed = 0.0f;
@@ -566,6 +591,7 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
     m->viewW = std::max(1.0f, viewport.width);
     m->viewH = std::max(1.0f, viewport.height);
     std::copy(viewport.safe, viewport.safe + 4, m->viewSafe);
+    m->viewDpi = viewport.dpi, m->viewDevice = viewport.device;
     for (Screen& s : m->screens) m->placeOrigin(s);
     m->update(players, count, dt);
     if (isOpen(m->toastScreen) && (m->toastLeft -= dt) <= 0.0) close(m->toastScreen);
@@ -587,6 +613,9 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
 
 const std::vector<Action>& System::actions() const { return m->actions; }
 bool System::wantsMouse() const { return m->wantsMouse; }
+bool System::wantsFinger(u32 id) const {
+    return std::any_of(m->fingers.begin(), m->fingers.end(), [&](const Impl::Finger& f) { return f.id == id && f.on; });
+}
 bool System::wantsKeyboard() const { return m->wantsKeyboard; }
 bool System::editingText(std::string& value, u32& maxLength) const { return m->editingValue(value, maxLength); }
 
@@ -768,6 +797,7 @@ const std::vector<Quad>& System::render() {
     t.rebuilds = std::exchange(m->rebuildsNow, 0u), t.textsShaped = std::exchange(m->shapedNow, 0u);
     t.atlasRestarts = m->atlas.rebuilds();
     t.glyphAtlas = m->atlas.used(AtlasKind::Glyphs), t.imageAtlas = m->atlas.used(AtlasKind::Images);
+    t.glyphPages = m->atlas.pages(AtlasKind::Glyphs), t.imagePages = m->atlas.pages(AtlasKind::Images);
     t.renderMs = milliseconds(began);
     return m->quads;
 }
@@ -778,6 +808,7 @@ void System::layout(const Viewport& viewport) {
     m->viewW = std::max(1.0f, viewport.width);
     m->viewH = std::max(1.0f, viewport.height);
     std::copy(viewport.safe, viewport.safe + 4, m->viewSafe);
+    m->viewDpi = viewport.dpi, m->viewDevice = viewport.device;
     for (Screen& s : m->screens) {
         if (s.worldTemplate || s.doc.nodes.empty()) continue;
         m->prepare(s);
@@ -919,6 +950,10 @@ void System::setPreviewAnimation(ScreenId screen, i32 node, const std::string& a
     s->previewAnimNode = node;
     s->previewAnim = animation;
     s->previewAnimTime = seconds;
+}
+
+void System::setPreviewClock(ScreenId screen, f32 seconds) {
+    if (Screen* s = m->find(screen)) s->previewClock = seconds;
 }
 
 void System::setDraft(ScreenId screen, const std::string* text) {

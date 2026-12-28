@@ -7,11 +7,13 @@
 
 // UI fonts and images. Uploaded to the host's two UI atlases (AtlasKind).
 //   Fonts: .ttf/.otf in assets/fonts found by file name ("Pretendard-Medium"). Only glyphs in use are baked to SDF at runtime with stb_truetype.
-//         One font file per weight/italic. Baked at one size (kBakePixels) and used for all sizes.
+//         One font file per weight/italic. Baked at one size (kBakePixels) and used for all sizes up to kLargeText; larger letters are
+//         baked again at two, four or eight times that size, so their corners stay sharp.
 //   Images: PNGs relative to assets (decoded by the host). Read on first use and put into the image atlas.
 //   Vector pictures (.svg) are drawn into the image atlas at the size they are shown in, so they stay sharp; what the runtime draws
 //   itself (gradients of many colors, shapes, inner shadows) goes there too.
-// When an atlas fills up, what hasn't been drawn for the longest time makes room. Only when one frame needs more than fits, it's
+// When an atlas fills up, what hasn't been drawn for the longest time makes room. When one frame needs more than fits, the atlas gets
+// another page if the host takes one (Host::atlasPages); only when all of them are full it's
 // cleared and rebaked (warning); images are then read again as they're drawn, and System::render draws that frame once more so no
 // quad keeps the old atlas regions. View-side only, so unrelated to determinism.
 namespace mkui {
@@ -32,12 +34,14 @@ inline u64 sizeKey(u64 thing, u32 w, u32 h) {
 
 inline constexpr f32 kBakePixels = 40.0f; // glyph size for baking SDFs (em pixels)
 inline constexpr i32 kSdfPadding = 6;     // padding around glyphs (baked pixels)
+inline constexpr f32 kLargeText = 64.0f;  // letters of more pixels (em) than this are baked larger
 
 struct Glyph {
     bool valid = false;  // whether it's in the font (otherwise looked up in other fonts)
     f32 advance = 0.0f;  // per em (multiplied by size)
     f32 x0 = 0, y0 = 0, x1 = 0, y1 = 0; // box relative to the baseline, per em (y is + downward), including padding
     f32 u0 = 0, v0 = 0, u1 = 0, v1 = 0; // atlas coordinates (0 for empty glyphs)
+    f32 sdfPerEm = 0.0f;                // how far a value of 1 (0..1) in the baked SDF is, per em: times the letters' pixels it is Quad::sdfScale
     bool color = false;                 // drawn by colorGlyph, not from the glyph atlas (x0..y1 without padding)
     u32 slot = 0, stamp = 0;            // Atlas::use: its region, and whether it is still this glyph's (stamp 0: has none)
 };
@@ -73,6 +77,9 @@ public:
     const FontMetrics& metrics(i32 font);
     // If not in this font, looks in other fonts (fontOut changes)
     Glyph glyph(i32& fontInOut, u32 codepoint);
+    // The same glyph for letters of so many pixels (em). reach: how far outside its edge something is drawn, per em (an outline, a shadow).
+    // Gives glyph() for small letters, and a smaller one than asked for where large ones would crowd the atlas
+    Glyph sized(i32 font, u32 codepoint, f32 pixels, f32 reach);
     f32 kerning(i32 font, u32 a, u32 b); // per em
     bool has(i32 font, u32 codepoint);   // it or another font has the letter
     // A glyph of its own colors (emoji), drawn into the image atlas for a font size of so many pixels
@@ -80,7 +87,6 @@ public:
     // Several code points that a font draws as one (an emoji family, a flag): the "code point" to ask glyph() for with this font, 0: none.
     // used: how many of them it takes
     u32 sequence(i32& fontInOut, const u32* codepoints, size_t count, size_t& used);
-    f32 sdfUnitsPerPixel() const;        // how many baked pixels a value of 1 (0..1) is in the baked SDF
 
     ImageInfo image(const std::string& assetPath);
     // The picture for a place of w x h pixels: an .svg is drawn at that size (0: only its own size is asked for), anything else is image()
@@ -97,7 +103,8 @@ public:
     u32 glyphCount() const;
     // Counts atlas restarts (image atlas cleared, glyphs rebaked). Atlas coordinates handed out before a change are stale.
     u32 rebuilds() const;
-    f32 used(AtlasKind atlas) const; // the share of it that holds something
+    f32 used(AtlasKind atlas) const; // the share of all its pages that holds something
+    u32 pages(AtlasKind atlas) const; // how many are in use
 
 private:
     struct Impl;

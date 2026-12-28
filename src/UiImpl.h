@@ -11,6 +11,7 @@
 #include "mkui/Text.h"
 #include "mkui/Vector.h"
 
+#include <unordered_map>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -173,6 +174,7 @@ struct RNode {
     f32 scrollTarget = 0.0f, scrollSpeed = 0.0f; // where it glides to (gliding); units per second after a finger let go
     bool gliding = false, settling = false;      // settling: still has to come to rest (scrollSnap)
     bool draggable = false; // "drag" and its field holds
+    f32 mapTurn = 0.0f;     // a "mapSize" node turns with its map
     i32 page = -1;          // "pageField": the page the field and the scroll position last agreed on
     struct Motion { // what moves between frames besides animations
         f32 wait = 0.0f;                  // before the show look starts to go ("playDelay")
@@ -187,6 +189,7 @@ struct RNode {
     } motion;
     u64 rowKey = 0;            // of the row it is in ("rowKey")
     i32 place = -1;            // of the row it is in, among the shown ones
+    u8 fold = 0;               // Fold of the row it is in
     u32 rowsAt = 0, rowsCount = 0; // a list with a view: its part of Screen::rows
     u32 virtualFirst = 0, virtualTotal = 0; // a "virtual" list: the item its first row shows, and how many items there are
     f32 turnBy = 0.0f;    // "turnField", as last drawn
@@ -209,11 +212,14 @@ struct NodeKey {
     bool operator==(const NodeKey&) const = default;
 };
 
+enum class Fold : u8 { None, Leaf, Open, Closed }; // a row of a "foldBy" list: whether rows below it are its own, and shown
+
 struct RowView { // one row a list shows
     static constexpr u32 kNoItem = 0xFFFFFFFFu;
     u32 index = 0; // in the array (kNoItem: the "rowFor empty" node)
     u32 src = 0;   // the template's doc node
     u64 key = 0;   // "rowKey" (0: told by its index)
+    Fold fold = Fold::None;
     bool operator==(const RowView&) const = default;
 };
 
@@ -266,11 +272,41 @@ struct Popup { // an open one
 struct WidthGroup {
     std::string name;
     f32 used = 0, now = 0;
+    f32 set = 0; // by a "resizes" handle (0: as wide as its widest)
+};
+// A "virtual" list whose rows have heights of their own: what was measured, and where each row starts
+struct RowSizes {
+    u32 src = 0;
+    i32 listIndex = -1;
+    f32 width = -1.0f;                 // they were measured for
+    std::unordered_map<u64, f32> known; // by row, with its margins
+    f64 sum = 0;                       // of known
+    size_t guessedAt = 0;              // rows known when guess was made
+    f32 guess = 0;                     // for the others
+    u32 build = 0;                     // Screen::builds the starts are of
+    std::vector<f32> starts;           // one more than there are rows
+    std::vector<u64> rows;             // which row is where
+    f32 lead = 0;                      // where the first starts in the scroll area, unscrolled
+    bool placed = false;
+};
+struct FocusMemory { // of a "focusGroup"
+    NodeKey group, last;
 };
 
 struct Screen {
     std::vector<Popup> popups;       // the last on top
     std::vector<WidthGroup> widths;  // "sameWidth"
+    std::vector<RowSizes> rowSizes;
+    std::vector<u8> ownHeights;      // doc nodes: a virtual list whose rows are measured
+    bool again = false;              // the layout found out something that changes it
+    struct Folded {
+        u32 src = 0;
+        i32 listIndex = -1;
+        u64 row = 0;
+        bool operator==(const Folded&) const = default;
+    };
+    std::vector<Folded> folded;      // rows that are not as "foldBy" starts them
+    std::vector<FocusMemory> memories;
     std::vector<LocalState> locals;
     std::vector<MachineRun> machines;    // parallel to Document::machines
     std::vector<std::string> triggers;   // for the machines at the next update
@@ -303,6 +339,7 @@ struct Screen {
     i32 previewAnimNode = -1;    // editor timeline
     std::string previewAnim;
     f32 previewAnimTime = 0.0f;
+    f32 previewClock = -1.0f;    // editor timeline over the whole screen
     std::vector<std::array<Visual, static_cast<size_t>(State::Count)>> stateVisuals; // nodes with states: drawing values per state
     std::vector<i32> stateIndex; // doc node → stateVisuals index (-1 none)
     Model vm;
@@ -406,7 +443,7 @@ struct Look {
     f32 overMix = 0.0f;
     const std::vector<Shadow>* inner = nullptr;
     StrokeSide side = StrokeSide::Inside;
-    f32 dash[2] = {}, dashSpeed = 0.0f, blur = 0.0f;
+    f32 dash[2] = {}, dashSpeed = 0.0f, blur = 0.0f, layerBlur = 0.0f;
     f32 spin = 0.0f, zoom[2] = {1.0f, 1.0f}, shift[2] = {}, lean = 0.0f, tilt[2] = {}; // Visual: turn, zoom, shift, lean, tilt
 
     void solid(u32 color) { fill = PaintKind::Solid, fill0 = color, fill1 = 0, paint = over = nullptr; }
@@ -422,6 +459,8 @@ inline bool linearOf(f32 turn, f32 lean, f32 tiltX, f32 tiltY, f32 zoomX, f32 zo
     return changes;
 }
 
+// The box on the screen a quad can draw in, within its clip: x0 y0 x1 y1
+void quadBounds(const Quad& q, f32 out[4]);
 // Puts a quad through a linear map about (px, py). Any such map is a stretch, a shear and a turn, which a quad has
 void bend(Quad& q, const f32 m[4], f32 px, f32 py);
 
@@ -468,7 +507,7 @@ TransitionRule ruleOf(const Node& d, u32 prop);
 
 inline bool movesPoints(const Node& d) {
     const Visual& v = d.visual;
-    return v.turn != 0.0f || !d.turnField.empty() || (v.lean != 0.0f && d.kind != NodeKind::Text) || v.tilt[0] != 0.0f || v.tilt[1] != 0.0f || v.zoom[0] != 1.0f || v.zoom[1] != 1.0f ||
+    return v.turn != 0.0f || !d.turnField.empty() || d.mapSize[0] > 0.0f || (v.lean != 0.0f && d.kind != NodeKind::Text) || v.tilt[0] != 0.0f || v.tilt[1] != 0.0f || v.zoom[0] != 1.0f || v.zoom[1] != 1.0f ||
            v.shift[0] != 0.0f || v.shift[1] != 0.0f;
 }
 
@@ -568,6 +607,15 @@ struct System::Impl {
     f64 clickAt = -1.0; // for text inputs: a word at the second click, everything at the third
     f32 clickX = 0, clickY = 0;
     i32 clicks = 0;
+    struct Finger { // FrameInput::fingers
+        u32 id = 0;
+        NodeKey on;     // none: on nothing of ours
+        f32 x = 0, y = 0, held = 0, repeatAt = 0;
+        bool here = false, over = false, again = false;
+    };
+    std::vector<Finger> fingers;
+    f32 sizerFrom = 0.0f, sizerWidth = 0.0f; // a "resizes" handle being dragged: where it was taken, and the width then
+    bool rowFacts[2] = {};                   // "row.folded", "row.parent"
     f32 pressHeld = 0.0f, repeatAt = 0.0f; // "repeat" buttons
     u32 repeats = 0;
     struct Hold { // a direction held by a player
@@ -603,6 +651,8 @@ struct System::Impl {
     bool tipByFocus = false, tipShown = false;
     f32 pointerX = 0, pointerY = 0; // pixels
     bool ghost = false; // drawing the copy that follows the pointer
+    f32 viewDpi = 96.0f;
+    DeviceClass viewDevice = DeviceClass::Desktop;
     f32 viewSafe[4] = {}, safeMargin = 0.0f; // Viewport::safe, setSafeMargin
     std::vector<Quad> letters; // a text's shadows
     std::vector<f32> typeAt;   // when each glyph of a "typewriter" text appears
@@ -683,7 +733,7 @@ struct System::Impl {
     }
     static void startLocals(Screen& s);
     void prepareNodes(Screen& s);
-    void applyShape(Screen& s, f32 aspect);
+    void applyShape(Screen& s, const ScreenShape& shape);
 
     // ---- src/UiBind.cpp
     bool resolve(Screen& s, const RNode& n, const std::string& path, Value& v);
@@ -771,7 +821,10 @@ struct System::Impl {
         makeRows(s, n, d, list, count, rowsNow);
         return rowsNow.size() == n.rowsCount && n.rowsAt + rowsNow.size() <= s.rows.size() && std::equal(rowsNow.begin(), rowsNow.end(), s.rows.begin() + n.rowsAt);
     }
-    void buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex, u64 rowKey = 0, i32 rowPlace = -1);
+    void buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex, u64 rowKey = 0, i32 rowPlace = -1, u8 fold = 0);
+    static i32 listOf(const Screen& s, i32 index); // the list the node is in a row of, -1: none
+    static u64 foldKey(const RowView& row) { return row.key ? row.key : row.index + 1ull; }
+    bool toggleFold(Screen& s, i32 index, int want = -1);
     // Rows a virtual list has: found out when it is laid out, some at first
     static RowWindow windowOf(const Screen& s, u32 src, i32 listIndex) {
         for (const RowWindow& w : s.windows)
@@ -813,6 +866,23 @@ struct System::Impl {
     static Rows rowsOf(const Screen& s, i32 index, f32 innerW);
     void virtualExtent(Screen& s, i32 index, f32 innerW, f32& w, f32& h);
     void placeRows(Screen& s, i32 index, const Rect& inner);
+    static RowSizes* sizesOf(Screen& s, i32 index);
+    static const RowSizes* sizesOf(const Screen& s, i32 index) { return sizesOf(const_cast<Screen&>(s), index); }
+    static i32 areaOf(const Screen& s, i32 index); // the scroll area around a node
+    void measureRows(Screen& s, i32 index, f32 innerW);
+    static f32 rowStart(const Screen& s, i32 index, const Rows& r, u32 row, bool vertical) { // from the first one
+        if (const RowSizes* z = sizesOf(s, index); z && row < z->starts.size()) return z->starts[row];
+        return static_cast<f32>(row / r.perLine) * (vertical ? r.stepY : r.stepX);
+    }
+    static WidthGroup& widthGroup(Screen& s, const std::string& name);
+    static f32 setWidth(const Screen& s, const Node& d) {
+        if (!d.widthGroup.empty())
+            for (const WidthGroup& g : s.widths)
+                if (g.name == d.widthGroup) return g.set;
+        return 0.0f;
+    }
+    f32 mapNumber(Screen& s, const RNode& n, const std::string& fieldOrNumber);
+    void placeOnMap(Screen& s, i32 index, const std::vector<i32>& flow, const Rect& inner, f32 sx, f32 sy);
     bool rowsReach(Screen& s);
     static size_t childCount(const Screen& s, size_t index) {
         size_t n = 0;
@@ -900,6 +970,7 @@ struct System::Impl {
     void dashedBox(const Node& d, const Look& v, const Rect& r, f32 k, f32 rotation, f32 opacity, const Base& base);
     u32 addMask(Quad mask, u32 inside, i32 index);
     void emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4], u32 mask = 0);
+    u32 layers = 0; // open while emitting ("blur")
     void emitCarried();
     void arrange(Screen& s);
     void placeOrigin(Screen& s) const;
@@ -963,6 +1034,13 @@ struct System::Impl {
     i32 pressBar(Screen& s, f32 lx, f32 ly);
     void dragBar(Screen& s, f32 lx, f32 ly);
     i32 neighbor(Screen& s, i32 from, int dir);
+    static i32 focusGroupOf(const Screen& s, i32 i); // the innermost around it, -1: none
+    static i32 groupWithout(const Screen& s, i32 i, i32 outside); // the outermost around i that `outside` isn't in
+    i32 enterGroup(Screen& s, i32 to, i32 from);
+    void rememberFocus(Screen& s);
+    void dragValue(Screen& s, i32 index, f32 x, f32 y);
+    void useFingers(const FrameInput& in, f32 dt);
+    bool dragSizer(Screen& s, i32 index, f32 width);
     void touchScroll(Screen& s, f32 lx, f32 ly, bool mouseHere, bool clicked, bool down, i32 hitNode, bool& mouseTaken, f32 dt);
     bool editingValue(std::string& out, u32& maxLength);
     static const std::string* gestureOf(const Node& d, Gesture kind) {

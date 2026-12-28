@@ -411,10 +411,12 @@ void testAtlasRebuild() {
 // A host with a real font that keeps what is uploaded, to look at the drawn letters
 class FontHost : public MemoryHost {
 public:
+    static constexpr size_t kPage = static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize;
     mkui::AtlasPixels atlas;
-    std::vector<mkui::u8> glyphs = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize);
-    std::vector<mkui::u8> images = std::vector<mkui::u8>(static_cast<size_t>(mkui::kAtlasSize) * mkui::kAtlasSize * 4);
-    FontHost() {
+    std::vector<mkui::u8> glyphs, images;
+    bool layers = false;
+    explicit FontHost(mkui::u32 pages = 1) : glyphs(kPage * pages), images(kPage * pages * 4) {
+        atlas.glyphPages = atlas.imagePages = pages;
         std::ifstream file(MKUI_SOURCE_DIR "/third_party/pretendard/Pretendard-Regular.ttf", std::ios::binary);
         files["fonts/a.ttf"] = std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         atlas.glyphs = glyphs.data();
@@ -423,13 +425,130 @@ public:
     std::vector<std::string> listFiles(const std::string&, const char* extension) override {
         return std::string(extension) == ".ttf" ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
     }
+    bool decodeImage(const std::string& bytes, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& pixels) override { // "W H gray"
+        unsigned gray = 255;
+        if (std::sscanf(bytes.c_str(), "%u %u %u", &w, &h, &gray) < 2) return false;
+        pixels.assign(static_cast<size_t>(w) * h * 4, static_cast<mkui::u8>(gray));
+        for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+        return true;
+    }
+    mkui::u32 atlasPages(mkui::AtlasKind) override { return atlas.glyphPages; }
+    bool drawsLayers() override { return layers; }
     void uploadAtlas(mkui::AtlasKind kind, mkui::u32 x, mkui::u32 y, mkui::u32 w, mkui::u32 h, const mkui::u8* pixels) override {
+        const size_t page = x / mkui::kAtlasSize;
+        x %= mkui::kAtlasSize;
         const size_t bytes = kind == mkui::AtlasKind::Glyphs ? 1 : 4;
         mkui::u8* to = kind == mkui::AtlasKind::Glyphs ? glyphs.data() : images.data();
         for (size_t row = 0; row < h; ++row)
-            std::copy(pixels + row * w * bytes, pixels + (row + 1) * w * bytes, to + ((y + row) * mkui::kAtlasSize + x) * bytes);
+            std::copy(pixels + row * w * bytes, pixels + (row + 1) * w * bytes, to + (page * kPage + (y + row) * mkui::kAtlasSize + x) * bytes);
     }
 };
+
+mkui::Canvas drawn(mkui::System& ui, const FontHost& host, mkui::u32 w, mkui::u32 h, mkui::u32 behind = 0) {
+    ui.update({}, {0, 0, static_cast<mkui::f32>(w), static_cast<mkui::f32>(h)}, 1.0 / 60.0);
+    mkui::Canvas canvas;
+    canvas.clear(w, h, behind);
+    mkui::drawQuads(ui.render(), host.atlas, canvas);
+    return canvas;
+}
+
+// What one frame needs more than a page holds goes on another one where the host takes several
+void testAtlasPages() {
+    FontHost host(3);
+    host.files["ui/a.png"] = "2000 1500 40", host.files["ui/b.png"] = "2000 1500 120", host.files["ui/c.png"] = "2000 1500 200", host.files["ui/d.png"] = "2000 1500 250";
+    host.files["ui/three.ui"] = imageScreen("three", {"ui/a.png", "ui/b.png", "ui/c.png"});
+    host.files["ui/four.ui"] = imageScreen("four", {"ui/a.png", "ui/b.png", "ui/c.png", "ui/d.png"});
+    host.files["ui/last.ui"] = imageScreen("last", {"ui/d.png"});
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    mkui::ScreenId screen = ui.open("ui/three.ui");
+    mkui::Canvas canvas = drawn(ui, host, 1920, 1080);
+    check(ui.stats().imagePages == 3 && ui.stats().atlasRestarts == 1 && host.warnings == 0, "three pictures that fill a page each take three pages"); // 1: the host's own start
+    check(canvas.at(250, 250)[0] == 40 && canvas.at(850, 250)[0] == 120 && canvas.at(1450, 250)[0] == 200, "each is drawn from its page");
+    std::vector<mkui::Quad> quads = imageQuads(ui.render());
+    check(quads.size() == 3 && mkui::atlasPage(quads[0]) == 0 && mkui::atlasPage(quads[1]) == 1 && mkui::atlasPage(quads[2]) == 2 && quads[2].uv[0] > 2.0f && quads[2].uv[2] < 3.0f,
+          "the whole part of u is the page");
+    mkui::DrawList list;
+    mkui::tessellate(quads, list);
+    check(list.commands.size() == 3 && list.commands[2].page == 2 && list.vertices.back().u < 1.0f, "a page has its own draw command, with plain coordinates");
+    ui.close(screen);
+    screen = ui.open("ui/last.ui");
+    canvas = drawn(ui, host, 1920, 1080);
+    check(canvas.at(250, 250)[0] == 250 && ui.stats().imagePages == 3 && host.warnings == 0, "a picture nothing draws makes room before there would be a fourth page");
+    ui.close(screen);
+    ui.open("ui/four.ui");
+    drawn(ui, host, 1920, 1080);
+    check(host.warnings == 2, "more than all the pages hold in one frame starts the atlas over, once a pass");
+}
+
+// Letters larger than they are baked for get a picture of their own size, with room for what is drawn around them
+void testLargeText() {
+    FontHost host(4);
+    const auto screen = [](const std::string& lines) { return "@format ui 1\nboard t 1200 500\n  text a\n    pos 0 0\n    size 1200 500\n    fontSize 300\n    color #FFFFFF\n    content HE\n" + lines + "  end\nend\n"; };
+    host.files["ui/plain.ui"] = screen("");
+    host.files["ui/outline.ui"] = screen("    outline 12 #FF0000\n");
+    host.files["ui/small.ui"] = "@format ui 1\nboard t 1200 500\n  text a\n    size 1200 500\n    fontSize 60\n    content HE\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    mkui::ScreenId open = ui.open("ui/plain.ui");
+    mkui::Canvas canvas = drawn(ui, host, 1200, 500);
+    const mkui::Quad h = ui.render()[0];
+    check((h.uv[2] - h.uv[0]) * mkui::kAtlasSize > 150.0f && h.sdfScale < 20.0f, "a letter of 300 pixels is baked at about its size");
+    // The left stem's top corner: square, where a picture of 40 pixels an em rounds it off
+    int left = 1200, top = 500;
+    for (int y = 0; y < 500; ++y)
+        for (int x = 0; x < 150; ++x)
+            if (canvas.at(static_cast<mkui::u32>(x), static_cast<mkui::u32>(y))[3] > 200) left = std::min(left, x), top = std::min(top, y);
+    check(canvas.at(static_cast<mkui::u32>(left), static_cast<mkui::u32>(top))[3] > 128, "its corners are square");
+    ui.close(open);
+    open = ui.open("ui/outline.ui");
+    canvas = drawn(ui, host, 1200, 500);
+    const mkui::u8* p = canvas.at(static_cast<mkui::u32>(left - 9), static_cast<mkui::u32>(top + 60));
+    const mkui::u8* out = canvas.at(static_cast<mkui::u32>(left - 15), static_cast<mkui::u32>(top + 60));
+    check(p[0] == 255 && p[1] < 10 && p[3] == 255 && out[3] == 0, "an outline has all of its width around a large letter");
+    ui.close(open);
+    ui.open("ui/small.ui");
+    drawn(ui, host, 1200, 500);
+    check((ui.render()[0].uv[2] - ui.render()[0].uv[0]) * mkui::kAtlasSize < 60.0f, "smaller letters use the one picture for all sizes");
+
+    // A page full of large letters: some are drawn from smaller pictures, nothing starts over
+    FontHost one;
+    std::string many;
+    for (int i = 0; i < 60; ++i) many += static_cast<char>('A' + i % 58 + (i >= 26 && i < 32 ? 40 : 0));
+    one.files["ui/many.ui"] = "@format ui 1\nboard t 4000 3000\n  text a\n    size 4000 3000\n    fontSize 400\n    wrap syllable\n    content " + many + "\n  end\nend\n";
+    mkui::System crowded(one, binder);
+    crowded.open("ui/many.ui");
+    drawn(crowded, one, 4000, 3000);
+    check(crowded.stats().quads > 40 && one.warnings == 0, "large letters never push the atlas over");
+}
+
+// "blur": the node and what is in it as one picture, cut by what cuts the node
+void testLayerBlur() {
+    FontHost host;
+    host.files["ui/b.ui"] = "@format ui 1\nboard t 200 200\n  frame cut\n    pos 0 0\n    size 100 200\n    clip\n    frame soft\n      pos 60 60\n      size 80 80\n      fill #FF0000\n      blur 12\n"
+                            "      on hover blur 0\n      frame in\n        pos 20 20\n        size 40 40\n        fill #00FF00\n      end\n    end\n  end\nend\n";
+    NoBinder binder;
+    {
+        mkui::System sharp(host, binder);
+        sharp.open("ui/b.ui");
+        check(drawn(sharp, host, 200, 200).at(61, 61)[3] == 255, "a host that knows no layers gets the node sharp");
+        for (const mkui::Quad& q : sharp.render()) check((q.flags & mkui::kQuadKinds) != mkui::kQuadLayer, "and no layer");
+    }
+    host.layers = true;
+    mkui::System ui(host, binder);
+    ui.open("ui/b.ui");
+    const mkui::Canvas canvas = drawn(ui, host, 200, 200, mkui::rgba(0, 0, 255, 255));
+    const std::vector<mkui::Quad>& quads = ui.render();
+    check(quads.size() == 4 && (quads[0].flags & mkui::kQuadKinds) == mkui::kQuadLayer && !(quads[0].flags & mkui::kQuadLayerEnd) && (quads[3].flags & mkui::kQuadLayerEnd) && quads[3].softness == 12.0f,
+          "its quads lie between a layer's start and end");
+    check(quads.size() == 4 && quads[3].clip[2] == 100.0f && quads[1].clip[2] > 1000.0f && quads[3].rect[0] <= 48.0f && quads[3].rect[0] + quads[3].rect[2] >= 152.0f, "the end has the clip, and reaches as far as the blur");
+    const mkui::u8 *edge = canvas.at(60, 100), *far = canvas.at(40, 100), *cut = canvas.at(101, 100), *inner = canvas.at(80, 90);
+    check(edge[0] > 100 && edge[0] < 150 && edge[2] > 100 && edge[2] < 150, "half of it at the edge");
+    check(far[0] == 0 && far[2] == 255 && cut[0] == 0 && cut[2] == 255, "nothing beyond the radius, nor outside the clip");
+    check(inner[0] > 60 && inner[1] > 60 && inner[2] < 5, "what is in it is blurred with it");
+    mkui::Document doc;
+    check(!mkui::parseDocument("@format ui 1\nboard t 10 10\n  frame a\n    blur -1\n  end\nend\n", "ui/x.ui", doc, host) || !doc.errors.empty(), "a blur needs a radius");
+}
 
 // More letters than the glyph atlas holds, some at a time: the ones not drawn for long make room, and a text that comes back shows
 // its own letters again though it isn't shaped again
@@ -1682,6 +1801,9 @@ void testNumbers() {
               doc.nodes[1].cellRow == 65535, "huge numbers stay in range");
 }
 
+struct Bench;
+std::string textsOf(Bench& b, const char* only = nullptr);
+
 struct Bench {
     struct PromptHost : MemoryHost {
         bool pad = false;
@@ -1767,6 +1889,263 @@ void testSafeArea() {
     b.ui.setSafeMargin(0.05f);
     b.frame();
     check(near(b.box("corner").x, 1000 - 50 - 100) && near(b.box("corner").y, 500 - 25 - 50), "a TV margin on every side, the larger of the two counts");
+}
+
+// "aspectRatio", conditions on the display, slots with names
+void testShapes() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame wide\n    size 320 10\n    aspectRatio 16 9\n  end\n"
+           "  frame col\n    pos 0 200\n    size 160 hug\n    layout column\n    frame card\n      size fill hug\n      aspectRatio 2\n    end\n    frame after\n      size 10 10\n    end\n  end\n"
+           "  frame row\n    pos 200 200\n    size 300 100\n    layout row\n    frame tall\n      size hug fill\n      aspectRatio 1 2\n    end\n    frame rest\n      size fill fill\n    end\n  end\n"
+           "  frame box\n    pos 600 0\n    size 300 100\n    layout column\n    frame inside\n      size fill fill\n      aspectRatio 1\n    end\n  end\n"
+           "  frame line\n    pos 600 200\n    size 210 hug\n    layout row\n    gap 10\n    frame half\n      size fill hug\n      aspectRatio 1\n    end\n    frame half\n      size fill hug\n      aspectRatio 1\n    end\n  end\nend\n");
+    check(near(b.box("wide").h, 180), "aspectRatio: the width gives the height");
+    check(near(b.box("card").h, 80) && near(b.box("after").y, 280) && near(b.box("col").h, 90), "in a column at its width, and what follows moves");
+    check(near(b.box("tall").w, 50) && near(b.box("rest").w, 250), "a hug width comes from the height");
+    check(near(b.box("inside").w, 100) && near(b.box("inside").x, 700), "both fill: as large as fits, in the middle");
+    check(near(b.box("half", 1).h, 100) && near(b.box("line").h, 100), "children sharing a row");
+
+    Bench d;
+    d.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 100 100\n    at width < 600 size 50 50\n    at device phone hidden\n    at dpi >= 200 at landscape radius 9\n    at dpi >= 200 at landscape size 70 70\n  end\nend\n");
+    check(near(d.box("a").w, 100) && d.errors().empty(), "a desktop of 1000 pixels: the plain lines");
+    d.view.width = 500, d.view.height = 250;
+    d.frame();
+    check(near(d.box("a").w, 50), "at width: a narrow window");
+    d.view.width = 1000, d.view.height = 500, d.view.dpi = 192;
+    d.frame();
+    check(near(d.box("a").w, 50), "and as many pixels on a dense display");
+    d.view.width = 2000, d.view.height = 1000, d.view.dpi = 240;
+    d.frame();
+    check(near(d.box("a").w, 70), "two conditions: both hold");
+    d.view.width = 1000, d.view.height = 2000;
+    d.frame();
+    check(near(d.box("a").w, 50), "one of them doesn't");
+    d.view.device = mkui::DeviceClass::Phone;
+    d.frame();
+    check(!d.box("a").visible, "at device");
+    mkui::Document doc;
+    MemoryHost host;
+    mkui::parseDocument("board t 10 10\n  frame a\n    at device toaster hidden\n    at width hidden\n    at portrait at hidden\n    at height >= 5 hidden\n    aspectRatio 0\n  end\nend\n", "t", doc, host);
+    check(doc.errors.size() == 4, "conditions that aren't known are reported");
+}
+
+void testNamedSlots() {
+    MemoryHost host;
+    host.files["ui/card.ui"] = "@format ui 1\nboard card 200 200\n  layout column\n  frame head\n    slot head\n    size fill hug\n    layout row\n    frame mark\n      size 10 10\n    end\n  end\n  frame body\n    slot\n    size fill hug\n    layout column\n  end\n"
+                               "  frame foot\n    slot foot\n    size fill hug\n    layout row\n  end\n  frame last\n    size 5 5\n  end\nend\n";
+    host.files["ui/outer.ui"] = "@format ui 1\nboard outer 200 200\n  use inner ui/card.ui\n    frame line\n      into head\n      size 7 7\n      slot\n    end\n  end\nend\n";
+    host.files["ui/s.ui"] = "@format ui 1\nboard t 1000 500\n  use c ui/card.ui\n    frame ok\n      into foot\n      size 20 20\n      frame okText\n        size 4 4\n      end\n    end\n    frame words\n      size 30 30\n    end\n"
+                            "    frame title\n      into head\n      size 40 40\n      frame titleText\n        size 4 4\n      end\n    end\n    frame cancel\n      into foot\n      size 20 20\n    end\n  end\n  use o ui/outer.ui\n    frame deep\n      size 3 3\n    end\n  end\nend\n";
+    mkui::Document doc;
+    check(mkui::loadDocument("ui/s.ui", doc, host, nullptr) && doc.errors.empty(), "named slots load");
+    const auto parentOf = [&](const char* name) -> std::string {
+        for (const mkui::Node& n : doc.nodes)
+            if (n.name == name) return n.parent < 0 ? "" : doc.nodes[static_cast<size_t>(n.parent)].name;
+        return "?";
+    };
+    check(parentOf("ok") == "foot" && parentOf("cancel") == "foot" && parentOf("words") == "body" && parentOf("title") == "head", "each goes to the slot it names");
+    check(parentOf("okText") == "ok" && parentOf("titleText") == "title" && parentOf("mark") == "head" && parentOf("last") == "c", "what is in them comes along, the rest stays");
+    check(parentOf("line") == "head" && parentOf("deep") == "line", "a component gives a slot of its own on");
+    bool sane = true;
+    for (size_t i = 1; i < doc.nodes.size(); ++i) {
+        const mkui::Node& n = doc.nodes[i];
+        sane &= n.parent >= 0 && n.parent < static_cast<int>(i) && n.depth == doc.nodes[static_cast<size_t>(n.parent)].depth + 1 && doc.nodes[static_cast<size_t>(n.parent)].end >= n.end;
+    }
+    check(sane, "the order and the depths fit");
+    host.files["ui/b.ui"] = "@format ui 1\nboard t 10 10\n  use c ui/card.ui\n    frame a\n      into nowhere\n    end\n  end\n  frame d\n    into head\n  end\nend\n";
+    mkui::Document bad;
+    mkui::loadDocument("ui/b.ui", bad, host, nullptr);
+    check(bad.errors.size() == 2 && bad.errors[0].find("no slot 'nowhere'") != std::string::npos, "an unknown slot, and \"into\" outside a use");
+}
+
+// A tree that folds, a column that is resized
+void testFolding() {
+    Bench b;
+    auto& rows = b.vm.list("rows");
+    const auto fill = [&](std::initializer_list<std::pair<const char*, int>> all) {
+        rows.clear();
+        rows.resize(all.size());
+        size_t i = 0;
+        for (const auto& [name, depth] : all) rows[i].set("name", name), rows[i++].set("depth", depth);
+    };
+    fill({{"a", 0}, {"a1", 1}, {"a11", 2}, {"a2", 1}, {"b", 0}, {"c", 0}, {"c1", 1}});
+    const std::string head = "@format ui 1\nboard t 1000 500\n  navigation\n  frame tree\n    size 600 hug\n    layout column\n    list rows\n    rowKey name\n",
+                      row = "    frame row\n      size fill 30\n      layout row\n      button pick\n      indent depth 20\n      frame arrow\n        size 30 30\n        folds\n        visible {row.parent}\n        when {row.folded} opacity 0.5\n      end\n"
+                            "      text name\n        content {name}\n      end\n    end\n  end\nend\n";
+    b.open(head + "    foldBy depth\n" + row);
+    check(b.errors().empty() && textsOf(b, "name") == "a a1 a11 a2 b c c1 ", "foldBy: everything shows at first");
+    check(b.box("arrow", 0).visible && b.box("arrow", 1).visible && !b.box("arrow", 2).visible && !b.box("arrow", 4).visible, "row.parent: only rows with rows of their own");
+    b.mouse(10, 10, true, true);
+    b.mouse(10, 10, false);
+    b.frame();
+    check(textsOf(b, "name") == "a b c c1 ", "a press folds what belongs to the row");
+    fill({{"z", 0}, {"a", 0}, {"a1", 1}, {"c", 0}, {"c1", 1}});
+    b.ui.bind(b.screen, b.vm.model());
+    b.frame();
+    check(textsOf(b, "name") == "z a c c1 ", "by its rowKey it stays folded when the array changes");
+    b.in.mouse = false, b.in.navigation = true;
+    b.in.right = true, b.frame(), b.frame(); // the focus is still on the arrow that was pressed
+    check(textsOf(b, "name") == "z a a1 c c1 ", "right on a folded row shows its rows");
+    b.in.left = true, b.frame(), b.frame();
+    check(textsOf(b, "name") == "z a c c1 ", "left folds them");
+
+    Bench closed;
+    std::swap(closed.vm, b.vm);
+    closed.open(head + "    foldBy depth closed\n" + row);
+    check(textsOf(closed, "name") == "z a c ", "foldBy ... closed");
+    Bench bad;
+    std::swap(bad.vm, closed.vm);
+    bad.open(head + "    foldBy depth\n    sort name\n" + row);
+    check(bad.errors().find("no \"sort\"") != std::string::npos, "a sorted tree is reported");
+
+    Bench t;
+    auto& cells = t.vm.list("rows");
+    cells.resize(3);
+    t.vm.set("nameWidth", 0.0f);
+    t.open("@format ui 1\nboard t 1000 500\n  navigation\n  frame head\n    size hug 30\n    layout row\n    frame title\n      size hug 30\n      layout row\n      sameWidth name\n      frame inner\n        size 100 30\n      end\n    end\n    frame grip\n      size 10 30\n      resizes name 40 300 nameWidth\n    end\n  end\n"
+           "  frame table\n    pos 0 40\n    size 600 hug\n    layout column\n    list rows\n    frame row\n      size fill 30\n      layout row\n      frame cell\n        size hug 30\n        layout row\n        sameWidth name\n        frame small\n          size 60 30\n        end\n      end\n      frame next\n        size 10 30\n      end\n    end\n  end\nend\n");
+    check(t.errors().empty() && near(t.box("cell").w, 100), "a column as wide as its widest cell");
+    t.mouse(105, 10, true, true);
+    t.mouse(155, 10, true);
+    check(near(t.box("cell", 2).w, 150) && near(t.box("next", 1).x, 150) && near(t.box("grip").x, 150) && near(t.vm.getFloat("nameWidth"), 150), "dragging the handle widens it, and the field knows");
+    t.mouse(0, 10, true);
+    check(near(t.box("cell").w, 40), "no narrower than it may be, though the text is wider");
+    t.mouse(0, 10, false);
+    check(!t.ui.actions().empty() && !t.ui.actions().back().dragging, "one more action when it is let go");
+    t.vm.set("nameWidth", 220.0f);
+    t.frame();
+    check(near(t.box("cell").w, 220), "a width from the field");
+    t.vm.set("nameWidth", 0.0f);
+    t.frame();
+    check(near(t.box("cell").w, 100), "0: its own again");
+}
+
+// Virtual rows with heights of their own
+void testRowHeights() {
+    Bench b;
+    auto& items = b.vm.list("items");
+    const auto tall = [](size_t i) { return i % 3 == 0; }; // 50 high, the others 20
+    items.resize(900);
+    for (size_t i = 0; i < items.size(); ++i) items[i].set("id", static_cast<int>(i)), items[i].set("big", tall(i));
+    b.open("@format ui 1\nboard t 1000 500\n  frame area\n    size 400 200\n    scroll\n    frame rows\n      size fill hug\n      layout column\n      gap 10\n      list items\n      rowKey id\n      virtual\n      frame row\n        size fill hug\n        layout column\n"
+           "        button pick\n        frame one\n          size 10 20\n        end\n        frame two\n          size 10 30\n          visible {big}\n        end\n      end\n    end\n  end\nend\n");
+    check(b.errors().empty() && b.count("row") < 24, "rows of any height in a virtual column");
+    check(near(b.box("row", 1).y, 60) && near(b.box("row", 3).y, 120) && near(b.box("row", 3).h, 50), "each is as high as it needs");
+    const float all = 300 * 50 + 600 * 20 + 900 * 10 - 10;
+    check(std::fabs(b.box("rows").h - all) < all * 0.1f, "the list is about as tall as all of them");
+    b.in.mouse = true, b.in.mouseX = 100, b.in.mouseY = 100;
+    bool whole = true;
+    for (int i = 0; i < 120; ++i) {
+        b.in.wheel = i < 60 ? -3.0f : 3.0f;
+        b.frame();
+        float lowest = 0;
+        for (const mkui::NodeBox& n : b.ui.boxes(b.screen))
+            if (n.name == "row") lowest = std::max(lowest, n.y + n.h);
+        whole &= lowest >= 199.0f;
+    }
+    check(whole, "scrolled down and up: rows everywhere");
+    b.in.wheel = 0;
+    b.frame();
+    check(near(b.box("row", 0).y, 0) || b.box("row", 0).y < 0, "and back at the start");
+    b.in.wheel = -100;
+    b.frame();
+    b.in.wheel = 0;
+    b.frame();
+    // Five rows more at the front: what is in view stays there
+    const auto clicked = [&] {
+        b.mouse(100, 100, true, true);
+        b.mouse(100, 100, false);
+        return b.ui.actions().empty() ? -1 : b.ui.actions()[0].listIndex;
+    };
+    const int was = clicked();
+    std::vector<mkui::ValueModel> more(905);
+    for (size_t i = 0; i < more.size(); ++i) more[i].set("id", static_cast<int>(i) - 5), more[i].set("big", i >= 5 && tall(i - 5));
+    items = std::move(more);
+    b.ui.bind(b.screen, b.vm.model());
+    b.frame();
+    b.frame();
+    check(was > 100 && clicked() == was + 5, "rows added in front don't move the view");
+}
+
+void testMap() {
+    Bench b;
+    auto& foes = b.vm.list("foes");
+    foes.resize(3);
+    const float at[3][2] = {{110, 200}, {100, 230}, {400, 200}};
+    for (size_t i = 0; i < 3; ++i) foes[i].set("x", at[i][0]), foes[i].set("y", at[i][1]);
+    b.vm.set("px", 100.0f), b.vm.set("py", 200.0f), b.vm.set("zoom", 2.0f), b.vm.set("heading", 0.0f);
+    b.open("@format ui 1\nboard t 1000 500\n  frame map\n    size 200 200\n    clip\n    layout map px py zoom turn heading\n    frame ground\n      mapAt 100 200\n      mapSize 50 40\n      fill #00FF00\n    end\n    frame me\n      pos 95 95\n      size 10 10\n    end\n"
+           "    frame flag\n      size 10 10\n      mapAt 100 1000 edgeCircle\n    end\n  end\n  frame foes\n    size 200 200\n    list foes\n    layout map px py zoom turn heading\n    frame foe\n      size 10 10\n      mapAt x y edge\n    end\n  end\nend\n");
+    check(b.errors().empty() && near(b.box("foe", 0).x, 115) && near(b.box("foe", 0).y, 95), "10 to the east at 2 units each, around its middle");
+    check(near(b.box("foe", 1).y, 155) && near(b.box("foe", 2).x, 190), "one far away stays at the edge");
+    check(near(b.box("ground").w, 100) && near(b.box("ground").h, 80) && near(b.box("ground").x, 50), "mapSize: as large as in the world");
+    check(near(b.box("me").x, 95) && near(b.box("flag").y, 190), "a child without mapAt lies where it lies");
+    b.vm.set("heading", 90.0f);
+    b.frame();
+    check(near(b.box("foe", 0).x, 95) && near(b.box("foe", 0).y, 115), "a quarter turn: east is down");
+    bool turned = false;
+    for (const mkui::Quad& q : b.ui.render()) turned |= q.color0 == 0xFF00FF00u && near(q.rotation, 1.5707963f);
+    check(turned, "the ground turns with it");
+    Bench bad;
+    bad.open("@format ui 1\nboard t 100 100\n  frame a\n    mapAt 1 2\n  end\nend\n");
+    check(bad.errors().find("layout map") != std::string::npos, "mapAt outside a map is reported");
+}
+
+void testFocusGroups() {
+    Bench b;
+    const auto button = [](const char* name, int x, int y) {
+        return std::string("    frame ") + name + "\n      pos " + std::to_string(x) + " " + std::to_string(y) + "\n      size 40 40\n      button " + name + "\n    end\n";
+    };
+    b.open("@format ui 1\nboard t 1000 500\n  navigation\n  firstFocus l1\n  frame left\n    size 100 300\n    focusGroup\n" + button("l1", 0, 0) + button("l2", 0, 100) + button("l3", 0, 200) +
+           "  end\n  frame right\n    pos 300 0\n    size 100 300\n    focusGroup\n" + button("r1", 0, 0) + button("r2", 0, 100) + "  end\n  frame below\n    pos 0 400\n    size 500 100\n" + button("under", 100, 0) + "  end\nend\n");
+    b.in.navigation = true;
+    const auto focus = [&] { return b.ui.info(b.screen).focus; };
+    b.in.down = true, b.frame();
+    b.in.down = true, b.frame();
+    b.in.down = true, b.frame();
+    check(focus() == "l3", "down the first group");
+    b.in.right = true, b.frame();
+    b.in.up = true, b.frame();
+    check(focus() == "r1", "over to the other one");
+    b.in.left = true, b.frame();
+    check(focus() == "l3", "back to where the focus was, not to the nearest");
+    b.in.right = true, b.frame();
+    check(focus() == "r1", "there too");
+    b.in.tab = 1, b.frame(), b.in.tab = 0;
+    check(focus() == "under", "Tab passes a group as one");
+    b.in.tab = 1, b.frame(), b.in.tab = 0;
+    check(focus() == "l3", "and comes back to its last one");
+}
+
+void testFingers() {
+    Bench b;
+    b.vm.set("a", 0.0f), b.vm.set("b", 0.0f);
+    b.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 200 40\n    slider a 0 100 0\n  end\n  frame b\n    pos 0 100\n    size 200 40\n    slider b 0 100 0\n  end\n  frame fire\n    pos 500 0\n    size 100 100\n    button fire\n    on pressed opacity 0.5\n    transition 0\n    fill #FF0000\n  end\nend\n");
+    b.in.touch = true;
+    b.mouse(50, 20, true, true);
+    mkui::FrameInput::Finger fingers[2] = {{7, 100, 120}, {9, 550, 50}};
+    b.in.fingers = fingers, b.in.fingerCount = 2;
+    b.frame();
+    fingers[0].x = 150;
+    b.mouse(20, 20, true);
+    check(near(b.vm.getFloat("a"), 10) && near(b.vm.getFloat("b"), 75), "two sliders at once");
+    bool held = false;
+    for (const mkui::Quad& q : b.ui.render()) held |= (q.color0 & 0xFFFFFF) == 0xFF && (q.color0 >> 24) < 200;
+    check(held && b.ui.wantsFinger(9) && !b.ui.wantsFinger(3), "a third finger holds a button down");
+    b.in.fingerCount = 1;
+    b.frame();
+    bool fired = false;
+    for (const mkui::Action& a : b.ui.actions()) fired |= a.name == "fire";
+    check(fired && b.ui.wantsFinger(7) && !b.ui.wantsFinger(9), "lifted: it is pressed");
+    fingers[0] = {8, 550, 50};
+    b.frame();
+    fingers[0].x = 900;
+    b.frame();
+    b.in.fingerCount = 0;
+    b.frame();
+    fired = false;
+    for (const mkui::Action& a : b.ui.actions()) fired |= a.name == "fire";
+    check(!fired, "slid off it: nothing");
 }
 
 void testAtLines() {
@@ -2046,6 +2425,33 @@ void testKeyframes() {
     check(near(b.ui.render()[0].rect[2], 50), "the timeline holds it at a time");
 }
 
+// A timeline over several nodes
+void testPlaySteps() {
+    Bench b;
+    const std::string shared = "animate rise\n  loop once\n  duration 0.5\n  y 100 0\nend\n";
+    b.open("@format ui 1\nanimate come\n  loop once\n  delay 0.2\n  duration 1\n  x -100 0\nend\nanimate glow\n  loop pingpong\n  opacity 0.5 1\nend\n"
+           "board t 1000 500\n  layout row\n  frame a\n    size 100 100\n    fill #FFFFFF\n    play come\n    playDelay 0.3\n  end\n  frame b\n    size 100 100\n    fill #FFFFFF\n    play rise\n    playDelay 0.1 0.4\n  end\n"
+           "  frame c\n    size 100 100\n    fill #FFFFFF\n    play glow\n  end\n  frame d\n    size 100 100\n    fill #FFFFFF\n    play nothing\n  end\nend\n", shared);
+    mkui::Document doc;
+    mkui::Theme theme;
+    mkui::loadTheme(theme, b.host);
+    mkui::parseDocument(b.host.files["ui/t.ui"], "ui/t.ui", doc, b.host, &theme);
+    const std::vector<mkui::PlayStep> steps = mkui::playSteps(doc, theme.animations);
+    check(steps.size() == 3 && !steps[0].shared && near(steps[0].wait, 0.3f) && near(steps[0].begins, 0.5f) && near(steps[0].seconds, 1.0f) && steps[0].ends, "a step begins after the node's and the animation's waiting");
+    check(steps.size() == 3 && steps[1].shared && near(steps[1].begins, 0.5f) && !steps[2].ends && near(steps[2].seconds, 2.0f) && near(mkui::playLength(steps), 2.0f), "one that waits longer behind others, one that goes on forever");
+    b.frame(0.1);
+    b.ui.setPreviewClock(b.screen, 0.75f);
+    b.frame(0.3);
+    std::vector<mkui::Quad> q = b.ui.render();
+    check(q.size() == 4 && near(q[0].rect[0], b.box("a").x - 75.0f) && near(q[1].rect[1], b.box("b").y + 50.0f) && near(q[1].rect[0], b.box("b").x), "the clock holds all of them at one moment");
+    b.ui.setPreviewClock(b.screen, 0.0f);
+    q = b.ui.render();
+    check(near(q[0].rect[0], b.box("a").x - 100.0f) && near(q[1].rect[1], b.box("b").y + 100.0f) && (q[2].color0 >> 24) == 128, "at the start those that wait stand at their start");
+    b.ui.setPreviewClock(b.screen, -1.0f);
+    q = b.ui.render();
+    check((q[2].color0 >> 24) > 153 && (q[2].color0 >> 24) < 204, "let go they run on");
+}
+
 void testAnimationSource() {
     std::string text = "@format ui 1\nanimate pulse\n  # breathes\n  opacity 0.4 1\n  duration 2\n  loop pingpong\nend\n\nanimate pop\n  loop once\n  key 0 scale 0\n  # lands\n  key 0.4 scale 1 easeOut\nend\n\n# the board\nboard t 10 10\nend\n";
     const std::string original = text;
@@ -2079,6 +2485,31 @@ void testAnimationSource() {
     mkui::setAnimation(theme, fresh);
     check(theme.rfind("color ink #000000\nanimate spin\n", 0) == 0, "in a theme at the end");
     check(mkui::animationBlocks("animate a\n  key $fast x 0\nend\n")[0].plain == false, "a block with a token is left alone");
+
+    // Waiting, events, the end and a path
+    std::string way = "@format ui 1\nanimate fly\n  delay 0.50\n  path 0 0  100.0 0 100 50 turn\n  duration 0.4\n  # clang\n  event 0.2 hit\n  event $late miss\n  onEnd landed\n  loop once\nend\nboard t 10 10\nend\n";
+    const std::string wayBefore = way;
+    blocks = mkui::animationBlocks(way);
+    check(blocks.size() == 1 && blocks[0].plain && near(blocks[0].delay, 0.5f) && blocks[0].path.size() == 6 && blocks[0].pathTurns && blocks[0].events.size() == 1 && blocks[0].onEnd == "landed" &&
+              blocks[0].isRaw("event") && !blocks[0].isRaw("path"),
+          "delay, path, event and onEnd are read, a line with a token is only marked");
+    check(mkui::setAnimation(way, blocks[0]) == 2 && way == wayBefore, "unchanged they stay as they are written");
+    blocks[0].delay = 0.25f, blocks[0].path[4] = 80.0f, blocks[0].pathTurns = false, blocks[0].events[0].time = 0.3f, blocks[0].onEnd.clear();
+    blocks[0].events.push_back({0.1f, "start", 0});
+    mkui::setAnimation(way, blocks[0]);
+    check(way == "@format ui 1\nanimate fly\n  delay 0.25\n  path 0 0 100 0 80 50\n  duration 0.4\n  # clang\n  event 0.3 hit\n  event $late miss\n  loop once\n  event 0.1 start\nend\nboard t 10 10\nend\n",
+          "changed, only their lines are written; what is not understood stays");
+    mkui::AnimationBlock slide;
+    slide.name = "slide", slide.duration = 0.5f, slide.delay = 1.0f, slide.path = {0, 0, 10, 0}, slide.onEnd = "there", slide.loop = "once";
+    std::string made;
+    mkui::setAnimation(made, slide);
+    check(made == "animate slide\n  duration 0.5\n  loop once\n  delay 1\n  path 0 0 10 0\n  onEnd there\nend\n", "one with a path alone keeps its duration");
+
+    // Into the theme, as it is written
+    theme = "color ink #000000\nanimate spin\n  rotation 0 360\nend\nnumber gap 4\n";
+    const mkui::u32 there = mkui::copyAnimation(original, 2, theme);
+    check(there == 5 && theme.find("end\nanimate pulse\n  # breathes\n  opacity 0.4 1\n  duration 2\n  loop pingpong\nend\nnumber gap 4\n") != std::string::npos, "an animation goes into the theme with its comments");
+    check(mkui::copyAnimation(original, 2, theme) == 0 && mkui::copyAnimation(original, 3, theme) == 0, "not twice, and only from its first line");
     check(mkui::bindingInputs("Axis2", "W S A D Up Down Left Right", "", "LeftStick", false) == "key.W key.A key.S key.D" &&
               mkui::bindingInputs("Axis2", "", "", "LeftStick", true) == "pad.LeftStick" && mkui::bindingInputs("", "E F", "Left", "X", false) == "key.E" &&
               mkui::bindingInputs("", "", "Left", "X", false) == "mouse.Left" && mkui::bindingInputs("", "E", "", "X", true) == "pad.X" &&
@@ -2960,7 +3391,7 @@ void testLocale() {
 }
 
 // "name:text name:text ...": what the texts of the open screen show, from the first to the last
-std::string textsOf(Bench& b, const char* only = nullptr) {
+std::string textsOf(Bench& b, const char* only) {
     std::map<std::string, int> seen;
     std::string out;
     for (const mkui::NodeBox& n : b.ui.boxes(b.screen)) {
@@ -3519,6 +3950,13 @@ int main() {
     testInspect();
     testPanels();
     testTags();
+    testShapes();
+    testNamedSlots();
+    testFolding();
+    testRowHeights();
+    testMap();
+    testFocusGroups();
+    testFingers();
     testAccessTree();
     testMirrored();
     testTextScale();
@@ -3555,6 +3993,7 @@ int main() {
     testMasks();
     testBlendInvert();
     testKeyframes();
+    testPlaySteps();
     testAnimationSource();
     testRaster();
     testTextChecks();
@@ -3576,6 +4015,9 @@ int main() {
     testValueModel();
     testAtlasRebuild();
     testGlyphEviction();
+    testAtlasPages();
+    testLargeText();
+    testLayerBlur();
     testNumbers();
     testInlineImage();
     testSqueeze();

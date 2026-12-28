@@ -71,12 +71,21 @@ struct FrameInput {
     // mousePressed and wheel are its button too. Without it the mouse points at panels where no screen is in front (setCamera)
     bool ray = false;
     f32 rayOrigin[3] = {}, rayDirection[3] = {0.0f, 0.0f, 1.0f};
+    // Fingers besides the first (which is the mouse with `touch`): each presses a button of its own, drags a slider or a pad
+    struct Finger {
+        u32 id = 0;          // the same as long as it stays on the glass
+        f32 x = 0, y = 0;    // pixels
+    };
+    const Finger* fingers = nullptr; // those that are down now
+    u32 fingerCount = 0;
     f32 pinch = 1.0f;        // two fingers: their distance over the one of the last frame, about mouseX, mouseY
 };
 
 struct Viewport {
     f32 x = 0, y = 0, width = 1, height = 1; // pixels
     f32 safe[4] = {}; // pixels a notch, rounded corners or system bars cover at the top, right, bottom, left ("safeArea" nodes keep out)
+    f32 dpi = 96.0f;  // dots an inch, and what kind of machine it is: only "at" lines look at them
+    DeviceClass device = DeviceClass::Desktop;
 };
 
 // One 2D UI rectangle in back buffer pixels (112 bytes, the engine's render::UiQuad and HLSL UiQuad layout)
@@ -84,7 +93,7 @@ struct Quad {
     f32 rect[4] = {};                         // x, y, w, h (box before rotation)
     f32 clip[4] = {-1e9f, -1e9f, 1e9f, 1e9f}; // x0, y0, x1, y1 (nothing drawn outside)
     f32 radii[4] = {};                        // top left, top right, bottom right, bottom left
-    f32 uv[4] = {};                           // atlas u0, v0, u1, v1 (images/text)
+    f32 uv[4] = {};                           // atlas u0, v0, u1, v1 (images/text); the whole part of u is the page (atlasPage)
     f32 gradient[4] = {};                     // linear: start xy, end xy / radial: center xy, radius xy (box 0..1 coordinates)
     u32 color0 = 0;                           // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
@@ -99,6 +108,8 @@ struct Quad {
     f32 sdfScale = 0.0f; // text: screen pixels per SDF value unit
 };
 static_assert(sizeof(Quad) == 112, "Quad must match the HLSL layout");
+// The page of its atlas an image, a glyph or a picture mask is on (Host::atlasPages). Take it from u before sampling
+inline u32 atlasPage(const Quad& q) { return static_cast<u32>((q.uv[0] + q.uv[2]) * 0.5f); }
 inline constexpr u32 kQuadShape = 0, kQuadImage = 1, kQuadGlyph = 2, kQuadShadow = 3;
 inline constexpr u32 kQuadKinds = 0x7; // the bits of flags that say which
 // "blend invert": the quad turns what is behind it to its negative instead of covering it. Same shader output, another blend:
@@ -115,6 +126,11 @@ inline u32 quadBlendBits(BlendMode m) { return m == BlendMode::Normal ? 0u : m =
 // "backdropBlur": what is drawn so far, blurred by softness (pixels), shows in the rounded box instead; color1's alpha says how much of it.
 // The shader draws nothing for it (color0 is empty): a renderer that can read its target copies the area, blurs it and draws it here
 inline constexpr u32 kQuadBackdrop = 5;
+// "blur": the quads between one of this kind and its end (kQuadLayerEnd) are drawn into an empty layer of their own, which then is blurred by the
+// end's softness (pixels) and drawn over what is there: in rect, clip and mask of the end, with its blend, color1's alpha says how much of it.
+// rect holds all of it, blur included, and both have the same. Layers lie in each other, kMaxLayers deep at most. Only made for a host that
+// says it draws them (Host::drawsLayers), and not on panels in the world
+inline constexpr u32 kQuadLayer = 6, kQuadLayerEnd = 1u << 4, kMaxLayers = 3;
 inline constexpr u32 kQuadLinear = 1u << 4, kQuadRadial = 2u << 4;
 // flags bits 6-15: the quad is only drawn where this mask lets it, 0 = no mask, n = quads[n - 1] of the same list. A mask is an entry
 // of kind kQuadMask that draws nothing itself (its clip is empty, so a renderer that doesn't know masks shows the quads whole):
@@ -168,7 +184,8 @@ struct FrameStats {
     u32 rebuilds = 0;     // screens whose nodes were made anew: a list got rows or lost some, a file changed
     u32 textsShaped = 0;  // texts that were broken into lines again
     u32 atlasRestarts = 0; // since the start: one frame needed more than an atlas holds
-    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1
+    f32 glyphAtlas = 0, imageAtlas = 0; // how full, 0 to 1 (of all the pages the host takes)
+    u32 glyphPages = 1, imagePages = 1; // in use (Host::atlasPages)
 };
 
 // Where keyboard/gamepad focus can go on a screen, for an editor and tests
@@ -289,6 +306,7 @@ public:
     void setPlayer(ScreenId screen, i32 player, const Viewport* part = nullptr);
     const std::vector<Action>& actions() const;
     bool wantsMouse() const;
+    bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
     bool wantsKeyboard() const;
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited
@@ -331,6 +349,8 @@ public:
     void setPreviewPopup(ScreenId screen, i32 node);
     // Editor timeline: this Document node plays the named animation, stopped at this time (node < 0: none)
     void setPreviewAnimation(ScreenId screen, i32 node, const std::string& animation, f32 seconds);
+    // Editor timeline: every animation that plays stands where it is this long after the screen opened, waiting ("playDelay") counted (below 0: they run)
+    void setPreviewClock(ScreenId screen, f32 seconds);
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);

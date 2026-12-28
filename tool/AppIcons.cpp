@@ -212,7 +212,7 @@ WidgetIcon iconOf(const SourceNode& node, const Document& doc, const Theme& them
                   {"button", WidgetIcon::Button},    {"closes", WidgetIcon::Button},    {"drag", WidgetIcon::Slots},        {"drop", WidgetIcon::Slots},
                   {"list", WidgetIcon::List},        {"scrollSnap", WidgetIcon::Pages}, {"scroll", WidgetIcon::Scroll},     {"modal", WidgetIcon::Dialog},
                   {"radialPick", WidgetIcon::Radial}, {"sweepField", WidgetIcon::Ring},  {"widthRatio", WidgetIcon::Progress}, {"shape", WidgetIcon::Shape},
-                  {"layout grid", WidgetIcon::Grid}, {"layout radial", WidgetIcon::Radial}, {"layout row", WidgetIcon::Row}, {"layout column", WidgetIcon::Column}};
+                  {"layout grid", WidgetIcon::Grid}, {"layout radial", WidgetIcon::Radial}, {"layout map", WidgetIcon::Portrait}, {"layout row", WidgetIcon::Row}, {"layout column", WidgetIcon::Column}};
     const bool text = node.kind == "text";
     const std::vector<std::string> lines = styledLines(node, doc, theme);
     const auto has = [&](std::string_view key) {

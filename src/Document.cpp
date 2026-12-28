@@ -255,15 +255,31 @@ bool parseCmp(const std::string& s, Cmp* out = nullptr) {
     return false;
 }
 
-// "at portrait ...", "at aspect >= 2 ...": gives how many words the condition takes with "at" (0: none that is valid)
+// "at portrait ...", "at aspect >= 2 at device phone ...": gives how many words the conditions take (0: one isn't valid)
 size_t parseAt(const std::vector<std::string>& t, AtRule& out) {
-    if (t.size() < 2) return 0;
-    out.aspect = 1.0f;
-    if (t[1] == "portrait") return out.cmp = Cmp::Lt, 2;
-    if (t[1] == "landscape") return out.cmp = Cmp::Ge, 2;
-    if (t[1] == "ultrawide") return out.cmp = Cmp::Ge, out.aspect = 2.3f, 2;
-    if (t[1] != "aspect" || t.size() < 4 || !parseCmp(t[2], &out.cmp) || !parseNumber(t[3], nullptr, out.aspect) || out.aspect <= 0.0f) return 0;
-    return 4;
+    static constexpr const char* kNumbers[] = {"aspect", "width", "height", "dpi"}; // AtTest::What
+    size_t at = 0;
+    out.tests.clear();
+    while (at + 1 < t.size() && t[at] == "at") {
+        AtTest test;
+        const std::string& k = t[at + 1];
+        size_t takes = 2;
+        if (k == "portrait") test.cmp = Cmp::Lt;
+        else if (k == "landscape") test.cmp = Cmp::Ge;
+        else if (k == "ultrawide") test.cmp = Cmp::Ge, test.value = 2.3f;
+        else if (k == "device") {
+            const auto known = at + 2 < t.size() ? std::find(std::begin(kDeviceNames), std::end(kDeviceNames), t[at + 2]) : std::end(kDeviceNames);
+            if (known == std::end(kDeviceNames)) return 0;
+            test.what = AtTest::What::Device, test.cmp = Cmp::Eq, test.value = static_cast<f32>(known - std::begin(kDeviceNames)), takes = 3;
+        } else {
+            const auto known = std::find(std::begin(kNumbers), std::end(kNumbers), k);
+            if (known == std::end(kNumbers) || at + 3 >= t.size() || !parseCmp(t[at + 2], &test.cmp) || !parseNumber(t[at + 3], nullptr, test.value) || test.value <= 0.0f) return 0;
+            test.what = static_cast<AtTest::What>(known - std::begin(kNumbers)), takes = 4;
+        }
+        out.tests.push_back(test);
+        at += takes;
+    }
+    return at;
 }
 
 // Lines of the same property replace each other from one style layer to the next
@@ -286,7 +302,7 @@ std::string mergeKey(const std::string& line) {
         for (const char* name : kTransitionPropNames)
             if (t[1] == name) return "transition " + t[1];
     if (k == "key" || k == "content") return "text";
-    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput", "radio", "step", "pad", "typeKey"})
+    for (const char* w : {"button", "toggle", "slider", "select", "scroll", "list", "textInput", "radio", "step", "pad", "typeKey", "resizes"})
         if (k == w) return "widget";
     return k;
 }
@@ -750,9 +766,10 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
 
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
+    "aspectRatio", "focusGroup", "foldBy", "folds", "into", "mapAt", "mapSize", "resizes",
     "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread",
     "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
-    "autoSize", "backHidden", "backdropBlur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
+    "autoSize", "backHidden", "backdropBlur", "blur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
@@ -846,21 +863,55 @@ AnimValue animationValue(const Animation& a, const AnimTrack& track, f32 t) {
     return out;
 }
 
-bool AtRule::holds(f32 v) const {
-    switch (cmp) {
-    case Cmp::Eq: return std::fabs(v - aspect) < 0.005f;
-    case Cmp::Ne: return std::fabs(v - aspect) >= 0.005f;
-    case Cmp::Lt: return v < aspect;
-    case Cmp::Le: return v <= aspect;
-    case Cmp::Gt: return v > aspect;
-    default: return v >= aspect;
+std::vector<PlayStep> playSteps(const Document& doc, const std::vector<Animation>& theme) {
+    std::vector<PlayStep> out;
+    for (size_t i = 0; i < doc.nodes.size(); ++i) {
+        const Node& n = doc.nodes[i];
+        if (!n.hasPlay || n.play.empty()) continue;
+        const auto find = [&](const std::vector<Animation>& list) -> const Animation* {
+            for (const Animation& a : list)
+                if (a.name == n.play) return &a;
+            return nullptr;
+        };
+        const Animation* a = find(doc.animations);
+        PlayStep step;
+        step.shared = !a;
+        if (!a && !(a = find(theme))) continue;
+        step.node = static_cast<u32>(i), step.animation = n.play;
+        u32 before = 0;
+        if (n.playStagger > 0.0f && n.parent >= 0 && doc.nodes[static_cast<size_t>(n.parent)].widget != WidgetKind::List)
+            for (size_t o = static_cast<size_t>(n.parent) + 1; o < i; ++o) before += doc.nodes[o].parent == n.parent && !doc.nodes[o].hidden ? 1 : 0;
+        step.wait = n.playDelay + n.playStagger * static_cast<f32>(before);
+        step.begins = step.wait + a->delay;
+        step.ends = a->ends();
+        step.seconds = step.ends ? a->length() : a->duration * (a->loop == AnimLoop::PingPong ? 2.0f : 1.0f);
+        out.push_back(std::move(step));
     }
+    return out;
 }
 
-Node applyAtRules(const Node& base, f32 screenAspect, const Theme* theme) {
+f32 playLength(const std::vector<PlayStep>& steps) {
+    f32 length = 0.0f;
+    for (const PlayStep& s : steps) length = std::max(length, s.begins + s.seconds);
+    return length;
+}
+
+size_t readAt(const std::string& line, AtRule& out) { return parseAt(split(line), out); }
+
+bool AtRule::holds(const ScreenShape& shape) const {
+    for (const AtTest& t : tests) {
+        const f32 values[] = {shape.aspect, shape.width, shape.height, shape.dpi, static_cast<f32>(shape.device)}, v = values[static_cast<size_t>(t.what)];
+        const bool same = std::fabs(v - t.value) < (t.what == AtTest::What::Aspect ? 0.005f : 0.5f);
+        const bool yes = t.cmp == Cmp::Eq ? same : t.cmp == Cmp::Ne ? !same : t.cmp == Cmp::Lt ? v < t.value : t.cmp == Cmp::Le ? v <= t.value : t.cmp == Cmp::Gt ? v > t.value : v >= t.value;
+        if (!yes) return false;
+    }
+    return true;
+}
+
+Node applyAtRules(const Node& base, const ScreenShape& shape, const Theme* theme) {
     Node n = base;
     for (const AtRule& rule : base.ats) {
-        if (!rule.holds(screenAspect)) continue;
+        if (!rule.holds(shape)) continue;
         bool shadows = false, inner = false;
         for (const std::string& line : rule.lines) {
             const std::string word = split(line)[0];
@@ -1090,6 +1141,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "tilt") return (args == 2 && num(1, v.tilt[0]) && num(2, v.tilt[1])) || fail("tilt <degrees around the x axis> <degrees around the y axis>");
     if (k == "pivot") return (args == 2 && num(1, n.pivot[0]) && num(2, n.pivot[1])) || fail("pivot <x> <y> (0 to 1 over the box)");
     if (k == "backHidden") return args == 0 ? (n.backHidden = true) : fail("backHidden takes no arguments");
+    if (k == "blur") return (args == 1 && num(1, v.layerBlur) && v.layerBlur >= 0.0f) || fail("blur <radius>");
     if (k == "backdropBlur") return (args == 1 && num(1, v.backdropBlur) && v.backdropBlur >= 0.0f) || fail("backdropBlur <radius>");
     if (k == "shape")
         return parseShape(t, line, theme, n.shape) ||
@@ -1133,16 +1185,16 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "at") {
         AtRule rule;
         const size_t at = parseAt(t, rule);
-        if (!at || at >= t.size()) return fail("at <portrait|landscape|ultrawide|aspect <op> <number>> <property line>");
+        if (!at || at >= t.size()) return fail("at <portrait|landscape|ultrawide|aspect|width|height|dpi <op> <number>|device desktop|phone|tablet|handheld|tv|headset> <property line>");
         const std::string inner = rest(line, at);
         const std::string& word = t[at];
-        if (word == "at" || word == "style" || word == "id" || word == "set") return fail("an at line holds a property line, not a style, id or another at");
+        if (word == "at" || word == "style" || word == "id" || word == "set") return fail("an at line holds a property line, not a style or id, and all its conditions are known ones");
         Node probe;
         probe.kind = n.kind;
         std::string innerError;
         if (!applyProperty(probe, inner, theme, &innerError)) return fail(innerError.c_str());
         for (AtRule& other : n.ats)
-            if (other.cmp == rule.cmp && other.aspect == rule.aspect) return other.lines.push_back(inner), true;
+            if (other.tests == rule.tests) return other.lines.push_back(inner), true;
         rule.lines.push_back(inner);
         n.ats.push_back(std::move(rule));
         return true;
@@ -1185,6 +1237,54 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
     if (k == "justifyItems") return (args == 1 && parseAlign(t[1], n.justifyItems)) || fail("start|center|end|stretch");
     if (k == "justifySelf") return (args == 1 && parseAlign(t[1], n.justifySelf)) || fail("auto|start|center|end|stretch");
     if (k == "id") return args == 1 ? (n.id = t[1], true) : fail("id <penpot shape id>");
+    if (k == "aspectRatio") {
+        f32 w = 0, h = 1;
+        if (args < 1 || args > 2 || !num(1, w) || (args == 2 && !num(2, h)) || w <= 0.0f || h <= 0.0f || n.kind == NodeKind::Text) return fail("aspectRatio <width> [<height>], of a frame or picture");
+        n.ratio = w / h;
+        return true;
+    }
+    if (k == "layout" && args >= 1 && t[1] == "map") {
+        static constexpr const char* kUse = "layout map <x> <y> <units> [turn <degrees>] [yUp] (fields or numbers)";
+        if (args < 4) return fail(kUse);
+        n.map[3].clear(), n.mapUp = false;
+        for (size_t i = 0; i < 3; ++i) n.map[i] = t[i + 2];
+        for (size_t i = 5; i < t.size(); ++i) {
+            if (t[i] == "yUp") n.mapUp = true;
+            else if (t[i] == "turn" && i + 1 < t.size()) n.map[3] = t[++i];
+            else return fail(kUse);
+        }
+        n.layout = LayoutKind::Map;
+        return true;
+    }
+    if (k == "mapAt") {
+        n.mapEdge = Node::MapEdge::None;
+        if (args < 2 || args > 3 || (args == 3 && t[3] != "edge" && t[3] != "edgeCircle")) return fail("mapAt <x> <y> [edge|edgeCircle] (fields or numbers)");
+        n.mapX = t[1], n.mapY = t[2];
+        if (args == 3) n.mapEdge = t[3] == "edge" ? Node::MapEdge::Box : Node::MapEdge::Circle;
+        return true;
+    }
+    if (k == "mapSize") return (args == 2 && num(1, n.mapSize[0]) && num(2, n.mapSize[1]) && n.mapSize[0] >= 0.0f && n.mapSize[1] >= 0.0f) || fail("mapSize <width> <height> in the world");
+    if (k == "focusGroup") return args == 0 ? (n.focusGroup = true) : fail("focusGroup takes no arguments");
+    if (k == "resizes") {
+        n.sizeMin = 20.0f, n.sizeMax = 1e9f;
+        if ((args != 1 && args != 3 && args != 4) || (args >= 3 && (!num(2, n.sizeMin) || !num(3, n.sizeMax) || n.sizeMin < 0.0f || n.sizeMax < n.sizeMin)))
+            return fail("resizes <sameWidth group> [<min> <max> [<field>]]");
+        n.widget = WidgetKind::Sizer;
+        n.sizes = t[1];
+        n.field = args == 4 ? t[4] : std::string();
+        return true;
+    }
+    if (k == "foldBy") {
+        if (args < 1 || args > 2 || (args == 2 && t[2] != "closed")) return fail("foldBy <depth field> [closed]");
+        n.view.foldField = t[1];
+        n.view.foldClosed = args == 2;
+        return true;
+    }
+    if (k == "folds") { // a node without a widget becomes a button for it
+        if (args != 0) return fail("folds takes no arguments");
+        if (n.widget == WidgetKind::None) n.widget = WidgetKind::Button;
+        return n.folds = true;
+    }
     if (k == "layout" && args >= 1 && t[1] == "radial") {
         n.radialStart = 0.0f, n.radialSweep = 360.0f;
         if ((args != 2 && args != 4) || !num(2, n.radialRadius) || (args == 4 && (!num(3, n.radialStart) || !num(4, n.radialSweep))))
@@ -1761,10 +1861,12 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         return true;
     }
     if (k == "slot") {
-        if (args != 0) return fail("slot takes no arguments");
+        if (args > 1) return fail("slot [name]");
         n.slot = true;
+        n.slotName = args == 1 ? t[1] : std::string();
         return true;
     }
+    if (k == "into") return args == 1 ? (n.into = t[1], true) : fail("into <slot of the component>");
     if (k == "thumb") {
         if (args > 1) return fail("thumb [slider or scroll node name]");
         n.thumb = true;
@@ -1897,10 +1999,11 @@ namespace {
 using ParamArgs = std::vector<std::pair<std::string, std::string>>; // "with" lines of a use
 bool loadNested(const std::string& assetPath, Document& out, Host& host, const Theme* theme, u32 depth, const ParamArgs* args = nullptr);
 
-// Parallel to the parser's stack: a "use" whose component has a slot (node index) and where the component's own nodes end.
+// Parallel to the parser's stack: a "use" whose component has slots (node indices) and where the component's own nodes end.
 // Outside Parser so its default member initializers are complete where Parser's own defaults use it (clang rejects them inside).
 struct UseSlot {
-    i32 slot = -1, componentEnd = -1;
+    std::vector<i32> slots;
+    i32 componentEnd = -1;
 };
 
 struct Parser {
@@ -1918,6 +2021,8 @@ struct Parser {
     };
     std::vector<Pending> pending{};
     std::vector<UseSlot> useSlots{};
+    std::vector<u32> openedAt{}; // lines, for messages about a whole node
+    u32 lineNow = 0;
     StyleBlock block{};
     AnimBlock anim{};
     Machine machine{};
@@ -1960,19 +2065,64 @@ struct Parser {
     void close() {
         Node& n = doc.nodes[static_cast<size_t>(stack.back())];
         applyLines(n, pending.back().lines);
+        if (!n.into.empty() && (stack.size() < 2 || useSlots[useSlots.size() - 2].componentEnd < 0)) error(openedAt.back(), n.name + ": \"into\" is for what is written right inside a \"use\" block");
         const i32 base = stack.back();
-        const UseSlot use = useSlots.back();
+        const UseSlot use = std::move(useSlots.back());
+        const u32 line = openedAt.back();
+        openedAt.pop_back();
         stack.pop_back();
         pending.pop_back();
         useSlots.pop_back();
-        if (use.slot >= 0) moveIntoSlot(base, use.slot, use.componentEnd);
+        if (use.slots.empty()) {
+            if (use.componentEnd >= 0)
+                for (size_t i = static_cast<size_t>(use.componentEnd); i < doc.nodes.size(); ++i)
+                    if (doc.nodes[i].parent == base && !doc.nodes[i].into.empty()) error(line, "the component has no slot '" + doc.nodes[i].into + "'");
+            return;
+        }
+        fillSlots(base, use, line);
     }
 
-    // The nodes written inside a "use" block were appended after the component's own; put them under its slot node instead
-    // (after what the slot already holds), then repair depths and parent numbers
-    void moveIntoSlot(i32 base, i32 slot, i32 componentEnd) {
-        doc.nodes[static_cast<size_t>(slot)].slot = false; // used up: a component that uses this one has its own slot
-        const size_t first = static_cast<size_t>(componentEnd);
+    // The nodes written inside a "use" block, each to the slot its "into" line names
+    void fillSlots(i32 base, const UseSlot& use, u32 line) {
+        std::vector<std::string> names;
+        for (i32 slot : use.slots) {
+            Node& n = doc.nodes[static_cast<size_t>(slot)];
+            names.push_back(n.slotName);
+            n.slot = false; // used up: a component that uses this one has its own slots
+            n.slotName.clear();
+        }
+        const size_t first = static_cast<size_t>(use.componentEnd);
+        std::vector<Node> written(std::make_move_iterator(doc.nodes.begin() + static_cast<std::ptrdiff_t>(first)), std::make_move_iterator(doc.nodes.end()));
+        doc.nodes.resize(first);
+        if (written.empty()) return;
+        std::vector<std::vector<Node>> per(use.slots.size());
+        for (size_t i = 0; i < written.size();) {
+            size_t end = i + 1;
+            while (end < written.size() && written[end].depth > written[i].depth) ++end;
+            const std::string into = std::exchange(written[i].into, {});
+            size_t slot = static_cast<size_t>(std::find(names.begin(), names.end(), into) - names.begin());
+            if (slot == names.size()) {
+                if (!into.empty()) error(line, "the component has no slot '" + into + "' for " + written[i].name);
+                else if (names.size() > 1) error(line, written[i].name + " needs an \"into <slot>\" line: every slot of the component has a name");
+                slot = 0;
+            }
+            std::vector<Node>& to = per[slot];
+            const i32 shift = static_cast<i32>(to.size()) - static_cast<i32>(i);
+            for (size_t k = i; k < end; ++k) {
+                if (written[k].parent != base) written[k].parent += shift;
+                to.push_back(std::move(written[k]));
+            }
+            i = end;
+        }
+        for (size_t k = use.slots.size(); k-- > 0;) { // from the last one: the numbers of those before it stay
+            doc.nodes.insert(doc.nodes.end(), std::make_move_iterator(per[k].begin()), std::make_move_iterator(per[k].end()));
+            moveIntoSlot(base, use.slots[k], doc.nodes.size() - per[k].size(), first);
+        }
+    }
+
+    // The nodes from `first` on (appended last, children of base; their parent numbers count from numbered) go under the slot, after what
+    // it already holds; then depths and parent numbers are repaired
+    void moveIntoSlot(i32 base, i32 slot, size_t first, size_t numbered) {
         if (doc.nodes.size() <= first) return;
         const size_t count = doc.nodes.size() - first;
         size_t at = static_cast<size_t>(slot) + 1; // the end of the slot's subtree
@@ -1982,7 +2132,7 @@ struct Parser {
         doc.nodes.resize(first);
         for (Node& n : moved) {
             n.depth = n.depth + slotDepth - baseDepth;
-            n.parent = n.parent == base ? slot : n.parent - static_cast<i32>(first) + static_cast<i32>(at);
+            n.parent = n.parent == base ? slot : n.parent - static_cast<i32>(numbered) + static_cast<i32>(at);
         }
         for (size_t i = at; i < first; ++i)
             if (doc.nodes[i].parent >= static_cast<i32>(at)) doc.nodes[i].parent += static_cast<i32>(count);
@@ -2015,7 +2165,8 @@ struct Parser {
     void push(i32 node, UseSlot use = {}) {
         stack.push_back(node);
         pending.emplace_back();
-        useSlots.push_back(use);
+        useSlots.push_back(std::move(use));
+        openedAt.push_back(lineNow);
     }
 
     void error(u32 line, const std::string& message) {
@@ -2103,7 +2254,7 @@ struct Parser {
             if (end == std::string::npos) end = text.size();
             std::string line = trim(text.substr(pos, end - pos));
             pos = end + 1;
-            ++lineNo;
+            lineNow = ++lineNo;
             if (lineNo == 1 && line.rfind("# MealKit UI exported from Penpot", 0) == 0) doc.exported = true;
             if (line.empty() || line[0] == '#') continue;
             if (formatLine(line, "assets/" + doc.path, host)) continue;
@@ -2268,10 +2419,14 @@ struct Parser {
                 if (!known) error(line, "component " + path + " has no param '" + pname + "'");
             }
         const i32 base = static_cast<i32>(doc.nodes.size());
-        i32 slots = 0;
-        for (size_t i = 0; i < sub.nodes.size(); ++i)
-            if (sub.nodes[i].slot && ++slots == 1) lastSlot = {base + static_cast<i32>(i), base + static_cast<i32>(sub.nodes.size())};
-        if (slots > 1) error(line, "component " + path + " has more than one slot");
+        lastSlot.componentEnd = base + static_cast<i32>(sub.nodes.size());
+        for (size_t i = 0; i < sub.nodes.size(); ++i) {
+            if (!sub.nodes[i].slot) continue;
+            for (const i32 other : lastSlot.slots)
+                if (sub.nodes[static_cast<size_t>(other - base)].slotName == sub.nodes[i].slotName)
+                    error(line, "component " + path + " has more than one slot " + (sub.nodes[i].slotName.empty() ? "without a name" : "'" + sub.nodes[i].slotName + "'"));
+            lastSlot.slots.push_back(base + static_cast<i32>(i));
+        }
         const u32 depth = static_cast<u32>(stack.size());
         const i32 parent = stack.back();
         for (size_t i = 0; i < sub.nodes.size(); ++i) {

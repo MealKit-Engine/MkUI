@@ -50,6 +50,8 @@ public:
         return true;
     }
     u64 fileTime(const std::string& path) override { return files.count(path) ? 1 : 0; }
+    u32 atlasPages(mkui::AtlasKind) override { return 2; }
+    bool drawsLayers() override { return true; }
     std::vector<std::string> listFiles(const std::string&, const char* extension) override {
         return std::string(extension) == ".ttf" && files.count("fonts/a.ttf") ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
     }
@@ -90,10 +92,13 @@ const char* const kScreens[] = {
     "      frame head\n        rowFor header\n        size fill 20\n      end\n      frame none\n        rowFor empty\n        size fill 20\n      end\n      frame row\n        size fill 30\n        moveTransition 0.1\n        leave 0.05 10 0\n        opens menu right\n        gesture swipeLeft row.gone\n        text what\n          content {name} {score:short} {score:date} {score:plural one=#;other=# s}\n          countUp 0.1\n        end\n      end\n    end\n  end\n"
     "  frame menu\n    size 100 60\n    modal #00000080\n    layout radial 40 0 180\n    radialPick\n    frame yes\n      size 20 20\n      closes\n    end\n    frame no\n      size 20 20\n      closes all\n    end\n  end\n"
     "  frame art\n    pos 320 50\n    size 100 100\n    shape path 10 10 M0 0C0 10 10 10 10 0A3 3 0 0 1 4 4Z\n    fill conic 0.5 0.5 90 #FF0000 #00FF00 0.3 #0000FF\n    stroke 3 #FFFFFF\n    strokeAlign center\n    strokeJoin round\n    dash 4 2 10\n    innerShadow 0 2 4 0 #000000\n    glow 6 #FFAA00\n    turn 20\n    zoom 1.2 0.8\n    tilt 10 30\n    skew 5\n    play fly\n  end\n"
-    "  frame star\n    pos 440 50\n    size 60 60\n    shape star 5 0.4 0.1\n    backdropBlur 4\n    blend add\n    mirror picture\n  end\n"
+    "  frame star\n    pos 440 50\n    size 60 60\n    shape star 5 0.4 0.1\n    backdropBlur 4\n    blur 2\n    blend add\n    mirror picture\n  end\n"
     "  frame pad\n    pos 520 50\n    size 80 80\n    pad hp vol\n    padRange 0 1 0 1\n    frame knob\n      size 10 10\n      thumb\n    end\n  end\n  frame more\n    pos 620 50\n    size 40 40\n    step hp 0.1 0 1 wrap\n    repeat\n    fillHsv hp 0.5 1\n  end\n"
     "  text story\n    pos 700 50\n    size 300 200\n    content <wave>Hello</wave> <link:more>more</link> <ruby:kan>\xE6\xBC\xA2</ruby> \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 123 \xF0\x9F\x98\x80\n    typewriter 60\n    typedAction story.done\n    linkAction story.link\n    textFill linear 0 0 1 0 #FF0000 #0000FF\n    textAlign justify\n    direction auto\n  end\n"
     "  text entry\n    pos 700 300\n    size 300 80\n    textInput name\n    multiline submit\n    inputAction c.typed\n    minLength 2\n  end\n  text secret\n    pos 700 400\n    size 300 30\n    textInput find\n    inputType password\n  end\n  text number\n    pos 700 440\n    size 300 30\n    textInput vol\n    inputType number\n    inputRange 0 5\n  end\n"
+    "  frame tree\n    pos 0 350\n    size 300 200\n    scroll\n    frame nodes\n      size fill hug\n      layout column\n      list rows\n      foldBy score\n      rowKey name\n      virtual\n      frame node\n        size fill hug\n        layout row\n        focusGroup\n        frame fold\n          size 20 hug\n          aspectRatio 1\n          folds\n          when {row.folded} turn 90\n        end\n"
+    "        frame cellA\n          size hug 20\n          sameWidth col\n        end\n        frame handle\n          size 4 20\n          resizes col 20 200 vol\n        end\n        frame extra\n          size 10 60\n          visible {row.parent}\n        end\n      end\n    end\n  end\n"
+    "  frame world\n    pos 300 350\n    size 200 200\n    layout map hp vol 3 turn hp yUp\n    list rows\n    frame dot\n      mapAt score 4 edgeCircle\n      mapSize 3 4\n      at width < 900 at device phone hidden\n    end\n  end\n"
     "  frame keys\n    pos 0 600\n    size 200 40\n    layout row\n    frame ka\n      size 40 40\n      typeKey a A\n      text kt\n        content {typeKey}\n      end\n    end\n    frame kb\n      size 40 40\n      typeKey backspace\n    end\n  end\nend\n"};
 
 std::vector<std::string> linesOf(const std::string& text) {
@@ -173,7 +178,10 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
             return false;
         }
     }
-    mkui::animationBlocks(text);
+    std::string moved = text, shared = "color a #000000\n";
+    for (const mkui::AnimationBlock& b : mkui::animationBlocks(text)) mkui::copyAnimation(text, b.line, shared);
+    if (const std::vector<mkui::AnimationBlock> blocks = mkui::animationBlocks(text); !blocks.empty() && blocks[0].plain) mkui::setAnimation(moved, blocks[0]);
+    mkui::playLength(mkui::playSteps(doc, doc.animations));
     mkui::themeRefs(text, false);
 
     mkui::ValueModel vm;
@@ -191,6 +199,7 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
     if (random.chance(20)) ui.setReducedMotion(true);
     if (random.chance(20)) ui.setColorVision(static_cast<mkui::ColorVision>(random.below(4)), random.chance(50));
     if (random.chance(20)) ui.setHighContrast(true);
+    if (random.chance(20)) ui.setPreviewClock(screen, static_cast<f32>(random.below(30)) * 0.1f);
     const bool onPanel = random.chance(20);
     for (int f = 0; f < 8; ++f) {
         const mkui::Viewport view{0, 0, random.chance(20) ? 500.0f : 1280.0f, 720.0f};

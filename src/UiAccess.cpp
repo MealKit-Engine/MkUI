@@ -212,6 +212,14 @@ void System::Impl::stepFocus(Screen& s, int dir) {
         setPad(s, s.focus, x + (dir == 2 ? -0.05f : dir == 3 ? 0.05f : 0.0f), y + (dir == 0 ? -0.05f : dir == 1 ? 0.05f : 0.0f));
         return;
     }
+    if (w == WidgetKind::Sizer && dir >= 2) {
+        dragSizer(s, s.focus, std::max(widthGroup(s, s.doc.nodes[s.nodes[static_cast<size_t>(s.focus)].src].sizes).used + (dir == 2 ? -10.0f : 10.0f), 1.0f));
+        return;
+    }
+    if (dir >= 2 && s.nodes[static_cast<size_t>(s.focus)].fold) { // on a row of a tree, or on what folds it
+        const RNode& n = s.nodes[static_cast<size_t>(s.focus)];
+        if ((s.doc.nodes[n.src].folds || listOf(s, s.focus) == n.parent) && toggleFold(s, s.focus, dir == 2 ? 1 : 0)) return;
+    }
     const i32 next = neighbor(s, s.focus, dir);
     if (next >= 0) {
         s.focus = next;

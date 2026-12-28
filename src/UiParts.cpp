@@ -257,7 +257,26 @@ void appendValue(std::string& out, const Value& v, std::string_view spec, const 
     binder.format(v, out);
 }
 
+void quadBounds(const Quad& q, f32 out[4]) {
+    const f32 margin = (q.flags & kQuadKinds) == kQuadShadow ? q.softness * 2.0f + 1.0f : 1.0f;
+    const f32 h = q.rect[3] * 0.5f + margin, w = q.rect[2] * 0.5f + margin + std::fabs(quadShear(q.flags)) * h;
+    const f32 co = std::fabs(std::cos(q.rotation)), si = std::fabs(std::sin(q.rotation));
+    const f32 reach[2] = {co * w + si * h, si * w + co * h};
+    for (int i = 0; i < 2; ++i) {
+        const f32 middle = q.rect[i] + q.rect[2 + i] * 0.5f;
+        out[i] = std::max(middle - reach[i], q.clip[i]), out[2 + i] = std::min(middle + reach[i], q.clip[2 + i]);
+    }
+}
+
 void bend(Quad& q, const f32 m[4], f32 px, f32 py) {
+    if ((q.flags & kQuadKinds) == kQuadLayer) { // stays upright: the box around where it goes
+        const f32 cx = q.rect[0] + q.rect[2] * 0.5f - px, cy = q.rect[1] + q.rect[3] * 0.5f - py;
+        const f32 w = std::fabs(m[0]) * q.rect[2] + std::fabs(m[2]) * q.rect[3], h = std::fabs(m[1]) * q.rect[2] + std::fabs(m[3]) * q.rect[3];
+        q.rect[0] = px + m[0] * cx + m[2] * cy - w * 0.5f, q.rect[1] = py + m[1] * cx + m[3] * cy - h * 0.5f;
+        q.rect[2] = w, q.rect[3] = h;
+        q.softness *= std::sqrt(std::fabs(m[0] * m[3] - m[1] * m[2]));
+        return;
+    }
     const f32 cx = q.rect[0] + q.rect[2] * 0.5f - px, cy = q.rect[1] + q.rect[3] * 0.5f - py;
     const f32 co = std::cos(q.rotation), si = std::sin(q.rotation), slant = quadShear(q.flags);
     const f32 ax = m[0] * co + m[2] * si, ay = m[1] * co + m[3] * si; // where its own x axis goes, and its y axis
@@ -335,6 +354,7 @@ void applyAnimation(Look& v, const Animation& a, f32 t, const Theme& theme) {
         case AnimProp::Skew: v.lean = std::clamp(number, -80.0f, 80.0f); break;
         case AnimProp::TiltX: v.tilt[0] = number; break;
         case AnimProp::TiltY: v.tilt[1] = number; break;
+        case AnimProp::Blur: v.layerBlur = std::max(number, 0.0f); break;
         }
     }
 }
@@ -381,7 +401,7 @@ Look lookOf(const Visual& v) {
     l.inner = &v.innerShadows;
     l.side = v.strokeSide;
     std::memcpy(l.dash, v.dash, sizeof(l.dash));
-    l.dashSpeed = v.dashSpeed, l.blur = v.backdropBlur;
+    l.dashSpeed = v.dashSpeed, l.blur = v.backdropBlur, l.layerBlur = v.layerBlur;
     l.spin = v.turn, l.lean = v.lean;
     std::memcpy(l.zoom, v.zoom, sizeof(l.zoom));
     std::memcpy(l.shift, v.shift, sizeof(l.shift));
@@ -423,7 +443,7 @@ void lerpLook(Look& a, const Visual& b, f32 t, u32 mask) {
     if (mask & 64u) a.textColor = lerpColor(a.textColor, b.textColor.rgba, t);
     if (mask & 128u) a.tint = lerpColor(a.tint, b.tint.rgba, t);
     if ((mask & 8u) && t >= 0.5f) a.shadows = &b.shadows, a.inner = &b.innerShadows;
-    if (mask & 8u) a.blur += (b.backdropBlur - a.blur) * t;
+    if (mask & 8u) a.blur += (b.backdropBlur - a.blur) * t, a.layerBlur += (b.layerBlur - a.layerBlur) * t;
     if (mask & 256u) {
         a.spin += (b.turn - a.spin) * t, a.lean += (b.lean - a.lean) * t;
         for (int i = 0; i < 2; ++i) a.zoom[i] += (b.zoom[i] - a.zoom[i]) * t, a.shift[i] += (b.shift[i] - a.shift[i]) * t, a.tilt[i] += (b.tilt[i] - a.tilt[i]) * t;

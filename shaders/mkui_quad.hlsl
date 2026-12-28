@@ -3,9 +3,10 @@
 // Blend: premultiplied alpha (One, OneMinusSrcAlpha). Quads with flags bit 3 (kQuadInvert, "blend invert") want another color blend,
 // (OneMinusDstColor, OneMinusSrcColor): draw each run of them by itself. So do flags bits 16-17: 1 add (One, One), 2 multiply
 // (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One). Kind 5 (kQuadBackdrop) is drawn as nothing here: blur the target's
-// pixels in its box yourself, or leave it. Colors are sRGB bytes used as is (write to a non-sRGB view).
+// pixels in its box yourself, or leave it. Kind 6 (kQuadLayer) too: it only comes when Host::drawsLayers says yes. Colors are sRGB bytes used as is (write to a non-sRGB view).
 // Compile: dxc -T vs_6_0 -E VSMain / -T ps_6_0 -E PSMain (add -spirv for Vulkan; bindings below carry [[vk::binding]]).
-// The host binds the Quad array, the two atlases (mkui::AtlasKind, kAtlasSize square) and a linear clamp sampler.
+// The host binds the Quad array, the two atlases (mkui::AtlasKind, kAtlasSize square) and a linear clamp sampler. A host with more pages an
+// atlas (Host::atlasPages) compiles with MKUI_ATLAS_PAGES=1 and binds texture arrays: the page is the whole part of a quad's u.
 
 struct Quad // 112 bytes
 {
@@ -17,7 +18,7 @@ struct Quad // 112 bytes
     uint color0;     // fill (gradient start), RGBA8 straight alpha
     uint color1;     // gradient end / image brightness
     uint strokeColor;
-    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur), 3 invert, 4-5 fill (0 solid, 1 linear, 2 radial),
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur, 6 layer), 3 invert, 4-5 fill (0 solid, 1 linear, 2 radial),
                      // 6-15 mask, 16-17 blend, 18-31 horizontal shear (signed, 1/2500; x -= shear * y before rotation)
     float strokeWidth;
     float rotation;  // radians (around the box center)
@@ -32,9 +33,25 @@ cbuffer Frame : register(b0)
     uint pad;
 };
 [[vk::binding(1)]] StructuredBuffer<Quad> quads : register(t0);
+#if MKUI_ATLAS_PAGES
+[[vk::binding(2)]] Texture2DArray<float> glyphAtlas : register(t1);
+[[vk::binding(3)]] Texture2DArray<float4> imageAtlas : register(t2);
+#else
 [[vk::binding(2)]] Texture2D<float> glyphAtlas : register(t1);    // R8 SDF
 [[vk::binding(3)]] Texture2D<float4> imageAtlas : register(t2);   // RGBA8
+#endif
 [[vk::binding(4)]] SamplerState linearClamp : register(s0);
+
+// Where in its atlas a point of the quad's box (0..1) is, never past the box: the margin around it would reach into the next picture
+#if MKUI_ATLAS_PAGES
+float3 atlasAt(Quad q, float2 box01)
+{
+    float page = floor((q.uv.x + q.uv.z) * 0.5);
+    return float3(lerp(q.uv.xy, q.uv.zw, saturate(box01)) - float2(page, 0.0), page);
+}
+#else
+float2 atlasAt(Quad q, float2 box01) { return lerp(q.uv.xy, q.uv.zw, saturate(box01)); }
+#endif
 
 struct VSOutput
 {
@@ -146,8 +163,7 @@ float maskCoverage(uint flags, float2 screen, float soft)
         }
         else if (kind == 2)
         {
-            float2 uv = lerp(m.uv.xy, m.uv.zw, saturate((p + half) / max(m.rect.zw, 1e-3)));
-            a *= imageAtlas.SampleLevel(linearClamp, uv, 0).a;
+            a *= imageAtlas.SampleLevel(linearClamp, atlasAt(m, (p + half) / max(m.rect.zw, 1e-3)), 0).a;
         }
     }
     return a;
@@ -159,7 +175,7 @@ float4 shade(VSOutput input, float2 screen, float soft)
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
     uint kind = q.flags & 0x7;
-    if (kind == 4 || kind == 5) discard; // a mask, a backdrop blur
+    if (kind >= 4) discard; // a mask, a backdrop blur, a layer
     float masked = maskCoverage(q.flags, screen, soft);
     float2 half = q.rect.zw * 0.5;
     float2 box01 = (input.local + half) / max(q.rect.zw, 1e-3);
@@ -175,8 +191,7 @@ float4 shade(VSOutput input, float2 screen, float soft)
     }
     if (kind == 2) // text (SDF, 0.5 = edge)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01)); // the margin around the box would reach into the next glyph
-        float s = glyphAtlas.SampleLevel(linearClamp, uv, 0);
+        float s = glyphAtlas.SampleLevel(linearClamp, atlasAt(q, box01), 0);
         float inside = (s - 0.5) * q.sdfScale / soft; // screen px inside the edge
         float a = saturate(inside + 0.5);
         float4 c = unpack(q.color0);
@@ -197,14 +212,13 @@ float4 shade(VSOutput input, float2 screen, float soft)
     float4 fill;
     if (kind == 1) // image (multiplied by color)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01));
         float4 tint = unpack(q.color0);
         if (((q.flags >> 4) & 0x3) == 1) // linear: the tint runs from color0 to strokeColor (gradientField)
         {
             float2 a = q.gradient.xy, ab = q.gradient.zw - q.gradient.xy;
             tint = lerp(tint, unpack(q.strokeColor), saturate(dot(box01 - a, ab) / max(dot(ab, ab), 1e-6)));
         }
-        fill = imageAtlas.SampleLevel(linearClamp, uv, 0) * tint;
+        fill = imageAtlas.SampleLevel(linearClamp, atlasAt(q, box01), 0) * tint;
         float4 bright = unpack(q.color1); // brightness: toward white or black by its alpha
         fill.rgb = lerp(fill.rgb, bright.rgb, bright.a);
     }

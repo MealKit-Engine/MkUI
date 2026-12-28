@@ -17,6 +17,13 @@ bool System::Impl::resolve(Screen& s, const RNode& n, const std::string& path, V
             v.data = &m.state;
             return true;
         }
+    if (n.fold && (path == "row.folded" || path == "row.parent")) { // of a "foldBy" list
+        const bool parent = path == "row.parent";
+        rowFacts[parent] = parent ? n.fold != static_cast<u8>(Fold::Leaf) : n.fold == static_cast<u8>(Fold::Closed);
+        v = {};
+        v.kind = ValueKind::Bool, v.size = 1, v.data = &rowFacts[parent];
+        return true;
+    }
     return false;
 }
 
@@ -482,8 +489,24 @@ void System::Impl::makeRows(Screen& s, const RNode& n, const Node& d, const Valu
         });
     // The rows, each with the first template that fits it
     u32 lastGroup = 0xFFFFFFFFu;
+    f64 away = 1e300, depth = 0; // rows deeper than this are folded away; how deep this one is
+    bool last = false;           // the last row put out can still turn out to have rows of its own
+    f64 lastDepth = 0;
     for (const RowPick& pick : picks) {
         probe.item = itemOf(list, pick.index);
+        if (!w.foldField.empty()) {
+            Value v;
+            depth = resolve(s, probe, w.foldField, v) ? numberOf(v) : (missingField(s, w.foldField), 0.0);
+            if (last && depth > lastDepth) {
+                RowView& parent = out.back();
+                const bool closed = w.foldClosed != (std::find(s.folded.begin(), s.folded.end(), Screen::Folded{n.src, n.listIndex, foldKey(parent)}) != s.folded.end());
+                parent.fold = closed ? Fold::Closed : Fold::Open;
+                if (closed) away = lastDepth;
+            }
+            last = false;
+            if (depth > away) continue;
+            away = 1e300;
+        }
         if (header && !w.group.empty() && pick.group != lastGroup) out.push_back({pick.index, header, keyWith(keyWith(n.rowKey, 3), groupsSeen[pick.group])});
         lastGroup = pick.group;
         u32 fits = 0;
@@ -501,13 +524,14 @@ void System::Impl::makeRows(Screen& s, const RNode& n, const Node& d, const Valu
             readLower(s, probe, w.rowKey, hay);
             key = keyWith(keyWith(n.rowKey, 5), std::hash<std::string>{}(hay));
         }
-        out.push_back({pick.index, fits, key});
+        out.push_back({pick.index, fits, key, w.foldField.empty() ? Fold::None : Fold::Leaf});
+        last = !w.foldField.empty(), lastDepth = depth;
     }
     probe.item = {};
     if (picks.empty() && empty) out.push_back({RowView::kNoItem, empty, 0});
 }
 
-void System::Impl::buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex, u64 rowKey, i32 rowPlace) {
+void System::Impl::buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item, i32 listIndex, u64 rowKey, i32 rowPlace, u8 fold) {
     const u32 index = static_cast<u32>(s.nodes.size());
     RNode r;
     r.src = docIndex;
@@ -516,6 +540,7 @@ void System::Impl::buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item,
     r.listIndex = listIndex;
     r.rowKey = rowKey;
     r.place = rowPlace;
+    r.fold = fold;
     s.nodes.push_back(r);
     const Node& d = s.doc.nodes[docIndex];
     if (s.isTip[docIndex]) {
@@ -553,15 +578,36 @@ void System::Impl::buildSubtree(Screen& s, u32 docIndex, i32 parent, Model item,
             for (u32 k = first; k < last; ++k) {
                 const RowView row = s.rows[rowsAt + k]; // a copy: lists inside it add theirs
                 const bool none = row.index == RowView::kNoItem;
-                buildSubtree(s, row.src, static_cast<i32>(index), none ? item : itemOf(list, row.index), none ? listIndex : static_cast<i32>(row.index), row.key, static_cast<i32>(k));
+                buildSubtree(s, row.src, static_cast<i32>(index), none ? item : itemOf(list, row.index), none ? listIndex : static_cast<i32>(row.index), row.key, static_cast<i32>(k), static_cast<u8>(row.fold));
             }
         else if (templ < d.end && list.elementKind == ValueKind::Struct)
             for (u32 k = first; k < last; ++k)
                 buildSubtree(s, templ, static_cast<i32>(index), itemOf(list, k), static_cast<i32>(k), rowKeyIn(s.nodes[index], k), static_cast<i32>(k));
     } else {
-        for (u32 c = docIndex + 1; c < d.end; c = s.doc.nodes[c].end) buildSubtree(s, c, static_cast<i32>(index), item, listIndex, rowKey, rowPlace);
+        for (u32 c = docIndex + 1; c < d.end; c = s.doc.nodes[c].end) buildSubtree(s, c, static_cast<i32>(index), item, listIndex, rowKey, rowPlace, fold);
     }
     s.nodes[index].end = static_cast<u32>(s.nodes.size());
+}
+
+i32 System::Impl::listOf(const Screen& s, i32 index) {
+    for (i32 a = s.nodes[static_cast<size_t>(index)].parent; a >= 0; a = s.nodes[static_cast<size_t>(a)].parent)
+        if (s.doc.nodes[s.nodes[static_cast<size_t>(a)].src].widget == WidgetKind::List) return a;
+    return -1;
+}
+
+// Folds the rows below a node's row away or shows them again. want: 0 shows, 1 folds, -1 the other of the two. false: it changes nothing
+bool System::Impl::toggleFold(Screen& s, i32 index, int want) {
+    const RNode& n = s.nodes[static_cast<size_t>(index)];
+    if (n.fold != static_cast<u8>(Fold::Open) && n.fold != static_cast<u8>(Fold::Closed)) return false;
+    if (want >= 0 && (n.fold == static_cast<u8>(Fold::Closed)) == (want == 1)) return false;
+    const i32 list = listOf(s, index);
+    if (list < 0 || n.place < 0) return false;
+    const RNode& ln = s.nodes[static_cast<size_t>(list)];
+    if (static_cast<u32>(n.place) >= ln.rowsCount) return false;
+    const Screen::Folded row{ln.src, ln.listIndex, foldKey(s.rows[ln.rowsAt + static_cast<u32>(n.place)])};
+    if (const auto at = std::find(s.folded.begin(), s.folded.end(), row); at != s.folded.end()) s.folded.erase(at);
+    else s.folded.push_back(row);
+    return true; // the next look at the lists makes the rows anew
 }
 
 // Keeps the quads of a row that went away: its data may be gone, so it can't be drawn again
@@ -608,13 +654,17 @@ void System::Impl::emitLeaving(Screen& s, i32 index, const f32 clip[4], f32 opac
             q.flags &= ~(kMaxMasks << kQuadMaskShift);
             numbers[i + 1] = addMask(q, around, index);
         }
+        u32 inside = 0; // a layer fades as a whole
         for (Quad q : l.quads) {
             q.rect[0] += dx, q.rect[1] += dy;
+            const bool layer = (q.flags & kQuadKinds) == kQuadLayer;
+            if (layer && (q.flags & kQuadLayerEnd)) --inside;
             for (int i = 0; i < 4; ++i) q.clip[i] = i < 2 ? std::max(q.clip[i] + (i ? y : x), clip[i]) : std::min(q.clip[i] + (i == 3 ? y : x), clip[i]);
-            const f32 left = (1.0f - t) * opacity;
+            const f32 left = inside ? 1.0f : (1.0f - t) * opacity;
             q.color0 = withAlpha(q.color0, left), q.color1 = withAlpha(q.color1, left), q.strokeColor = withAlpha(q.strokeColor, left);
             q.flags = (q.flags & ~(kMaxMasks << kQuadMaskShift)) | (numbers[quadMask(q.flags)] << kQuadMaskShift);
             quads.push_back(q);
+            if (layer && !(q.flags & kQuadLayerEnd)) ++inside;
         }
     }
     quadBoxes.resize(quads.size(), static_cast<u32>(index));

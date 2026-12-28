@@ -62,7 +62,9 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `<action:confirm>` in a text | The key or button bound to that action on the device used last (`Host::actionInputs`; `mkui::bindingInputs` picks it out of a binding). Drawn as a keycap, or as the theme's `prompt <input> <picture or text>` (`prompt pad.A ui/prompts/a.png`) |
 | `safeArea`, `bleed` | The children stay out of `Viewport::safe` (notch, system bars) and `System::setSafeMargin` (TV edges); a `bleed` child goes to the edges all the same |
 | `at portrait\|landscape\|ultrawide\|aspect <op> <n> <property line>` | The line applies while the screen has that shape (width / height; portrait below 1, ultrawide from 2.3). On the board, `at portrait size 1080 1920` changes the reference size |
-| `virtual` | On a `list` in a `scroll` area: only the rows in view are made. Rows must have one size |
+| `at width\|height <op> <n>`, `at dpi <op> <n>`, `at device desktop\|phone\|tablet\|handheld\|tv\|headset` | The same by how large the screen is in the hand (`width` and `height` are pixels at 96 dpi, so 1080 pixels at 480 dpi are 216), how fine it is, and what it is (`Viewport::dpi`, `Viewport::device`). Several in a row must all hold: `at device phone at portrait gap 8` |
+| `aspectRatio <w> [<h>]` | Keeps the box in that shape: the height follows the width, with `size hug <h>` the width the height, and with `size fill fill` it is the largest that fits |
+| `virtual` | On a `list` in a `scroll` area: only the rows in view are made. In a column rows may have different heights (`hug`, `rowFor` templates): one is measured when it first comes into view, and what is on the screen stays where it is |
 | `tooltip <frame> [key or text]` | Shows that frame beside the node after 0.4 s under the pointer or the focus; `{tooltip}` in it is the text |
 | `drag <group> [field]`, `drop <group> <action>` | Carries a node to a `drop` node of the group (mouse, touch, gamepad). The action has `dragNode`, `dragIndex` and `dragScreen`. Looks: `on dragged`, `on drop` |
 | `sweep <0..1>`, `sweepField <field> [range a b]`, `sweepFrom <degrees> [back]` | How much of the node's shape or picture is drawn around its center: cooldowns, progress rings |
@@ -82,7 +84,8 @@ The host sends editing keys as `FrameInput::textKeys`. A number field works too:
 | `inputAction <action>` | Fired each time typing changes the text (the action of `textInput` comes on Enter) |
 
 **Scrolling and touch.** Let go of a moving finger and the area goes on by itself. The thumb of a scroll bar can be dragged, and
-pressing the bar beside it goes a page further. The wheel moves the area around one that is at its end. `System::scrollTo` brings a node into view.
+pressing the bar beside it goes a page further. More fingers at once (`FrameInput::fingers`) each press a button or drag a slider of their own;
+`System::wantsFinger` tells the game which of them to leave alone. The wheel moves the area around one that is at its end. `System::scrollTo` brings a node into view.
 
 | Lines | What they do |
 |---|---|
@@ -159,7 +162,13 @@ Speaking is the game's part: MkUI gives the sentences (`Locale` has the words ar
 | `pageField <field>` on a scroll area | The page it is on, both ways (with `scrollSnap pages`: a carousel) |
 | `layout radial <radius> [<start> <sweep>]`, `radialPick` | Children in a circle; the pointer or `FrameInput::stickX/Y` picks by direction |
 | `sameWidth <group>` | As wide as the widest of the group: the columns of a table |
+| `resizes <group> [<min> <max> [<field>]]` | A line to drag beside a heading: sets the width of that `sameWidth` group (left and right with the focus on it, a double click goes back to the widest). The field keeps the width |
 | `indent <field> <units>` | The left edge moves in by the field: the rows of a tree (a flat list with each row's depth) |
+| `foldBy <depth field> [closed]` on the list, `folds` on a node of the row | Rows that lie deeper than the one before them fold away under it when `folds` is pressed. `{row.folded}` and `{row.parent}` tell how a row stands. With `rowKey` a row stays folded when the array changes |
+| `layout map <x> <y> <units> [turn <degrees>] [yUp]` | A minimap: the world point x, y in the middle, a unit of the world that many units large, turned. Fields or numbers |
+| `mapAt <x> <y> [edge\|edgeCircle]`, `mapSize <w> <h>` | Where a child of the map lies in the world. `edge` holds it at the border when it is out of view; `mapSize` gives its size in the world and turns it with the map (the ground's picture) |
+| `focusGroup` | The directions stay among the widgets in it while there is one that way, coming back goes to the one that had the focus last, and Tab passes it as one stop |
+| `slot <name>` in a component, `into <name>` on a child of `use` | More than one place for children: a head, a body, buttons. A child without `into` goes to the plain `slot` |
 | `typeKey <text\|space\|backspace\|enter\|left\|right\|shift\|close> [with shift]` | A key of an on-screen keyboard; `{typeKey}` in it is the letter it types now |
 | `fillHsv <h> <s> <v>` | A color from fields or numbers (0 to 360, 0 to 1, 0 to 1) |
 
@@ -176,7 +185,8 @@ Speaking is the game's part: MkUI gives the sentences (`Locale` has the words ar
 | `innerShadow <dx> <dy> <blur> <spread> <color>`, `glow <size> <color>` | Shadow inside the edge; a glow around it |
 | `shadow` and `glow` on a text | Behind its letters. They reach as far as the glyph atlas knows the edge: about 0.15 of the font size |
 | `fit fill\|contain\|cover`, `tile [<w> <h>]`, `tileSpeed <x> <y>` | How a picture fills its box; repeated, and scrolling by itself |
-| `backdropBlur <radius>` | Blurs what is behind the box, in a renderer that draws `kQuadBackdrop` |
+| `backdropBlur <radius>` | Blurs what is behind the box (glass), in a renderer that draws `kQuadBackdrop` |
+| `blur <radius>` | Blurs the node with everything in it. Works in `on <state>` and `when` lines, `transition` and `animate`. It is drawn as a layer of its own (`Host::drawsLayers`); at 0 it costs nothing |
 
 **Transforms.** They move the node with everything in it about its `pivot <x> <y>` (0 to 1, the middle by default) and leave the layout as it is.
 All but `pivot` work in `on <state>` lines and blend with `transition transform <seconds>`: `on hover zoom 1.05`.
@@ -223,6 +233,7 @@ aren't put together. A text input shows right-to-left text in its order too; its
 | in `animate`: `delay <seconds>`, `loop loop\|pingpong <times>` | Waits first; stops after that many times |
 | in `animate`: `event <seconds> <action>`, `onEnd <action>` | Actions fired on the way (sounds) and when it is over |
 | in `animate`: `path <x0> <y0> <x1> <y1> ... [turn]` | Moves along a smooth line through the points at an even speed; `turn` also turns the node |
+| `animate` in `ui/theme.ui` | Every screen can `play` it; one of the same name in the screen comes first |
 | `playDelay <seconds> [<more>]` | Waits before the animation and the show look, `<more>` longer for each row or sibling before it |
 | `moveTransition <seconds> [easing]` | Glides when the layout puts the node elsewhere in its parent |
 | `countUp <seconds>` | Numbers in a text run to their new value |
@@ -253,8 +264,11 @@ Two ways (`mkui/Draw.h`):
   `blend invert` is bit 3 of the flags: draw each run of such quads with the color blend OneMinusDstColor / OneMinusSrcColor.
   Bits 16-17 are the other blends: 1 add (One, One), 2 multiply (DstColor, OneMinusSrcAlpha), 3 screen (OneMinusDstColor, One).
   A quad of kind 5 (`kQuadBackdrop`) asks for the pixels behind it blurred by `softness`; the shader draws nothing for it.
+  With `Host::drawsLayers`, the quads between a `kQuadLayer` and its `kQuadLayerEnd` go into an empty layer, which is blurred by `softness` and
+  drawn over the rest (`blur`). With `Host::atlasPages` above 1 the atlases may have several pages: a texture array, the page in the whole part of `u`.
   A glyph quad with `kQuadLinear` goes from `color0` to `color1` (`textFill`).
-  A renderer that knows none of these draws the quads normally, in one color, and leaves the blur out.
+  A renderer that knows none of these draws the quads normally, in one color, and leaves the blur out. Letters over 64 pixels are baked larger, so
+  that they stay sharp.
 - **Triangles** for any 2D renderer: `mkui::tessellate(ui.render(), list)` gives vertices (position, atlas uv, straight-alpha
   RGBA8), u32 indices and commands per texture (none, glyph SDF atlas, image atlas) and clip rect. Blend SrcAlpha /
   OneMinusSrcAlpha; for glyph commands take alpha = smoothstep around 0.5 of the atlas value (or an alpha test at 0.5).
@@ -304,7 +318,8 @@ Engines with their own reflection implement `mkui::Binder` instead (MealKit bind
 
 `mkui/Source.h` edits `.ui` text while keeping comments and order (what an editor uses).
 
-`mkui/AnimationSource.h` does the same for `animate` blocks.
+`mkui/AnimationSource.h` does the same for `animate` blocks (`copyAnimation` shares one through the theme); `playSteps` (`mkui/Document.h`) lists what moves
+when a screen opens, and when.
 
 `mkui/Raster.h` draws the quads on the CPU with the math of the reference shader, the same picture on every PC, and `mkui/Check.h` uses it
 to measure text size and contrast and to compare a screen with an earlier picture. For tools, not for games.
@@ -345,12 +360,16 @@ files the game reads as they are.
   costs: nodes, quads and CPU time.
   The first row above the picture picks the resolution, the game language and the value set, and turns **Interact** on. The second (hidden while it is on) shows the selected button, toggle, slider or input (or the one around the selected node) in its Hover,
   Pressed, Focus, Disabled or On state without touching it.
-  The resolution list has an ultrawide screen and phones with a notch; what they cover is tinted red (**View > Show covered edges**). A drag
+  The resolution list has an ultrawide screen, a tablet, a television and phones with a notch (with the `dpi` and `device` that `at` lines ask for); what they cover is tinted red (**View > Show covered edges**). A drag
   or resize changes the `at` line that is active on the chosen screen. **View > Gamepad prompts** shows `<action:name>` as on a gamepad;
   the bindings come from `assets/input.bindings`.
 - **Timeline** (beside Problems) edits `animate` blocks of the screen: a track per property, keys that are dragged, added with a double
   click and removed with Delete, their value and easing in the row above. Dragging the time line shows that moment on the selected node, the
   play button plays it. Blocks with `$number` values are edited in **Source**, and so is an animation's name.
+  Under the settings are the animation's `delay`, its `onEnd` action and its `path`, whose points are dragged in the preview (a double click on
+  the line adds one); actions sent on the way (`event`) have a track of their own. **Whole screen** puts every node that plays something when
+  the screen opens under the other, on one time line: a bar is dragged to let its node wait (`playDelay`), and the selected one shows its keys.
+  An animation moves to the theme with one button, where every screen can play it, and one of the theme is copied into the screen to change it there alone.
   The easing lists end in a **curve** with two handles to drag, which writes `bezier(...)`, and a dot that shows how it feels.
 - **Pen** (P over the preview) draws a `shape path`: a click makes a corner, a drag a curve, the first point closes it and Enter leaves it open.
   On a selected path it moves points and handles (Alt breaks a round point), a click on the outline adds a point, Delete takes one away
@@ -425,8 +444,7 @@ MkUI --image-check --approve --project <project folder>   # what the screens loo
 `--image-check` writes changed pictures and their differences to `<project>/build/ui-check` (`--out <folder>`). A view without an approved
 picture is listed and doesn't fail.
 
-The preview is close to the engine's SDF look but not the same (a fixed glyph edge, shadows within a few percent). `backdropBlur` isn't
-shown: the engine doesn't draw it yet either. MkEditor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
+The preview is close to the engine's SDF look but not the same (a fixed glyph edge, shadows within a few percent). MkEditor lists the program in its **Tools** menu when `MkUI` and `mealkit-tool.txt` (both in
 `build/<os>/bin`) are in `%LOCALAPPDATA%\MealKit\tools\ui\`, or with `--tool-path build/<os>/bin`. `-DMKUI_BUILD_TOOL=OFF` skips it.
 
 

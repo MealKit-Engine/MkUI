@@ -110,7 +110,7 @@ struct Refs {
         const std::string& key = l.words[i].text;
         if (key == "style") styles(l, i + 1, line);
         else if (key == "on" || key == "set") property(l, i + 2, line);
-        else if (key == "at") property(l, i + (isWord(l, i + 1, "aspect") ? 4 : 2), line);
+        else if (key == "at") property(l, i + (isWord(l, i + 1, "portrait") || isWord(l, i + 1, "landscape") || isWord(l, i + 1, "ultrawide") ? 2 : isWord(l, i + 1, "device") ? 3 : 4), line);
         else if (key == "when") {
             const bool compares = i + 2 < l.words.size() && l.words[i + 2].text.find_first_of("=<>") != std::string::npos;
             property(l, i + (compares ? 4 : 2), line);
