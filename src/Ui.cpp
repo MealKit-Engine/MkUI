@@ -771,7 +771,7 @@ const std::vector<Quad>& System::render() {
             const Model keep = s->vm;
             s->vm = w.vm;
             const f32 bw = std::max(1.0f, s->doc.boardW), bh = std::max(1.0f, s->doc.boardH);
-            const f32 k = std::min(viewW / 1920.0f, viewH / 1080.0f) * m->uiScale // scale relative to the reference screen
+            const f32 k = std::min(viewW / (inPart ? 960.0f : 1920.0f), viewH / 1080.0f) * m->uiScale // (a part of the display shows the world as large as its height) scale relative to the reference screen
                           * (tag.fullSizeAt > 0.0f && w.depth > 1e-4f ? std::clamp(tag.fullSizeAt / w.depth, tag.minScale, std::max(tag.minScale, tag.maxScale)) : 1.0f);
             if (s->rebuild || !m->rebind(*s)) m->rebuild(*s);
             s->scale = k;
