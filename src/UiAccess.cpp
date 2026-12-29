@@ -90,6 +90,12 @@ AccessNode System::Impl::accessOf(Screen& s, i32 index) {
         if (!d.widthRatioField.empty()) share(d.widthRatioField, d.widthRatioRange);
         else if (!d.sweepField.empty()) share(d.sweepField, d.sweepRange);
     }
+    if (!d.value.empty() && !a.secret) {
+        a.value.clear();
+        std::string text;
+        expandText(s, index, host.text(d.value), text);
+        appendPlainText(a.value, text);
+    }
     if (n.place >= 0) { // the row, not what is in it
         const i32 list = n.parent;
         if (list >= 0 && s.doc.nodes[s.nodes[static_cast<size_t>(list)].src].widget == WidgetKind::List) {
@@ -146,7 +152,21 @@ std::string System::Impl::spoken(const AccessNode& a) const {
     return out;
 }
 
-// What to say this frame: where the focus went, the new value there, and "live" nodes that changed
+// The first heading that shows ("role heading"), else the label of the board
+std::string System::Impl::headingOf(Screen& s) {
+    std::string out;
+    for (size_t i = 0; i < s.nodes.size(); ++i) {
+        const Node& d = s.doc.nodes[s.nodes[i].src];
+        if (d.role != AccessRole::Heading && !(i == 0 && !d.label.empty())) continue;
+        if (!s.nodes[i].visible) continue;
+        if (!d.label.empty()) expandText(s, static_cast<i32>(i), host.text(d.label), out);
+        else textsIn(s, static_cast<i32>(i), out);
+        if (!out.empty()) break;
+    }
+    return out;
+}
+
+// What to say this frame: the screen that came on top, where the focus went, the new value there, and "live" nodes that changed
 void System::Impl::announce() {
     order.clear();
     for (Screen& s : screens)
@@ -157,6 +177,16 @@ void System::Impl::announce() {
     Screen* top = nullptr;
     for (Screen* s : order)
         if (!top && s->focus >= 0 && static_cast<size_t>(s->focus) < s->nodes.size()) top = s;
+    bool headed = false;
+    ScreenId titled = kNoScreen;
+    for (Screen* s : order) {
+        const std::string heading = headingOf(*s);
+        if (heading.empty()) continue;
+        titled = s->id;
+        if (titled != saidScreen) announcements.push_back({heading, true}), headed = true;
+        break;
+    }
+    saidScreen = titled;
     if (top) {
         const i32 at = top->focus;
         AccessNode a = accessOf(*top, at);
@@ -164,7 +194,7 @@ void System::Impl::announce() {
             for (i32 p = top->nodes[static_cast<size_t>(at)].parent; p >= 0 && a.row < 0; p = top->nodes[static_cast<size_t>(p)].parent)
                 if (const AccessNode row = accessOf(*top, p); row.row >= 0) a.row = row.row, a.rows = row.rows;
         const std::string now = a.value + (a.checked ? "1" : "0");
-        if (!(saidAt == keyOf(*top, at))) announcements.push_back({spoken(a), true});
+        if (!(saidAt == keyOf(*top, at))) announcements.push_back({spoken(a), !headed}); // after the heading
         else if (now != saidValue && !typesIn(*top, at)) {
             announcements.push_back({!a.value.empty() ? a.value : !a.checkable ? std::string() : a.role == AccessRole::Toggle ? (a.checked ? locale.on : locale.off) : a.checked ? locale.chosen : std::string(), true});
             if (announcements.back().text.empty()) announcements.pop_back();
@@ -189,6 +219,8 @@ void System::Impl::announce() {
                 if (!text.empty()) announcements.push_back({text, d.liveNow});
             }
         }
+    announcements.insert(announcements.end(), told.begin(), told.end());
+    told.clear();
 }
 
 void System::Impl::stepFocus(Screen& s, int dir) {

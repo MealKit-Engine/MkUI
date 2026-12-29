@@ -672,6 +672,8 @@ struct System::Impl {
     std::vector<Announcement> announcements;
     NodeKey saidAt;        // the focused node that was said last, and what for
     std::string saidValue;
+    ScreenId saidScreen = kNoScreen;  // whose heading was said last
+    std::vector<Announcement> told;   // System::say since the last update
     Locale locale;     // System::setLocale
     // Making a list's rows
     RNode probe;       // looks fields up in a row that has no node yet
@@ -1107,6 +1109,7 @@ struct System::Impl {
     }
     std::string spoken(const AccessNode& a) const;
     void announce();
+    std::string headingOf(Screen& s);
     static bool typesIn(const Screen& s, i32 at) { return s.editing == at; } // the reader's own key echo says the letters
     void stepFocus(Screen& s, int dir);
 

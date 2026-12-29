@@ -299,10 +299,13 @@ public:
     // How color-blind eyes see the screens (to try them), or with assist colors such eyes can tell apart. Pictures keep their own colors
     void setColorVision(ColorVision vision, bool assist = false);
 
-    // A screen reader: with setScreenReader update() fills announcements() with what to say (the focus, new values, "live" nodes), for a speech
+    // A screen reader: with setScreenReader update() fills announcements() with what to say (the heading of the screen on top when that is another
+    // one, the focus, new values, "live" nodes, what say() was given), for a speech
     // engine. accessTree is the whole screen, for a platform's accessibility interface; perform does what it asks for
     void setScreenReader(bool on);
     const std::vector<Announcement>& announcements() const;
+    // Something no node shows, or not for long ("Mina joined"): in the next update's announcements. now: cuts off what is being said
+    void say(const std::string& text, bool now = false);
     std::vector<AccessNode> accessTree(ScreenId screen);
     std::string spoken(const AccessNode& node) const; // "Sound, switch, on"
     bool perform(ScreenId screen, u32 accessId, AccessAction action, const std::string& text = {});

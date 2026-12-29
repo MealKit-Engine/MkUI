@@ -1134,7 +1134,12 @@ void System::setScreenReader(bool on) {
     m->reader = on;
     m->saidAt = {};
     for (Screen& s : m->screens) s.said.clear();
+    m->saidScreen = kNoScreen;
     m->announcements.clear();
+    m->told.clear();
+}
+void System::say(const std::string& text, bool now) {
+    if (m->reader && !text.empty() && m->told.size() < 64) m->told.push_back({text, now});
 }
 const std::vector<Announcement>& System::announcements() const { return m->announcements; }
 std::vector<AccessNode> System::accessTree(ScreenId screen) {

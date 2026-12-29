@@ -19,7 +19,7 @@ struct AccessNode {
     std::string name;  // of the node in the file
     std::string label; // "label", else the texts in it
     std::string hint;  // "hint", else its tooltip's text
-    std::string value; // of a slider, an input, a choice, a bar
+    std::string value; // "value", else of a slider, an input, a choice, a bar
     f32 x = 0, y = 0, w = 0, h = 0; // pixels
     bool focusable = false, focused = false, disabled = false;
     bool checkable = false, checked = false;
