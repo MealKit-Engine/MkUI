@@ -373,6 +373,7 @@ struct WorldDraw {
     Model vm;
     TagOptions options;
     f32 depth = 0; // clip w
+    u32 view = 0;  // setTagView
 };
 struct PanelCall {
     ScreenId screen;
@@ -568,6 +569,7 @@ struct System::Impl {
     f32 uiScale = 1.0f;
     std::vector<Action> actions;
     bool wantsMouse = false, wantsKeyboard = false;
+    u32 keyboardOf = 0; // bits of the players wantsKeyboard is about
     struct Drag { // a finger scrolling a scroll area (FrameInput::touch)
         ScreenId screen = kNoScreen;
         i32 node = -1;
@@ -697,6 +699,13 @@ struct System::Impl {
     f64 time = 0.0, nextReload = 0.0;
     f32 viewX = 0, viewY = 0, viewW = 1, viewH = 1;
     f32 viewProj[4][4] = {};
+    struct TagCamera { // split screen: the views after the first, or the first one's part
+        f32 viewProj[4][4] = {};
+        bool set = false, hasPart = false;
+        Viewport part;
+    };
+    std::vector<TagCamera> tagCameras; // by view, only with setCamera(view, ...)
+    u32 tagView = 0;
     std::vector<WorldDraw> world;
     FrameStats stats;
     u32 rebuildsNow = 0, shapedNow = 0; // counted since the last render ended

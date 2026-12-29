@@ -989,7 +989,7 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
             }
         }
         if (carry.active && carry.pad) carry.over = s.focus >= 0 && accepts(s, s.focus) ? keyOf(s, s.focus) : NodeKey{};
-        wantsKeyboard |= s.focus >= 0 && focusVisible;
+        if (s.focus >= 0 && focusVisible) wantsKeyboard = true, keyboardOf |= 1u << (static_cast<u32>(player) & 31u);
         break;
     }
 }

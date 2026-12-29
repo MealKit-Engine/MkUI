@@ -319,6 +319,7 @@ public:
     bool wantsMouse() const;
     bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
     bool wantsKeyboard() const;
+    bool wantsKeyboard(u32 player) const; // several players: this one moves the focus of a screen, the others play on
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited
     bool editingText(std::string& value, u32& maxLength) const;
@@ -327,6 +328,10 @@ public:
 
     // viewProj: row-major m[row][column], points are row vectors (p × M)
     void setCamera(const f32 viewProj[16]);
+    // Split screen, every frame between update and render: this view's camera and its part of the display (nullptr: all of it). Tags of drawAt belong to
+    // the view of the last setTagView (0 after update), are placed and sized in its part and end at its edge. Panels are the first view's
+    void setCamera(u32 view, const f32 viewProj[16], const Viewport* part);
+    void setTagView(u32 view);
     void drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, bool clampToEdges = false);
     // Tags are drawn from far to near. One that has "local distance 0", "local onEdge false" or "local edgeAngle 0" above its board gets the
     // distance, whether it was clamped, and the way to its point then (degrees clockwise from up) in them

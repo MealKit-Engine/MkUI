@@ -189,6 +189,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
     actingPlayer = 0;
     actions.clear();
     wantsMouse = wantsKeyboard = false;
+    keyboardOf = 0;
     time += dt;
     if (time >= nextReload) {
         nextReload = time + kReloadSeconds;
@@ -313,6 +314,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
     if (typing) {
         if (in.typing) editText(*typing, in);
         wantsKeyboard = true;
+        keyboardOf |= 1u; // it is the first player's keyboard
     }
     // Keyboard/gamepad: the topmost screen with a focusable widget that listens to the player
     holds.resize(std::max<size_t>(holds.size(), count));
@@ -626,6 +628,8 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
         if (next.vm.data) bind(m->toastScreen, next.vm);
     }
     m->world.clear();
+    m->tagView = 0;
+    m->tagCameras.clear();
     m->panelCalls.clear();
     for (Screen& s : m->screens) // a screen of open() is on a panel only in the frames that put it there
         if (!s.worldTemplate) s.panel = false;
@@ -640,17 +644,29 @@ bool System::wantsFinger(u32 id) const {
     return std::any_of(m->fingers.begin(), m->fingers.end(), [&](const Impl::Finger& f) { return f.id == id && f.on; });
 }
 bool System::wantsKeyboard() const { return m->wantsKeyboard; }
+bool System::wantsKeyboard(u32 player) const { return player < 32 && (m->keyboardOf & (1u << player)) != 0; }
 bool System::editingText(std::string& value, u32& maxLength) const { return m->editingValue(value, maxLength); }
 
 void System::setCamera(const f32 viewProj[16]) { std::memcpy(m->viewProj, viewProj, sizeof(m->viewProj)); }
+void System::setCamera(u32 view, const f32 viewProj[16], const Viewport* part) {
+    if (view >= 64) return;
+    if (view == 0) setCamera(viewProj);
+    if (m->tagCameras.size() <= view) m->tagCameras.resize(view + 1);
+    Impl::TagCamera& c = m->tagCameras[view];
+    std::memcpy(c.viewProj, viewProj, sizeof(c.viewProj));
+    c.set = true;
+    c.hasPart = part != nullptr;
+    if (part) c.part = *part;
+}
+void System::setTagView(u32 view) { m->tagView = view; }
 
 void System::drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, bool clampToEdges) {
     TagOptions options;
     options.clampToEdges = clampToEdges;
-    m->world.push_back({templateScreen, x, y, z, viewModel, options});
+    m->world.push_back({templateScreen, x, y, z, viewModel, options, 0.0f, m->tagView});
 }
 void System::drawAt(ScreenId templateScreen, f32 x, f32 y, f32 z, Model viewModel, const TagOptions& options) {
-    m->world.push_back({templateScreen, x, y, z, viewModel, options});
+    m->world.push_back({templateScreen, x, y, z, viewModel, options, 0.0f, m->tagView});
 }
 void System::drawPanel(ScreenId screen, const Panel& panel, Model viewModel) {
     if (Screen* s = m->find(screen)) s->panel = true;
@@ -686,6 +702,10 @@ const std::vector<Quad>& System::render() {
     for (WorldDraw& w : m->world) {
         const f32 at[3] = {w.x, w.y, w.z};
         w.depth = depthOf(at);
+        if (w.view < m->tagCameras.size() && m->tagCameras[w.view].set) {
+            const f32(&vp)[4][4] = m->tagCameras[w.view].viewProj;
+            w.depth = w.x * vp[0][3] + w.y * vp[1][3] + w.z * vp[2][3] + vp[3][3];
+        }
     }
     const auto farFirst = [](auto& list) { // mostly in order already, and few
         for (size_t i = 1; i < list.size(); ++i)
@@ -720,7 +740,13 @@ const std::vector<Quad>& System::render() {
             if (tag.fadeTo > 0.0f) opacity *= 1.0f - std::clamp((w.depth - tag.fadeFrom) / std::max(tag.fadeTo - tag.fadeFrom, 1e-3f), 0.0f, 1.0f);
             if (opacity <= 0.0f) continue;
             s->panel = false;
-            const f32(&vp)[4][4] = m->viewProj;
+            const Impl::TagCamera* camera = w.view < m->tagCameras.size() && m->tagCameras[w.view].set ? &m->tagCameras[w.view] : nullptr;
+            if (!camera && w.view > 0) continue; // nobody draws that view this frame
+            const f32(&vp)[4][4] = camera ? camera->viewProj : m->viewProj;
+            const bool inPart = camera && camera->hasPart;
+            const f32 viewX = inPart ? camera->part.x : m->viewX, viewY = inPart ? camera->part.y : m->viewY;
+            const f32 viewW = inPart ? std::max(1.0f, camera->part.width) : m->viewW, viewH = inPart ? std::max(1.0f, camera->part.height) : m->viewH;
+            const f32 cut[4] = {viewX, viewY, viewX + viewW, viewY + viewH};
             const f32 cx = w.x * vp[0][0] + w.y * vp[1][0] + w.z * vp[2][0] + vp[3][0];
             const f32 cy = w.x * vp[0][1] + w.y * vp[1][1] + w.z * vp[2][1] + vp[3][1];
             const f32 cw = w.x * vp[0][3] + w.y * vp[1][3] + w.z * vp[2][3] + vp[3][3];
@@ -731,7 +757,7 @@ const std::vector<Quad>& System::render() {
             if (!s->locals.empty()) {
                 m->setLocal(*s, "distance", std::fabs(w.depth));
                 m->setLocal(*s, "onEdge", onEdge ? 1.0f : 0.0f);
-                m->setLocal(*s, "edgeAngle", onEdge ? std::atan2(nx * m->viewW, ny * m->viewH) / kDegToRad : 0.0f);
+                m->setLocal(*s, "edgeAngle", onEdge ? std::atan2(nx * viewW, ny * viewH) / kDegToRad : 0.0f);
             }
             if (tag.clampToEdges) {
                 if (cw <= 1e-4f) { // behind: at the edge the way it is
@@ -741,11 +767,11 @@ const std::vector<Quad>& System::render() {
                 nx = std::clamp(nx, -0.95f, 0.95f);
                 ny = std::clamp(ny, -0.95f, 0.95f);
             }
-            const f32 px = m->viewX + (nx * 0.5f + 0.5f) * m->viewW, py = m->viewY + (0.5f - ny * 0.5f) * m->viewH;
+            const f32 px = viewX + (nx * 0.5f + 0.5f) * viewW, py = viewY + (0.5f - ny * 0.5f) * viewH;
             const Model keep = s->vm;
             s->vm = w.vm;
             const f32 bw = std::max(1.0f, s->doc.boardW), bh = std::max(1.0f, s->doc.boardH);
-            const f32 k = std::min(m->viewW / 1920.0f, m->viewH / 1080.0f) * m->uiScale // scale relative to the reference screen
+            const f32 k = std::min(viewW / (inPart ? 960.0f : 1920.0f), viewH / 1080.0f) * m->uiScale // (a part of the display shows the world as large as its height) scale relative to the reference screen
                           * (tag.fullSizeAt > 0.0f && w.depth > 1e-4f ? std::clamp(tag.fullSizeAt / w.depth, tag.minScale, std::max(tag.minScale, tag.maxScale)) : 1.0f);
             if (s->rebuild || !m->rebind(*s)) m->rebuild(*s);
             s->scale = k;
@@ -756,7 +782,7 @@ const std::vector<Quad>& System::render() {
             s->originX = px - bw * 0.5f * k;
             s->originY = py - bh * 0.5f * k;
             Impl::mirror(*s);
-            m->emitNode(*s, 0, opacity, noClip);
+            m->emitNode(*s, 0, opacity, inPart ? cut : noClip);
             Impl::mirror(*s);
             s->vm = keep; // nodes keep pointing at this draw's view model until the next draw rebinds them
         }
