@@ -693,6 +693,7 @@ struct System::Impl {
     std::vector<u32> maskBoxes;
     bool masksFull = false;
     bool focusVisible = false, focusAlways = false;
+    ScreenId solo = kNoScreen; // setSolo
     f64 time = 0.0, nextReload = 0.0;
     f32 viewX = 0, viewY = 0, viewW = 1, viewH = 1;
     f32 viewProj[4][4] = {};

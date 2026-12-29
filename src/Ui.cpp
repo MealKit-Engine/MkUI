@@ -708,12 +708,13 @@ const std::vector<Quad>& System::render() {
         m->maskBoxes.clear();
         size_t shown = 0;
         m->panels.resize(std::max(m->panels.size(), m->panelCalls.size()));
-        for (const PanelCall& p : m->panelCalls) shown += m->drawPanel(p, m->panels[shown]) ? 1 : 0;
+        const bool alone = m->solo != kNoScreen && m->find(m->solo);
+        for (const PanelCall& p : m->panelCalls) shown += alone ? 0 : m->drawPanel(p, m->panels[shown]) ? 1 : 0;
         m->panels.resize(shown);
         // Name tags first (below screen UI)
         for (const WorldDraw& w : m->world) {
             Screen* s = m->find(w.screen);
-            if (!s || s->doc.nodes.empty()) continue;
+            if (alone || !s || s->doc.nodes.empty()) continue;
             const TagOptions& tag = w.options;
             f32 opacity = std::clamp(tag.opacity, 0.0f, 1.0f);
             if (tag.fadeTo > 0.0f) opacity *= 1.0f - std::clamp((w.depth - tag.fadeFrom) / std::max(tag.fadeTo - tag.fadeFrom, 1e-3f), 0.0f, 1.0f);
@@ -761,6 +762,10 @@ const std::vector<Quad>& System::render() {
         }
         for (Screen* s : order) {
             if (s->worldTemplate || s->panel || s->doc.nodes.empty()) continue;
+            if (alone && s->id != m->solo) {
+                s->quadFrom = s->quadTo = m->quads.size(), s->drawnBuild = s->builds; // nothing of it for a leaving row to fade from
+                continue;
+            }
             m->prepare(*s);
             const f32 part[4] = {s->part.x, s->part.y, s->part.x + s->part.width, s->part.y + s->part.height};
             const f32* clip = s->hasPart ? part : noClip;
@@ -786,7 +791,7 @@ const std::vector<Quad>& System::render() {
             Impl::mirror(*s);
             s->quadTo = m->quads.size();
         }
-        m->emitCarried();
+        if (!alone) m->emitCarried();
         if (m->atlas.rebuilds() == rebuildsBefore) break;
         if (pass == 0) continue;
         if (!m->baking || m->bakeMost <= Impl::kLeastBaked) break;
@@ -1155,6 +1160,7 @@ void System::setLocale(const Locale& locale) { m->locale = locale; }
 const Locale& System::locale() const { return m->locale; }
 
 void System::setFocusVisible(bool always) { m->focusAlways = always; }
+void System::setSolo(ScreenId screen) { m->solo = screen; }
 u32 System::quadCount() const { return m->lastQuadCount; }
 const std::vector<u32>& System::quadBoxes() const { return m->quadBoxes; }
 
