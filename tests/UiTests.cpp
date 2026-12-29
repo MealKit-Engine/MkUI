@@ -2968,10 +2968,50 @@ void testPlayers() {
     players[1].down = true;
     step();
     check(b.ui.info(second).focus == "c" && b.ui.info(b.screen).focus.empty(), "each player moves the focus of their own screen");
+    check(b.ui.wantsKeyboard(1) && !b.ui.wantsKeyboard(0), "only that player's keys are taken from the game");
     players[1].confirm = true;
     b.ui.update(players, 2, b.view, 0.016);
     check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "two" && b.ui.actions()[0].player == 1, "the action says whose it is");
     check(near(b.ui.info(second).originX, 500) && near(b.ui.info(second).scale, 0.5f), "a screen is laid out in its part of the display");
+}
+
+// Split screen: a tag is placed by its own view's camera, in that view's part of the display, and cut off there
+void testTagViews() {
+    Bench b;
+    b.open("@format ui 1\nboard t 100 100\nend\n");
+    b.host.files["ui/tag.ui"] = "@format ui 1\nboard tag 100 100\n  frame a\n    size fill fill\n    fill #FF0000\n  end\nend\n";
+    const mkui::ScreenId tag = b.ui.openWorld("ui/tag.ui");
+    const mkui::Viewport left{0, 0, 500, 500}, right{500, 0, 500, 500};
+    const auto camera = [](float shift) { // orthographic: x and y as they are, moved to the right
+        std::array<float, 16> m{};
+        m[0] = m[5] = m[10] = m[15] = 1.0f;
+        m[12] = shift;
+        return m;
+    };
+    b.ui.update(b.in, b.view, 0.016);
+    b.ui.setCamera(0, camera(0.0f).data(), &left);
+    b.ui.setCamera(1, camera(1.0f).data(), &right);
+    b.ui.drawAt(tag, 0.0f, 0.0f, 0.0f, {});
+    b.ui.setTagView(1);
+    b.ui.drawAt(tag, 0.0f, 0.0f, 0.0f, {});
+    b.ui.setTagView(2); // no such view this frame
+    b.ui.drawAt(tag, 0.0f, 0.0f, 0.0f, {});
+    std::vector<mkui::Quad> red;
+    for (const mkui::Quad& q : b.ui.render())
+        if (q.color0 == 0xFF0000FFu) red.push_back(q);
+    check(red.size() == 2, "a tag shows in its view only");
+    if (red.size() != 2) return;
+    if (red[0].rect[0] > red[1].rect[0]) std::swap(red[0], red[1]);
+    const auto middle = [](const mkui::Quad& q) { return q.rect[0] + q.rect[2] * 0.5f; };
+    check(near(middle(red[0]), 250) && near(middle(red[1]), 1000), "each view's camera places it in the view's part");
+    check(near(red[1].clip[2], 1000) && near(red[0].clip[2], 500), "and it ends at the part's edge");
+    b.ui.update(b.in, b.view, 0.016); // the next frame starts with one view again
+    b.ui.setCamera(camera(0.0f).data());
+    b.ui.drawAt(tag, 0.0f, 0.0f, 0.0f, {});
+    red.clear();
+    for (const mkui::Quad& q : b.ui.render())
+        if (q.color0 == 0xFF0000FFu) red.push_back(q);
+    check(red.size() == 1 && near(middle(red[0]), 500), "without views, a tag is in the middle of the whole display");
 }
 
 void testEasings() {
@@ -4186,6 +4226,7 @@ int main() {
     testTableAndTree();
     testScreenKeyboard();
     testToast();
+    testTagViews();
     testEasings();
     testMotion();
     testScreenState();
