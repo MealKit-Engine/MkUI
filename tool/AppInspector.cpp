@@ -789,6 +789,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         static constexpr const char* kMirror[] = {"off", "picture"};
         wordsRow(tr("Spoken name"), "label", {tr("Text or key")}, tr("What a screen reader says for this. A button without texts needs one"));
         wordsRow(tr("Spoken hint"), "hint", {tr("Text or key")}, tr("Said after the name: what it does"));
+        wordsRow(tr("Spoken value"), "value", {tr("Text or key")}, tr("Said as its value, and again when it changes: a slider's 85 cm, what two arrows choose"));
         combo(tr("Spoken as"), "role", kReads, std::size(kReads));
         bool live = get(node, "live", line), quiet = get(node, "unread", line), still = get(node, "keepMotion", line);
         form::label("");

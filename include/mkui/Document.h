@@ -539,6 +539,7 @@ struct Node {
     bool radialPick = false;          // "radialPick": the pointer or stick chooses among the children by its direction from the middle
     bool scrollHorizontal = false;
     std::string label, hint;  // "label", "hint" (strings key or text): what a screen reader says for it
+    std::string value;        // "value" (the same): said as its value instead of the widget's own ("85 cm", what two arrows choose), again when it changes
     AccessRole role = AccessRole::None; // "role": other than its widget's
     bool unread = false;      // "unread": a screen reader passes over it and what is in it
     bool live = false, liveNow = false; // "live [now]": said when it changes

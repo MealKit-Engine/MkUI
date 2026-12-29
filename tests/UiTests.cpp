@@ -3746,6 +3746,37 @@ void testAccessTree() {
     b.frame();
     b.frame();
     check(says("on"), "a new value there alone");
+    b.ui.say("Mina joined");
+    b.frame();
+    check(says("Mina joined"), "what the game says itself");
+    b.frame();
+    check(b.ui.announcements().empty(), "once too");
+
+    b.vm.set("quality", "High");
+    b.host.files["ui/options.ui"] = "@format ui 1\nboard t 1000 500\n  navigation\n  text title\n    content Options\n    role heading\n  end\n  frame next\n    pos 0 50\n    size 40 40\n    button next\n"
+                                    "    label Quality\n    value {quality}\n    text arrow\n      content >\n    end\n  end\nend\n";
+    const mkui::ScreenId options = b.ui.open("ui/options.ui", 5);
+    b.ui.bind(options, b.vm.model());
+    b.in.confirm = b.in.down = false;
+    b.frame();
+    b.in.down = true;
+    b.frame();
+    b.in.down = false;
+    const std::vector<mkui::Announcement> first = b.ui.announcements();
+    b.frame();
+    const std::vector<mkui::Announcement> both[2] = {first, b.ui.announcements()};
+    check(b.ui.info(options).errors.empty() && std::any_of(std::begin(both), std::end(both), [](const auto& l) { return !l.empty() && l.back().text == "Quality, button, High"; }), "\"value\" is said as the value");
+    b.vm.set("quality", "Low");
+    b.frame();
+    check(says("Low"), "and when it changes");
+    b.ui.close(options);
+    b.frame();
+    b.frame();
+    check(!says("Options"), "a screen that closed has no heading");
+    const mkui::ScreenId again = b.ui.open("ui/options.ui", 5);
+    b.ui.bind(again, b.vm.model());
+    for (int i = 0; i < 4 && !says("Options"); ++i) b.frame();
+    check(says("Options") && b.ui.announcements()[0].now, "a screen that opens says its heading");
 
     check(mkui::simulateColorVision(0xFF0000FFu, mkui::ColorVision::Normal) == 0xFF0000FFu, "no change without a deficiency");
     const mkui::u32 red = mkui::simulateColorVision(mkui::rgba(255, 0, 0, 255), mkui::ColorVision::Deuteranopia), white = mkui::simulateColorVision(0xFFFFFFFFu, mkui::ColorVision::Protanopia);

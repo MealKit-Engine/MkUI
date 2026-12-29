@@ -767,7 +767,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
 // Property keywords applyProperty reads (for the "did you mean" hint of an unknown one; a keyword missing here only loses its hint)
 constexpr const char* kPropertyNames[] = {
     "aspectRatio", "focusGroup", "foldBy", "folds", "into", "mapAt", "mapSize", "resizes",
-    "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread",
+    "hint", "keepMotion", "label", "live", "mirror", "role", "textScale", "unread", "value",
     "filter", "filterBy", "group", "leave", "rowFor", "rowKey", "search", "sort", "sortBy",
     "autoSize", "backHidden", "backdropBlur", "blur", "curve", "dash", "direction", "effect", "linkAction", "textFill", "typedAction", "typewriter", "writing", "fit", "glow", "innerShadow", "pivot", "shape", "shift", "strokeAlign", "strokeCap", "strokeJoin", "tile", "tileSpeed", "tilt", "turn", "turnField", "zoom",
     "absolute", "align", "alignContent", "alignSelf", "at", "bleed", "blend", "brightness", "brightnessField", "button", "cell", "clip", "closes", "color", "colorField", "columns",
@@ -1762,9 +1762,9 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         n.field = t[1];
         return true;
     }
-    if (k == "label" || k == "hint") {
-        if (args < 1) return fail(k == "label" ? "label <strings key or text>" : "hint <strings key or text>");
-        (k == "label" ? n.label : n.hint) = rest(line, 1);
+    if (k == "label" || k == "hint" || k == "value") {
+        if (args < 1) return fail((k + " <strings key or text>").c_str());
+        (k == "label" ? n.label : k == "hint" ? n.hint : n.value) = rest(line, 1);
         return true;
     }
     if (k == "role") {
