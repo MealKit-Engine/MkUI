@@ -365,6 +365,9 @@ public:
     // Editor preview: one keyboard/gamepad move (0 up, 1 down, 2 left, 3 right), same as the ui.* actions
     void moveFocus(ScreenId screen, int direction);
     void setFocusVisible(bool always);
+    // Draws this screen alone: a photo mode's panel without the rest of the game's UI. The others keep running unseen (kNoScreen: all again,
+    // a closed screen counts as that)
+    void setSolo(ScreenId screen);
     // Editor, tests: every widget focus can stop on now (visible, enabled) and where each direction leads from it
     FocusMap focusMap(ScreenId screen);
     u32 quadCount() const;

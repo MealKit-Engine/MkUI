@@ -4126,6 +4126,30 @@ static void testFormatSteps() {
     check(mkui::upgradeUi(now) == FormatRead::Current && mkui::uiFormatOf(now) == mkui::kUiFormat, "the line that is written is the version that is read");
 }
 
+// One screen alone: the others and the tags in the world aren't drawn, and come back
+void testSolo() {
+    Bench b;
+    b.host.files["ui/hud.ui"] = "@format ui 1\nboard t 100 100\n  frame a\n    size 50 50\n    fill #111111\n  end\nend\n";
+    b.host.files["ui/tag.ui"] = "@format ui 1\nboard t 100 100\n  frame a\n    size 30 30\n    fill #FF0000\n  end\nend\n";
+    b.open("@format ui 1\nboard t 100 100\n  frame a\n    size 20 20\n    fill #EEEEEE\n  end\nend\n");
+    b.ui.open("ui/hud.ui", 5);
+    const mkui::ScreenId panel = b.screen, tag = b.ui.openWorld("ui/tag.ui");
+    const auto draw = [&] {
+        b.ui.update(b.in, b.view, 0.016);
+        lookAhead(b.ui);
+        b.ui.drawAt(tag, 0.0f, 0.0f, 10.0f, {});
+        return b.ui.render().size();
+    };
+    const size_t all = draw();
+    b.ui.setSolo(panel);
+    check(all == 3 && draw() == 1 && draw() == 1, "one screen is drawn alone");
+    b.ui.setSolo(mkui::kNoScreen);
+    check(draw() == all, "all screens are back");
+    b.ui.setSolo(panel);
+    b.ui.close(panel);
+    check(draw() == all - 1, "a closed screen hides nobody");
+}
+
 int main() {
     testShadowTriangles();
     testFormatSteps();
@@ -4223,6 +4247,7 @@ int main() {
     testResources();
     testStyles();
     testPreviewState();
+    testSolo();
     std::printf("mkui %s: %d checks, %d failed\n", MKUI_VERSION, checks, failures);
     return failures == 0 ? 0 : 1;
 }
