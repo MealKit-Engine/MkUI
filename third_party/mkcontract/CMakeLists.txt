@@ -5,7 +5,7 @@
 #   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops, writing asset files, asset references (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.19.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.21.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -40,8 +40,10 @@ target_include_directories(mkcontract PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_S
 target_compile_features(mkcontract PUBLIC cxx_std_20)
 target_compile_definitions(mkcontract PUBLIC MKCONTRACT_VERSION="${PROJECT_VERSION}")
 
-add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp include/mkcontract/CoeditNet.h src/CoeditNet.cpp)
-target_link_libraries(mkcontract_client PUBLIC mkcontract)
+find_package(Threads REQUIRED)
+add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp src/Sockets.h include/mkcontract/Preview.h src/Preview.cpp
+    include/mkcontract/Events.h src/Events.cpp include/mkcontract/CoeditNet.h src/CoeditNet.cpp)
+target_link_libraries(mkcontract_client PUBLIC mkcontract Threads::Threads) # Preview.h and Events.h have a thread each
 if(WIN32)
     target_link_libraries(mkcontract_client PRIVATE ws2_32)
 endif()

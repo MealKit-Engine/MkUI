@@ -2,8 +2,11 @@
 
 // Helpers every part of mkui::tool's App uses (App.cpp and App*.cpp: one file per area of the window).
 
+#include "mkui/Pseudo.h"
+#include "mkui/UiTest.h"
 #include "App.h"
 #include "Strings.h"
+#include "mkui/Pseudo.h"
 #include "mkui/Raster.h"
 
 #include <mkkit/ColorPicker.h>
@@ -45,6 +48,16 @@ using mkkit::checkbox;
 namespace detail {
 
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
+inline constexpr float kRuler = 18.0f; // thickness of the preview's rulers at 100 %
+inline constexpr const char* kIconFind = "\xEF\x9A\x8F";       // search Find
+inline constexpr const char* kIconTests = "\xEF\x87\x97";      // beaker Tests
+inline constexpr const char* kIconRecord = "\xEF\x99\xA1";     // record
+inline constexpr const char* kIconShown = "\xEE\x97\xB1";      // eye
+inline constexpr const char* kIconHidden = "\xEE\x97\xB4";     // eye_off
+inline constexpr const char* kIconLocked = "\xEE\x9E\x8E";     // lock_closed
+inline constexpr const char* kIconUnlocked = "\xEE\x9E\x94";   // lock_open
+inline constexpr const char* kIconBack = "\xEF\x85\x9B";       // arrow_left
+inline constexpr const char* kIconForward = "\xEF\x86\x81";    // arrow_right
 inline constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder Files
 inline constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
 inline constexpr const char* kIconLibrary = "\xEE\x9D\xA2";   // library
@@ -541,6 +554,13 @@ inline std::string decimal(float v) { // at most two places, "12.5"
 inline std::string wholePair(float x, float y) { return std::to_string(std::lround(x)) + " " + std::to_string(std::lround(y)); }
 
 // The game's languages: assets/strings/<language>.txt without editor.<language>.txt (the names of the game's fields in the editor)
+// "modules/screens/ui/title.ui" gives "ui/title.ui", where the project's own copy of it goes; any other path is itself
+inline std::string ownPath(const std::string& file) {
+    const size_t slash = file.rfind("modules/", 0) == 0 ? file.find('/', 8) : std::string::npos;
+    return slash == std::string::npos ? file : file.substr(slash + 1);
+}
+inline std::string shownPath(const std::string& file) { return ownPath(file) == file ? "assets/" + file : file.substr(0, file.find('/', 8)) + "/assets/" + ownPath(file); }
+
 inline std::vector<std::string> gameLanguages(DesignerHost& host) {
     std::vector<std::string> out;
     for (const std::string& f : host.listFiles("strings", ".txt"))

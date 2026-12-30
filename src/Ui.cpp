@@ -1,5 +1,7 @@
 #include "UiImpl.h"
 
+#include "mkui/Draw.h"
+
 namespace mkui {
 
 void System::Impl::ensureTheme() {
@@ -9,6 +11,38 @@ void System::Impl::ensureTheme() {
     loadTheme(theme, host, &errors, usedVariants);
     for (const std::string& e : errors) warn("UI: " + e);
     themeTime = host.fileTime(kThemeFile);
+    orderFonts();
+}
+
+// The fonts of the language, as the theme has them ("fonts ja ...")
+void System::Impl::orderFonts() {
+    const std::vector<std::string>* names = theme.fontsOf(locale.language);
+    if (!atlas.setFontOrder(names ? *names : std::vector<std::string>{})) return;
+    for (Screen& s : screens)
+        for (RNode& n : s.nodes) n.shapedWidth = -2.0f;
+}
+
+// Whose "variant" lines count: the language's ("pt", then "pt-BR"), those of setThemeVariants, and "contrast"
+void System::Impl::useVariants() {
+    std::vector<std::string> used;
+    const std::string plain = locale.language.substr(0, locale.language.find_first_of("-_"));
+    used.push_back(plain);
+    if (plain != locale.language) used.push_back(locale.language);
+    used.insert(used.end(), variants.begin(), variants.end());
+    if (highContrast) used.push_back("contrast");
+    if (used == usedVariants) return;
+    const auto shown = [&](const std::vector<std::string>& names) { // those the theme has lines for
+        std::vector<std::string> out;
+        for (const std::string& n : names)
+            if (std::find(theme.variants.begin(), theme.variants.end(), n) != theme.variants.end()) out.push_back(n);
+        return out;
+    };
+    const bool same = shown(used) == shown(usedVariants);
+    usedVariants = std::move(used);
+    if (!themeLoaded || same) return;
+    themeLoaded = false;
+    ensureTheme();
+    for (Screen& s : screens) loadScreen(s);
 }
 
 void System::Impl::loadScreen(Screen& s) {
@@ -247,6 +281,11 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
             h = indexOf(s, bar.thumb);
         }
         if (blocks) mouseTaken = true;
+        if (h >= 0 && h != s.hover && in.mouseMoved && !in.touch && !down && s.nodes[static_cast<size_t>(h)].visible) soundOf(s, s.nodes[static_cast<size_t>(h)].src, SoundOn::Focus);
+        if (h < 0 && clicked && mouseHere) { // on a disabled one?
+            const i32 off = disabledAt(s, lx, ly);
+            if (off >= 0) soundOf(s, s.nodes[static_cast<size_t>(off)].src, SoundOn::Refuse);
+        }
         s.hover = h;
         if (h >= 0) overLink = linkAt(s, h, lx, ly);
         if (clicked && mouseHere && pressOutside(s, lx, ly)) mouseTaken = true;
@@ -472,6 +511,7 @@ void System::Impl::reloadChanged() {
         std::vector<std::string> errors;
         loadTheme(theme, host, &errors, usedVariants);
         for (const std::string& e : errors) warn("UI: " + e);
+        orderFonts();
     }
     for (Screen& s : screens) {
         if (themeChanged || host.fileTime(s.path) != s.fileTime) {
@@ -549,7 +589,9 @@ void System::preload(const std::string& uiPath) {
 u32 System::imagesLoading() const { return m->atlas.loading(); }
 
 ScreenId System::openWorld(const std::string& uiPath) {
+    const size_t sounds = m->nextSounds.size();
     const ScreenId id = open(uiPath, 0);
+    m->nextSounds.resize(sounds); // it isn't a screen that shows
     m->find(id)->worldTemplate = true;
     return id;
 }
@@ -561,11 +603,13 @@ ScreenId System::open(const std::string& uiPath, i32 layer) {
     s.path = uiPath;
     m->screens.push_back(std::move(s));
     m->loadScreen(m->screens.back());
+    m->soundOf(m->screens.back(), 0, SoundOn::Open);
     return m->screens.back().id;
 }
 
 void System::close(ScreenId screen) {
     if (Screen* s = m->find(screen)) {
+        if (!s->closing && !s->worldTemplate) m->soundOf(*s, 0, SoundOn::Close);
         bool hides = false;
         for (const Node& d : s->doc.nodes) hides |= d.hasHide;
         if (hides && !s->nodes.empty()) { // draws on while the "on hide" looks run; input is locked
@@ -635,10 +679,13 @@ void System::update(const FrameInput* players, u32 count, const Viewport& viewpo
         if (!s.worldTemplate) s.panel = false;
     m->announcements.clear();
     if (m->reader) m->announce();
+    m->sounds.swap(m->nextSounds);
+    m->nextSounds.clear();
     m->stats.updateMs = milliseconds(began);
 }
 
 const std::vector<Action>& System::actions() const { return m->actions; }
+const std::vector<SoundCue>& System::sounds() const { return m->sounds; }
 bool System::wantsMouse() const { return m->wantsMouse; }
 bool System::wantsFinger(u32 id) const {
     return std::any_of(m->fingers.begin(), m->fingers.end(), [&](const Impl::Finger& f) { return f.id == id && f.on; });
@@ -853,6 +900,9 @@ const std::vector<Quad>& System::render() {
     t.atlasRestarts = m->atlas.rebuilds();
     t.glyphAtlas = m->atlas.used(AtlasKind::Glyphs), t.imageAtlas = m->atlas.used(AtlasKind::Images);
     t.glyphPages = m->atlas.pages(AtlasKind::Glyphs), t.imagePages = m->atlas.pages(AtlasKind::Images);
+    t.drawCalls = mkui::drawCalls(m->quads, m->viewX + m->viewW, m->viewY + m->viewH);
+    for (const PanelDraw& p : m->panels) t.drawCalls += drawCalls(p.quads);
+    t.layoutMs = std::exchange(m->layoutNow, 0.0f);
     t.renderMs = milliseconds(began);
     return m->quads;
 }
@@ -1117,15 +1167,11 @@ void System::setMirrored(bool on) {
 bool System::mirrored() const { return m->mirrored; }
 void System::setThemeVariants(const std::vector<std::string>& names) {
     m->variants = names;
-    std::vector<std::string> used = names;
-    if (m->highContrast) used.push_back("contrast");
-    if (used == m->usedVariants) return;
-    m->usedVariants = std::move(used);
-    if (m->themeLoaded) reloadTheme();
+    m->useVariants();
 }
 void System::setHighContrast(bool on) {
     m->highContrast = on;
-    setThemeVariants(std::vector<std::string>(m->variants));
+    m->useVariants();
 }
 bool System::highContrast() const { return m->highContrast; }
 void System::setColorVision(ColorVision vision, bool assist) { m->vision = vision, m->assists = assist; }
@@ -1187,7 +1233,11 @@ bool System::perform(ScreenId screen, u32 id, AccessAction action, const std::st
     return false;
 }
 
-void System::setLocale(const Locale& locale) { m->locale = locale; }
+void System::setLocale(const Locale& locale) {
+    m->locale = locale;
+    m->useVariants();
+    m->orderFonts();
+}
 const Locale& System::locale() const { return m->locale; }
 
 void System::setFocusVisible(bool always) { m->focusAlways = always; }

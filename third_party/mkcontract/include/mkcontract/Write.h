@@ -5,7 +5,8 @@
 #include <string_view>
 #include <vector>
 
-// One text file of a project's assets changed from the command line of the tool it belongs to (docs/CONTRACT.md "Writing asset files"):
+// One text file of a project changed from the command line of the tool it belongs to (docs/CONTRACT.md "Writing asset files"). Under assets, or
+// under the folder the tool's files are in (WriteRules::folder):
 //   <tool> --write <file under assets> --from <text file> --project <folder> [--base <text file>] [--dry-run]
 //   <tool> --undo-write <file under assets> --project <folder> [--dry-run]
 // The new text is checked by the tool first, and an error it brings in keeps the file as it is. What was written can be taken back, newest first.
@@ -19,7 +20,7 @@ struct Finding {
 
 struct WriteJob {
     std::string project; // folder with mealkit.project
-    std::string file;    // "scenes/arena.scene", under assets
+    std::string file;    // "scenes/arena.scene", under WriteRules::folder
     std::string from;    // file with the whole new text
     std::string base;    // file with the text the change was made from; empty: whatever is there now. Another text in the project fails
     bool dryRun = false;
@@ -35,6 +36,7 @@ struct WriteRules {
     // What is wrong with a text of job.file (\n line ends, no BOM). Called for the text that is there and for the new one: what both have
     // doesn't stop the change
     std::function<std::vector<Finding>(const std::string& text)> check;
+    std::string folder = "assets"; // of the project: where the files are ("tests" for MkQA)
 };
 
 // Does the job, prints "WRITE ok|preview|same|FAIL <file>...", the findings and the difference, and gives the exit code

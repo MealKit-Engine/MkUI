@@ -1,0 +1,4 @@
+@format ui 1
+color accent #3B82F6
+number gap 12
+sound press ui/click

@@ -370,7 +370,7 @@ int App::pickNode(float x, float y) const {
     int best = -1;
     u32 bestDepth = 0;
     for (const NodeBox& b : m_ui->boxes(m_screen))
-        if (b.visible && x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h && (best < 0 || b.depth >= bestDepth))
+        if (b.visible && !untouchable(b.node) && x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h && (best < 0 || b.depth >= bestDepth))
             best = static_cast<int>(b.node), bestDepth = b.depth;
     return best;
 }
@@ -467,6 +467,7 @@ void App::applyDrag(float dx, float dy, bool snap, float reach) {
             if (m_handle & 8) b.h += dy;
             m_snap = snapResize(b, static_cast<u32>(m_handle), m_dragOthers, m_dragParent, reach);
         }
+        snapToGuides(m_snap, b, m_drag == 1 ? 0u : static_cast<u32>(m_handle), ownGuides(true), ownGuides(false), reach);
         dx += m_snap.dx, dy += m_snap.dy;
     }
     if (m_drag == 1) {
@@ -543,9 +544,11 @@ void App::drawPreviewBar() {
     if (!m_languages.empty()) {
         form::sameLineIfFits(70.0f * dpi);
         ImGui::SetNextItemWidth(70.0f * dpi);
-        if (ImGui::BeginCombo("##lang", m_language.c_str())) {
+        if (ImGui::BeginCombo("##lang", m_language == kPseudoLanguage ? tr("Stand-in texts") : m_language.c_str())) {
             for (const std::string& l : m_languages)
                 if (ImGui::Selectable(l.c_str(), l == m_language)) setGameLanguage(l);
+            if (ImGui::Selectable(tr("Stand-in texts"), m_language == kPseudoLanguage)) setGameLanguage(kPseudoLanguage);
+            ImGui::SetItemTooltip("%s", tr("Every text a third longer and with accents, in brackets: shows what doesn't fit and what isn't translated"));
             ImGui::EndCombo();
         }
     }
@@ -662,9 +665,10 @@ void App::drawPreview(double dt) {
     const Resolution& res = kResolutions[m_resolution];
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float fit = std::max(0.05f, std::min(avail.x / res.w, avail.y / res.h)) * m_zoom;
+    const float ruler = rulersShown() ? kRuler * ImGui::GetStyle().FontScaleDpi : 0.0f; // the picture keeps clear of them
+    const float fit = std::max(0.05f, std::min((avail.x - ruler) / res.w, (avail.y - ruler) / res.h)) * m_zoom;
     const ImVec2 size(res.w * fit, res.h * fit);
-    const ImVec2 pos(std::floor(cursor.x + (avail.x - size.x) * 0.5f + m_panX), std::floor(cursor.y + (avail.y - size.y) * 0.5f + m_panY));
+    const ImVec2 pos(std::floor(cursor.x + (avail.x + ruler - size.x) * 0.5f + m_panX), std::floor(cursor.y + (avail.y + ruler - size.y) * 0.5f + m_panY));
 
     // The whole panel takes the mouse (zoom and pan work outside the picture too)
     ImGui::SetCursorScreenPos(cursor);
@@ -756,7 +760,12 @@ void App::drawPreview(double dt) {
     const Uint64 begin = SDL_GetTicksNS();
     const Viewport viewport = viewportOf(res);
     m_ui->update(input, viewport, dt);
+    recordFrame(input, dt);
     if (m_space.on) placeInSpace(res.w, res.h);
+    for (const SoundCue& s : m_ui->sounds()) {
+        m_actions.push_back(trf("sound %s", s.event.c_str()) + (s.node.empty() ? "" : "  (" + s.node + ")"));
+        if (m_actions.size() > 50) m_actions.erase(m_actions.begin());
+    }
     for (const Action& a : m_ui->actions()) {
         m_actions.push_back(a.name + (a.node.empty() ? "" : "  (" + a.node + ")") +
                             (a.dragNode.empty() ? "" : "  <- " + a.dragNode + (a.dragIndex < 0 ? "" : " " + std::to_string(a.dragIndex))));
@@ -793,6 +802,8 @@ void App::drawPreview(double dt) {
     const ScreenInfo info = m_ui->info(m_screen);
     const float unit = std::max(info.scale, 1e-4f);
     auto toPanel = [&](float x, float y) { return ImVec2(pos.x + (info.originX + x * unit) * fit, pos.y + (info.originY + y * unit) * fit); };
+    m_onPanel[0] = toPanel(0, 0).x, m_onPanel[1] = toPanel(0, 0).y, m_onPanel[2] = unit * fit;
+    m_panelAt[0] = cursor.x, m_panelAt[1] = cursor.y;
     const float lx = (mx - info.originX) / unit, ly = (my - info.originY) / unit;
     if (!dropped.kind.empty() && !m_source.exported && m_sourceError.empty()) dropNode(std::move(dropped), lx, ly);
 
@@ -801,7 +812,7 @@ void App::drawPreview(double dt) {
         const float old = m_zoom;
         m_zoom = std::clamp(m_zoom * std::pow(1.15f, io.MouseWheel), 0.1f, 16.0f);
         const float k = m_zoom / old;
-        const ImVec2 c(cursor.x + avail.x * 0.5f + m_panX, cursor.y + avail.y * 0.5f + m_panY); // picture center
+        const ImVec2 c(cursor.x + (avail.x + ruler) * 0.5f + m_panX, cursor.y + (avail.y + ruler) * 0.5f + m_panY); // picture center
         m_panX += (mouse.x - c.x) * (1.0f - k);
         m_panY += (mouse.y - c.y) * (1.0f - k);
     }
@@ -825,12 +836,13 @@ void App::drawPreview(double dt) {
                 }
             }
     }
-    const int hoverNode = !m_interact && !pen && !onSplit && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
+    const bool onRulers = drawRulers(*draw, cursor, ImVec2(cursor.x + avail.x, cursor.y + avail.y), toPanel, lx, ly, unit * fit, hovered && !pen && !hoverHandle);
+    const int hoverNode = !onRulers && !m_interact && !pen && !onSplit && overPicture && !hoverHandle && m_drag == 0 ? pickNode(lx, ly) : -1;
     const bool mapped = !m_docPaths.empty();
 
     if (!m_interact && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (ImGui::IsKeyDown(ImGuiKey_Space)) startDrag(3, 0, mouse.x, mouse.y);
-        else if (pen || onSplit || m_timeline.pathHot >= 0) {} // drawPen, the before/after line or the animation's path takes it
+        else if (pen || onSplit || onRulers || m_timeline.pathHot >= 0) {} // drawPen, the before/after line or the animation's path takes it
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
@@ -865,7 +877,7 @@ void App::drawPreview(double dt) {
                 if (m_handle && m_hasSelection) inside = selectedNodes(); // Shift, Ctrl: added to what is selected
                 for (const NodeBox& nb : m_ui->boxes(m_screen)) {
                     const ImVec2 p = toPanel(nb.x, nb.y), q = toPanel(nb.x + nb.w, nb.y + nb.h);
-                    if (nb.visible && nb.node < m_docPaths.size() && p.x >= lo.x && p.y >= lo.y && q.x <= hi.x && q.y <= hi.y) inside.push_back(m_docPaths[nb.node]);
+                    if (nb.visible && nb.node < m_docPaths.size() && !untouchable(nb.node) && p.x >= lo.x && p.y >= lo.y && q.x <= hi.x && q.y <= hi.y) inside.push_back(m_docPaths[nb.node]);
                 }
                 if (inside = topPaths(std::move(inside)); !inside.empty()) selectAll(std::move(inside));
             }

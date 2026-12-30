@@ -116,27 +116,27 @@ void diffMiddle(const std::vector<std::string_view>& a, const std::vector<std::s
 
 // ---------------------------------------------------------------- Files
 
-// "" when file is a name under assets that this tool may write
+// "" when file is a name under the rules' folder that this tool may write
 std::string badName(const WriteJob& job, const WriteRules& rules) {
     const std::string& f = job.file;
-    if (f.front() == '/' || f.back() == '/' || f.find_first_of("\\:") != std::string::npos) return "give the path under assets, with /";
+    if (f.front() == '/' || f.back() == '/' || f.find_first_of("\\:") != std::string::npos) return "give the path under " + rules.folder + ", with /";
     for (unsigned char c : f)
         if (c < 0x20) return "the name has a control character";
     for (size_t from = 0; from <= f.size();) {
         const size_t end = std::min(f.find('/', from), f.size());
         const std::string part = f.substr(from, end - from);
-        if (part.empty() || part == "." || part == "..") return "give the path under assets, without . and ..";
+        if (part.empty() || part == "." || part == "..") return "give the path under " + rules.folder + ", without . and ..";
         from = end + 1;
     }
     std::string all;
     for (const std::string& e : rules.extensions) {
         if (f.size() > e.size() && f.compare(f.size() - e.size(), e.size(), e) == 0) {
-            // A link inside assets may lead out of it
+            // A link inside the folder may lead out of it
             std::error_code ec;
-            const fs::path assets = fs::weakly_canonical(pathOf(job.project) / "assets", ec);
-            const fs::path real = fs::weakly_canonical(pathOf(job.project) / "assets" / pathOf(f), ec);
-            const auto [end, unused] = std::mismatch(assets.begin(), assets.end(), real.begin(), real.end());
-            return !ec && end == assets.end() ? "" : "it leads out of the assets folder";
+            const fs::path folder = fs::weakly_canonical(pathOf(job.project) / pathOf(rules.folder), ec);
+            const fs::path real = fs::weakly_canonical(pathOf(job.project) / pathOf(rules.folder) / pathOf(f), ec);
+            const auto [end, unused] = std::mismatch(folder.begin(), folder.end(), real.begin(), real.end());
+            return !ec && end == folder.end() ? "" : "it leads out of the " + rules.folder + " folder";
         }
         all += (all.empty() ? "" : ", ") + e;
     }
@@ -270,9 +270,9 @@ bool WriteJob::take(int& i, int argc, char** argv) {
 
 int runWrite(const WriteJob& job, const WriteRules& rules) {
     if (job.project.empty() || !pathExists(joinPath(job.project, "mealkit.project"))) return fail(job, "--project <folder with mealkit.project> is missing");
-    if (job.file.empty()) return fail(job, "give the path under assets");
+    if (job.file.empty()) return fail(job, "give the path under " + rules.folder);
     if (const std::string why = badName(job, rules); !why.empty()) return fail(job, why);
-    const std::string path = joinPath(joinPath(job.project, "assets"), job.file);
+    const std::string path = joinPath(joinPath(job.project, rules.folder), job.file);
     std::string raw;
     const bool exists = pathExists(path);
     if (exists && !readFile(path, raw)) return fail(job, "cannot read " + path);

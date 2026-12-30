@@ -283,12 +283,18 @@ size_t parseAt(const std::vector<std::string>& t, AtRule& out) {
 }
 
 // Lines of the same property replace each other from one style layer to the next
+std::string mergeKey(const std::string& line);
+} // namespace
+
+std::string lineKey(const std::string& line) { return mergeKey(line); }
+
+namespace {
 std::string mergeKey(const std::string& line) {
     const std::vector<std::string> t = split(line);
     if (t.empty()) return {};
     const std::string& k = t[0];
     if (k == "on" && t.size() > 2) return "on " + t[1] + " " + mergeKey(rest(line, 2));
-    if ((k == "span" || k == "gesture" || k == "setLocal") && t.size() > 1) return k + " " + t[1];
+    if ((k == "span" || k == "gesture" || k == "setLocal" || k == "sound") && t.size() > 1) return k + " " + t[1];
     if (k == "at") {
         AtRule rule;
         if (const size_t at = parseAt(t, rule)) return line.substr(0, line.size() - rest(line, at).size()) + mergeKey(rest(line, at));
@@ -600,6 +606,25 @@ bool Theme::number(const std::string& name, f32& out) const {
     return false;
 }
 
+bool readSound(const std::vector<std::string>& t, std::vector<Sound>& out) {
+    if (t.size() != 3) return false;
+    const auto name = std::find(std::begin(kSoundNames), std::end(kSoundNames), t[1]);
+    if (name == std::end(kSoundNames)) return false;
+    Sound sound{static_cast<SoundOn>(name - std::begin(kSoundNames)), t[2] == "none" ? std::string() : t[2]};
+    for (Sound& s : out)
+        if (s.on == sound.on) return s = std::move(sound), true;
+    out.push_back(std::move(sound));
+    return true;
+}
+
+const std::vector<std::string>* Theme::fontsOf(const std::string& language) const {
+    const std::string plain = language.substr(0, language.find_first_of("-_"));
+    for (const std::string& name : {language, plain})
+        for (const FontOrder& f : fonts)
+            if (f.language == name) return &f.files;
+    return nullptr;
+}
+
 // The property line a resource stands for
 std::string resourceLine(const Resource& r) {
     std::string line = r.kind == "paint" ? "fill" : r.kind == "image" ? "src" : r.kind;
@@ -680,6 +705,21 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
             if (repeated) report(lineNo, "map '" + t[1] + "' lists " + t[2] + " twice");
             else out.maps.push_back({t[1], t[2], rest(line, 3)});
             continue;
+        } else if (t[0] == "sound") {
+            if (!readSound(t, out.sounds)) report(lineNo, "sound press|focus|change|open|close|refuse <event|none>");
+            continue;
+        } else if (t[0] == "fonts") {
+            const bool repeated = t.size() > 1 && std::any_of(out.fonts.begin(), out.fonts.end(), [&](const FontOrder& f) { return f.language == t[1]; });
+            if (t.size() < 3) report(lineNo, "fonts <language> <file> [<file> ...]");
+            else if (repeated) report(lineNo, "fonts " + t[1] + " is listed twice");
+            else {
+                FontOrder order{t[1], {t.begin() + 2, t.end()}};
+                for (std::string& file : order.files)
+                    for (const char* ext : {".ttf", ".otf", ".ttc"})
+                        if (file.size() > 4 && file.ends_with(ext)) file.resize(file.size() - 4);
+                out.fonts.push_back(std::move(order));
+            }
+            continue;
         } else if (t.size() >= 3 && t[0] == "prompt") {
             bool repeated = false;
             for (const Prompt& p : out.prompts) repeated |= p.input == t[1];
@@ -700,7 +740,7 @@ bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors, const s
         } else {
             ok = false;
         }
-        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\", \"map <name> <value> <result>\", \"prompt <input> <picture or text>\" or \"style <name>\"");
+        if (!ok) report(lineNo, "expected \"color <name> #RRGGBB\", \"number <name> <value>\", \"paint|shadow|font|image <name> ...\", \"map <name> <value> <result>\", \"prompt <input> <picture or text>\", \"sound <when> <event>\", \"fonts <language> <file>\" or \"style <name>\"");
     }
     if (block.open) report(block.line, "style without end");
     if (anim.open) report(anim.line, "animate without end");
@@ -775,7 +815,7 @@ constexpr const char* kPropertyNames[] = {
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
     "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "modal", "multiline", "offsetField", "on", "opacity", "opens", "opacityField", "outline", "outlineColorField", "outlineField",
     "overflow", "pad", "padding", "padRange", "pageField", "popup", "radialPick", "radio", "moveTransition", "countUp", "play", "playDelay", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "sameWidth", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
-    "skewField", "slice", "slider", "slot", "span", "squeeze", "squeezeField", "src", "step", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
+    "skewField", "slice", "slider", "slot", "sound", "span", "squeeze", "squeezeField", "src", "step", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
     "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip", "typeKey",
     "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
 
@@ -1729,6 +1769,7 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
         }
         return fail(usage);
     }
+    if (k == "sound") return readSound(t, n.sounds) || fail("sound press|focus|change|open|close|refuse <event|none>");
     if (k == "repeat") {
         if ((args != 0 && args != 2) || (args == 2 && (!num(1, n.repeatDelay) || !num(2, n.repeatEvery) || n.repeatDelay < 0 || n.repeatEvery < 0.01f)))
             return fail("repeat [<delay seconds> <interval seconds>]");

@@ -183,4 +183,25 @@ Snap snapResize(const Box& box, u32 edges, const std::vector<Box>& others, const
     return out;
 }
 
+void snapToGuides(Snap& snap, const Box& box, u32 edges, const std::vector<f32>& down, const std::vector<f32>& across, f32 reach) {
+    for (const bool vertical : {true, false}) {
+        const f32 from = vertical ? box.x : box.y, size = vertical ? box.w : box.h;
+        const u32 lo = edges & (vertical ? 1u : 4u), hi = edges & (vertical ? 2u : 8u);
+        std::vector<f32> parts; // of the box that can lie on a line
+        if (!edges) parts = {from, from + size * 0.5f, from + size};
+        else if (lo) parts = {from};
+        else if (hi) parts = {from + size};
+        f32 best = reach, at = 0.0f;
+        bool found = false;
+        for (const f32 line : vertical ? down : across)
+            for (const f32 part : parts)
+                if (const f32 d = line - part; (d < 0 ? -d : d) <= (best < 0 ? -best : best)) best = d, at = line, found = true;
+        if (!found) continue;
+        (vertical ? snap.dx : snap.dy) = best;
+        std::erase_if(snap.lines, [&](const SnapLine& l) { return l.vertical == vertical; });
+        std::erase_if(snap.gaps, [&](const SnapGap& g) { return g.vertical != vertical; }); // gaps across belong to moves across
+        snap.lines.push_back({vertical, at, vertical ? box.y : box.x, vertical ? box.y + box.h : box.x + box.w});
+    }
+}
+
 } // namespace mkui

@@ -46,4 +46,9 @@ bool refersTo(const ThemeRef& ref, ThemeKind kind, const std::string& name);
 // Writes the new name at every reference, in the theme's own text also where it is defined. Gives how many places changed
 u32 renameThemeName(std::string& text, bool theme, ThemeKind kind, const std::string& name, const std::string& newName);
 
+// A line of the theme itself that starts with these words ("sound press", "fonts zh-TW"): what follows them, and writing it. An empty value
+// takes the line away; a new one goes after the last line with the same first word, else to the end
+bool themeLine(const std::string& text, const std::string& key, std::string& value);
+void setThemeLine(std::string& text, const std::string& key, const std::string& value);
+
 } // namespace mkui

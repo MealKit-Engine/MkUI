@@ -2,6 +2,7 @@
 
 #include "PenpotServer.h"
 #include "ThemeRename.h"
+#include "mkui/Merge.h"
 #include "mkui/AnimationSource.h"
 #include "mkui/Arrange.h"
 #include "mkui/Document.h"
@@ -27,6 +28,7 @@
 
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
+#include <mkcontract/Preview.h>
 
 #include <filesystem>
 #include <functional>
@@ -103,8 +105,13 @@ int focusCheck(const std::string& project, const std::string& only);
 // MkUI --theme-check: names the project's screens use that ui/theme.ui doesn't have (exit code 1), and theme entries nothing uses
 int themeCheck(const std::string& project); // tool/AppTheme.cpp
 
+struct FileEdits; // tool/FileWork.h
+
 class App {
 public:
+    bool startDrive(const std::string& script); // false: can't be read
+    bool driveDone() const;
+    const std::string& driveError() const; // empty: all went well
     struct FakeField {   // a view-model field the open screen uses
         std::string path; // "score", "stats.hp"; relative to the row for fields under a list
         std::string list; // the list whose rows hold it (empty: the screen's model); for a list in the rows of another one "squads[].members"
@@ -232,6 +239,50 @@ private:
     void closeChecks();                        // stops the work, frees the pictures
     bool dockBeside(const char* panel) const;  // before Begin of a panel a saved layout doesn't have yet
     std::shared_ptr<ChecksPanel> m_checks;
+    // Work across screens (tool/AppWork.cpp)
+    struct Work;
+    mutable std::shared_ptr<Work> m_work;
+    Work& work() const;
+    void closeWork(); // another project
+    void openFind();
+    void drawFind();
+    void replaceFoundTexts();
+    void editedOnDisk(const FileEdits& edits, bool done);
+    void pasteLookHere();
+    bool saveOwnCopy();
+    void mergeThemeFromDisk();
+    void noteConflicts(const std::vector<UiConflict>& conflicts);
+    void mergeFromDisk(); // the file changed while there are edits here: both
+    bool canVisit(int step) const; // -1 back, 1 forward
+    void visit(int step);
+    void noteVisit();
+    bool isHidden(const std::string& node) const;
+    bool isLocked(const std::string& node) const;
+    void toggleMark(const std::string& node, bool lock);
+    void saveNotes();
+    void showMarks();
+    bool untouchable(u32 docNode) const;
+    bool drawTreeMarks(const SourceNode& node, ImVec2 rowMin, ImVec2 rowMax, bool hovered, float& left);
+    const std::vector<float>& ownGuides(bool vertical) const;
+    bool& rulersShown();
+    void clearGuides();
+    bool drawRulers(ImDrawList& draw, ImVec2 lo, ImVec2 hi, const std::function<ImVec2(float, float)>& toPanel, float x, float y, float scale, bool hovered);
+    void recordFrame(const FrameInput& input, double dt);
+    void startRecording();
+    void toggleRecording();
+    void drawTests();
+    const std::vector<std::string>& projectSounds() const;
+    bool soundCombo(const char* id, bool has, std::string& value, const std::string& usual, const std::vector<std::string>& events) const;
+    void drawThemeLines();
+    bool& liveEdits();
+    // MkUI --drive (tool/Drive.cpp)
+    struct Drive;
+    std::shared_ptr<Drive> m_drive;
+    std::string driveStep(const std::string& line);
+    void driveFrame();
+    float m_onPanel[3] = {0, 0, 1}, m_panelAt[2] = {0, 0}; // the board's zero point and scale, the Preview panel's corner, on the window
+    void sendEdits();
+    void drawLiveEdits();
     // Timeline panel (tool/AppTimeline.cpp)
     void drawTimeline(double dt);
     bool timelineTracks(AnimationBlock& block, const mkkit::TimeArea& area, float& y); // the rows of keys and actions; true when it changed the block
@@ -447,6 +498,7 @@ private:
     std::string m_userDir;
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     std::vector<std::string> m_files; // "ui/menu.ui", "ui/components/x.ui"
+    std::vector<std::string> m_moduleFiles; // "modules/screens/ui/title.ui": of the installed modules, without those the project has a copy of
     std::vector<std::string> m_languages;
     std::string m_language;
     std::string m_file;       // open file (asset path), empty if none
@@ -488,7 +540,8 @@ private:
 
     struct Snapshot {
         std::string text, theme;
-        std::shared_ptr<ThemeRename> rename; // the step between this and the next state renamed a theme entry in the project's files
+        std::shared_ptr<ThemeRename> rename = {}; // the step between this and the next state renamed a theme entry in the project's files
+        std::shared_ptr<FileEdits> edits = {}; // ... wrote these files too
         bool operator==(const Snapshot&) const = default;
     };
     mkkit::History<Snapshot> m_history; // of the open screen and the theme together

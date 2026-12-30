@@ -1,5 +1,6 @@
 #include "mkui/ThemeSource.h"
 
+#include <sstream>
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
@@ -286,6 +287,71 @@ u32 renameThemeName(std::string& text, bool theme, ThemeKind kind, const std::st
     std::sort(places.begin(), places.end());
     for (size_t i = places.size(); i-- > 0;) text.replace(places[i], name.size(), newName);
     return static_cast<u32>(places.size());
+}
+
+namespace {
+
+// The lines outside of blocks: f(line) until it gives true
+template <class F>
+void topLines(const std::vector<Line>& lines, F&& f) {
+    for (size_t i = 0; i < lines.size(); ++i) {
+        ThemeKind kind;
+        const bool block = isWord(lines[i], 0, "animate") || (kindOf(lines[i], kind) && kind == ThemeKind::Style);
+        if (f(lines[i])) return;
+        if (block) i = blockEnd(lines, i);
+    }
+}
+std::vector<std::string> keyWords(const std::string& key) {
+    std::vector<std::string> out;
+    std::istringstream in(key);
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+bool startsWith(const Line& l, const std::vector<std::string>& key) {
+    for (size_t i = 0; i < key.size(); ++i)
+        if (!isWord(l, i, key[i].c_str())) return false;
+    return !key.empty();
+}
+
+} // namespace
+
+bool themeLine(const std::string& text, const std::string& key, std::string& value) {
+    const std::vector<std::string> k = keyWords(key);
+    bool found = false;
+    topLines(linesOf(text), [&](const Line& l) {
+        if (startsWith(l, k)) value = restOf(text, l, k.size()), found = true; // the last one counts
+        return false;
+    });
+    return found;
+}
+
+void setThemeLine(std::string& text, const std::string& key, const std::string& value) {
+    const std::vector<std::string> k = keyWords(key);
+    if (k.empty()) return;
+    const std::vector<Line> lines = linesOf(text);
+    std::vector<std::pair<size_t, size_t>> same;
+    size_t after = std::string::npos;
+    topLines(lines, [&](const Line& l) {
+        if (startsWith(l, k)) same.push_back({l.begin, l.end});
+        if (isWord(l, 0, k[0].c_str())) after = l.end;
+        return false;
+    });
+    const std::string line = key + " " + value;
+    if (!same.empty()) {
+        for (size_t i = same.size(); i-- > 0;) {
+            if (i == 0 && !value.empty()) text.replace(same[0].first, same[0].second - same[0].first, line);
+            else {
+                size_t end = same[i].second; // with its line break
+                if (end < text.size() && text[end] == '\r') ++end;
+                if (end < text.size() && text[end] == '\n') ++end;
+                text.erase(same[i].first, end - same[i].first);
+            }
+        }
+    } else if (!value.empty()) {
+        const std::string br = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+        if (after != std::string::npos) text.insert(after, br + line);
+        else text += (text.empty() || text.back() == '\n' ? "" : br) + line + br;
+    }
 }
 
 } // namespace mkui
