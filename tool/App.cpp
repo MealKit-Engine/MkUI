@@ -601,6 +601,7 @@ void App::frame(double dt) {
         drawMachines();
         drawRuntime();
         drawScreens();
+        drawAssets();
         drawFind();
         drawTests();
         drawHistory();
@@ -679,6 +680,8 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .enabled = [this, what] { return canEditNode() && movableCount() >= (what >= 6 ? 3 : 1); },
                               .run = [this, what] { arrange(what); }, .section = trn("Edit")};
     };
+    m_shell.help.page = "manual/ui.html";
+    m_shell.help.about = std::string("MkUI ") + MKUI_VERSION;
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
@@ -784,6 +787,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Runtime")),
         window(trn("Screens")),
         window(trn("History")),
+        window(trn("Assets")),
         window(trn("Find")),
         window(trn("Tests")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
@@ -925,12 +929,14 @@ void App::drawMenu() {
         drawSpaceMenu();
         drawEyesMenu();
         ImGui::Separator();
-        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens", "History", "Find", "Tests"});
+        m_shell.panelItems({"Files", "Library", "Tree", "Properties", "Values", "Theme", "Source", "Problems", "Preview", "Checks", "Timeline", "Machines", "Runtime", "Screens", "History", "Assets", "Find", "Tests"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
+        m_shell.viewItems();
         ImGui::EndMenu();
     }
+    m_shell.helpMenu();
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();

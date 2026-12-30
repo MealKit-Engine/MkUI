@@ -246,6 +246,8 @@ private:
     void closeWork(); // another project
     void openFind();
     void drawFind();
+    void drawAssets();
+    void openAsset(const std::string& path);
     void replaceFoundTexts();
     void editedOnDisk(const FileEdits& edits, bool done);
     void pasteLookHere();

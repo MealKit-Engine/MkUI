@@ -356,6 +356,8 @@ files the game reads as they are.
 - **Find** (Ctrl+Shift+F) looks for a name, text, action or color in every screen and in the theme, by property if wanted, and replaces the
   ticked places in all files at once, as one undo step.
 - **Back** and **Forward** (Alt+Left, Alt+Right, the mouse's thumb buttons) go through the screens that were open, with what was selected.
+- **Assets** shows the project's pictures, screens and fonts with small pictures and a search. A picture or component is dragged onto the preview;
+  a double click opens a screen or adds a picture to the screen.
 - **Hide** and **Lock**: the eye and the lock in a row of the **Tree** (Ctrl+H, Ctrl+L). A hidden node isn't drawn in the preview, until MkUI closes;
   a locked one isn't picked by the mouse. Neither changes the `.ui` file.
 - **View > Rulers and guides** (Shift+R): drag a line out of a ruler, and nodes snap to it; back onto the ruler takes it away. Guides and

@@ -1,6 +1,7 @@
 // MkUI window: work across screens. Find and replace, click tests, back and forward, guides, hidden and locked nodes, unsaved edits in the
 // running game, and taking in a file that changed on disk.
 #include "AppShared.h"
+#include "Checks.h"
 #include "FileWork.h"
 #include "mkui/Look.h"
 
@@ -17,6 +18,9 @@ struct App::Work {
     std::string key;     // what found was made from
     double time = -10.0; // when
     bool focus = false;
+    // Assets
+    mkkit::AssetPicker assets;
+    mkkit::Thumbnails pictures;
     // Tests
     struct Result {
         bool ran = false;
@@ -214,6 +218,44 @@ void App::editedOnDisk(const FileEdits& edits, bool done) {
         }
     }
     scanFiles();
+}
+
+// ---------------------------------------------------------------- Assets
+
+// The project's pictures, screens and fonts. Pictures and components are dragged onto the preview; a double click opens a screen or adds a picture
+void App::drawAssets() {
+    bool* open = m_shell.dock.panel("Assets"); // nullptr: closed
+    if (!open) return;
+    m_shell.dock.firstBeside("Problems");
+    if (!ImGui::Begin(panelTitle(kIconPictures, "Assets").c_str(), open) || m_project.empty()) {
+        ImGui::End();
+        return;
+    }
+    Work& w = work();
+    if (!w.pictures.decode)
+        w.pictures.decode = [](const std::string& file, mkkit::Pixels& out) {
+            std::string bytes;
+            u32 width = 0, height = 0;
+            if (!readText(pathOf(file), bytes) || !decodePicture(bytes, width, height, out.rgba)) return false;
+            out.width = static_cast<int>(width), out.height = static_cast<int>(height);
+            return true;
+        };
+    w.assets.project = m_project, w.assets.iconFont = iconFont;
+    w.assets.extensions = {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".ui", ".ttf", ".otf", ".svg"};
+    w.assets.thumbnail = [&w](const std::string& file, ImVec2& size) { return mkkit::hasExtension(file, {".png", ".jpg", ".jpeg", ".tga", ".bmp"}) ? w.pictures.get(file, &size) : ImTextureRef(); };
+    w.assets.menu = [this](const mkkit::AssetFile& f) { m_assetRename.menuItems(m_project, f.path, iconFont); };
+    if (const mkkit::AssetPicker::Result r = w.assets.draw(); r.opened) openAsset(r.opened->path);
+    ImGui::End();
+}
+
+void App::openAsset(const std::string& path) {
+    if (mkkit::hasExtension(path, {".ui"})) {
+        if (path == kThemeFile) m_shell.dock.show("Theme");
+        else requestFile(path);
+    } else if (mkkit::hasExtension(path, {".png", ".jpg", ".jpeg", ".tga", ".bmp"})) {
+        SourceNode n;
+        if (!m_file.empty() && !m_source.exported && m_sourceError.empty() && parseNodeText("image " + utf8Of(pathOf(path).stem()) + "\n  size 96 96\n  src " + path + "\nend\n", n)) insertNode(std::move(n));
+    }
 }
 
 // ---------------------------------------------------------------- Look, and a file that changed on disk

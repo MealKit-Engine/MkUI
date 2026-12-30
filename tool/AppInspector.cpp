@@ -1003,7 +1003,7 @@ void App::drawText() {
         return;
     }
     if (m_externalChange) {
-        ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), tr("Changed on disk."));
+        ImGui::TextColored(mkkit::warning(), tr("Changed on disk."));
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Put both together"))) mergeFromDisk();
         ImGui::SetItemTooltip("%s", tr("Goes by nodes and their properties. Where both changed the same one, yours stays and Problems lists it"));
@@ -1021,10 +1021,10 @@ void App::drawProblems() {
     bool* open = m_shell.dock.panel("Problems"); // nullptr: closed
     if (!open) return;
     ImGui::Begin(panelTitle(kIconWarning, "Problems").c_str(), open);
-    if (!m_sourceError.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", m_sourceError.c_str());
+    if (!m_sourceError.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_sourceError.c_str());
     if (m_screen != kNoScreen)
-        for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
-    for (const std::string& e : m_themeErrors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
+        for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
+    for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
     for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
     if (!m_actions.empty()) {

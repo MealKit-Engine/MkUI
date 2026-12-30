@@ -2,6 +2,7 @@
 
 // Helpers every part of mkui::tool's App uses (App.cpp and App*.cpp: one file per area of the window).
 
+#include <mkkit/AssetPicker.h>
 #include "mkui/Pseudo.h"
 #include "mkui/UiTest.h"
 #include "App.h"
@@ -49,6 +50,7 @@ namespace detail {
 
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 inline constexpr float kRuler = 18.0f; // thickness of the preview's rulers at 100 %
+inline constexpr const char* kIconPictures = "\xEF\x92\x88";   // image Assets
 inline constexpr const char* kIconFind = "\xEF\x9A\x8F";       // search Find
 inline constexpr const char* kIconTests = "\xEF\x87\x97";      // beaker Tests
 inline constexpr const char* kIconRecord = "\xEF\x99\xA1";     // record

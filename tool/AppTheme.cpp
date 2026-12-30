@@ -396,7 +396,7 @@ void App::drawTheme() {
             themeEdited();
         }
     }
-    for (const std::string& e : m_themeErrors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
+    for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     const char* tabs[] = {tr("Colors"), tr("Numbers"), tr("Shadows"), tr("Styles"), tr("Other")};
     form::beginSegments();
     for (int i = 0; i < 5; ++i)

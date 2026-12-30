@@ -808,3 +808,4 @@ Draw calls in the game = 게임의 드로우콜
 Saved as your own %s: the module's file stays as it is = 내 파일 %s(으)로 저장했어요. 모듈의 파일은 그대로예요
 Module %s = 모듈 %s
 Comes with the module. Saving a change makes your own copy in assets/ui, and the module's file stays as it is = 모듈에 들어 있는 화면이에요. 바꿔서 저장하면 assets/ui에 내 복사본이 생기고, 모듈의 파일은 그대로예요
+Assets = 에셋

@@ -688,6 +688,14 @@ void App::drawPreview(double dt) {
         }
         ImGui::EndDragDropTarget();
     }
+    if (std::string asset; mkkit::acceptAsset(asset, {".ui", ".png", ".jpg", ".jpeg", ".tga", ".bmp"})) { // out of Assets or another tool
+        const std::string stem = utf8Of(pathOf(asset).stem());
+        if (!mkkit::hasExtension(asset, {".ui"})) {
+            parseNodeText("image " + stem + "\n  size 96 96\n  src " + asset + "\nend\n", dropped);
+        } else if (asset.rfind("ui/components/", 0) == 0) {
+            dropped.kind = "use", dropped.args = asset, dropped.name = stem;
+        } else openAsset(asset);
+    }
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
     const float mx = (mouse.x - pos.x) / fit, my = (mouse.y - pos.y) / fit; // preview pixels
@@ -927,7 +935,7 @@ void App::drawPreview(double dt) {
                               : hoverHandle == (1 | 4) || hoverHandle == (2 | 8) ? ImGuiMouseCursor_ResizeNWSE
                                                                                  : ImGuiMouseCursor_ResizeNESW);
     const std::string zoom = mkkit::format("%d%%", static_cast<int>(std::lround(fit * 100.0f))); // the mouse and keys are in the shortcuts list (F1)
-    draw->AddText(ImVec2(cursor.x + 8, cursor.y + avail.y - ImGui::GetTextLineHeight() - 6), IM_COL32(200, 200, 200, 150), zoom.c_str());
+    draw->AddText(ImVec2(cursor.x + 8, cursor.y + avail.y - ImGui::GetTextLineHeight() - 6), ImGui::GetColorU32(mkkit::gray(11)), zoom.c_str());
     ImGui::End();
 }
 
