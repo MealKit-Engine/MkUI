@@ -10,4 +10,3 @@ wait 5
 expect disk art/ui/tests/menu.uitest press play
 expect disk art/ui/tests/menu.uitest expect action start play
 expect disk art/ui/tests/menu.uitest press quit
-capture /tmp/t1.png
