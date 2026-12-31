@@ -6,4 +6,5 @@ version @MKUI_VERSION@
 protocol 1
 opens .ui
 writes .ui
+checks 1
 references 1

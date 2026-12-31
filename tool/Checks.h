@@ -158,7 +158,8 @@ int screenChecks(const std::string& project, const CheckOptions& options);
 
 // What is wrong with a text of a .ui file before --write puts it at assets/<file> (mkcontract/Write.h): lines that can't be read and names
 // the theme doesn't have, for the theme or a component also in the files that use it; cut texts of a screen as warnings (tool/WriteCheck.cpp)
-std::vector<mkcontract::Finding> writeFindings(const std::string& project, const std::string& file, const std::string& text);
+// alone (--check-files): only what is in the file itself, not in the screens that use it
+std::vector<mkcontract::Finding> writeFindings(const std::string& project, const std::string& file, const std::string& text, bool alone = false);
 
 // --convert: older .ui files of the project and its modules in today's version of the format. "CONVERT ok|FAIL <file>" for each that
 // isn't yet, exit code 1 when one couldn't be. upgrade: another one for the tests (tool/Convert.cpp)
