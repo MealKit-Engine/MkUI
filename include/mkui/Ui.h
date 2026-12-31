@@ -341,6 +341,9 @@ public:
     bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
     bool wantsKeyboard() const;
     bool wantsKeyboard(u32 player) const; // several players: this one moves the focus of a screen, the others play on
+    // A screen would use this player's confirm, even before it shows a focus (a dialogue line): the game leaves the key that
+    // confirms alone, while its other keys play on. Of the last update, for keys pressed after it
+    bool takesConfirm(u32 player = 0) const;
     // The text input being typed in (wantsKeyboard with a field): its value and character limit, for a platform that edits
     // it elsewhere (Android's text dialog). false when no text input is being edited
     bool editingText(std::string& value, u32& maxLength) const;
