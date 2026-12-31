@@ -160,6 +160,27 @@ private:
     void textChanged();  // m_text was edited: parse it again, give it to the preview
     void sourceEdited(); // m_source was edited: write it into m_text
     void snapshot();     // an undo step back to the screen and theme as they are now
+    // The words of the screen (tool/AppWords.cpp)
+    std::vector<std::string> wordLanguages() const;
+    std::string typedLanguage() const;
+    std::string wordsOf(const std::string& language, const std::string& key) const;
+    bool writeWords(const std::vector<std::string>& languages, const std::string& key, const std::string& value, const std::string& screenBefore);
+    void makeTranslatable(const Path& path);
+    bool startTyping(const Path& path); // false: not a text node
+    void endTyping(bool keep);
+    void drawTyping(ImVec2 at, float width);
+    void drawWords(const std::string& key);
+    struct Typing {
+        bool on = false, focus = false, select = false;
+        int tries = 0;
+        Path path;
+        std::string key, language, text, was; // key empty: the node's own "content"
+        int session = 0;                      // a box of its own each time: ImGui remembers what one of the same name held
+    } m_type;
+    bool m_translate = false; // the Properties button was pressed: done after the panel is drawn
+    std::vector<std::pair<std::string, std::string>> m_words; // language, what the shown key says there
+    std::string m_wordsKey;
+    double m_wordsTime = 0;
     void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText, {}}); } // before: the screen's text
     void undo(bool redo);
     void drawHistory();

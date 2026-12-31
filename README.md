@@ -367,6 +367,9 @@ files the game reads as they are.
 - **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
   in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
   buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
+- **Words**: a double click on a text in the preview (or F2) types it in place; Enter keeps, Ctrl+Enter starts a line, Esc leaves it. A text with a
+  strings key is typed in the language the preview shows, and Properties has it in every language of the project (`assets/strings/<language>.txt`;
+  only that key's line changes). **Make translatable** turns a fixed text into a key named after the screen and the node. Ctrl+Z takes these back, the strings files too.
 - **Cut, Copy, Paste, Duplicate** (Ctrl+X, C, V, D) and **Wrap in frame** (Ctrl+G) work in the tree and the preview. The clipboard holds
   plain `.ui` text with the file's styles and animations the nodes use, so it pastes into another screen. Copies get new names, and
   lines naming another copied node (`thumb`, `focusUp`...) follow. **Paste look** (Ctrl+Shift+V) gives the selected nodes only the look of the copied

@@ -809,3 +809,7 @@ Saved as your own %s: the module's file stays as it is = 내 파일 %s(으)로 �
 Module %s = 모듈 %s
 Comes with the module. Saving a change makes your own copy in assets/ui, and the module's file stays as it is = 모듈에 들어 있는 화면이에요. 바꿔서 저장하면 assets/ui에 내 복사본이 생기고, 모듈의 파일은 그대로예요
 Assets = 에셋
+Edit text = 글 고치기
+Make translatable = 번역할 수 있게 만들기
+Gives the text a strings key, so each language can say it its own way = 글에 문자열 키를 붙여 언어마다 다르게 쓸 수 있게 합니다
+Nothing yet in this language = 이 언어에는 아직 없습니다

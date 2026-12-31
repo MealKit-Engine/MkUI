@@ -509,7 +509,9 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             ImGui::SetNextItemWidth(-1);
             if (inputLine("##content", content)) set("content", content);
             ImGui::SetItemTooltip(tr("{field} inserts a view model value"));
-        } else if (get(node, "key", content)) ImGui::TextDisabled(tr("Translated text: key %s"), content.c_str());
+            if (content.find('{') != 0 && ImGui::Button(tr("Make translatable"))) m_translate = true;
+            ImGui::SetItemTooltip(tr("Gives the text a strings key, so each language can say it its own way"));
+        } else if (get(node, "key", content)) drawWords(content);
         number(tr("Font size"), "fontSize", 24.0f, 0.25f, 1.0f, 1000.0f, "%.0f");
         std::string font;
         const bool hasFont = get(node, "font", font);
@@ -944,6 +946,10 @@ void App::drawProperties() {
         }
         if (const int what = std::exchange(m_arrangePick, -1); what >= 0) { // not inside drawInspector: it holds the node
             arrange(what);
+            n = findNode(m_source, m_selected);
+        }
+        if (std::exchange(m_translate, false)) {
+            makeTranslatable(m_selected);
             n = findNode(m_source, m_selected);
         }
         if (!ImGui::IsAnyItemActive()) m_inspectorActive = false;
