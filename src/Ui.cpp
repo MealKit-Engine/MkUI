@@ -398,6 +398,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
             if (n.motion.age < 1.0f) n.motion.age = d.moveTime > 0.0f && !calm ? std::min(1.0f, n.motion.age + step / d.moveTime) : 1.0f;
             for (RNode::Motion::Count& c : n.motion.counts) c.age = calm ? 1.0f : std::min(1.0f, c.age + step / std::max(d.countTime, 1e-3f));
             if (d.typeSpeed > 0.0f) typeOn(s, static_cast<i32>(i), step);
+            if (d.particles.on() || !n.particles.empty()) stepParticles(n, d, step);
             if (s.stateIndex[n.src] < 0) {
                 if (d.hasPlay && n.visible) playOn(s, static_cast<i32>(i), d.play, static_cast<f32>(dt)); // a node without states: only its own play line
                 continue;
@@ -580,6 +581,7 @@ void System::setImageStreaming(bool on, f32 budgetMs) {
     m->imageBudget = std::max(budgetMs, 0.0f);
 }
 bool System::imageStreaming() const { return m->atlas.streaming(); }
+void System::setPicture(const std::string& name, u32 width, u32 height, const u8* rgba) { m->atlas.setLive(name, width, height, rgba); }
 void System::preloadImage(const std::string& assetPath) { m->atlas.request(assetPath); }
 void System::preload(const std::string& uiPath) {
     m->ensureTheme();

@@ -82,6 +82,11 @@ bool DesignerHost::decodeImage(const std::string& bytes, u32& width, u32& height
     return decodePicture(bytes, width, height, rgba);
 }
 
+// The game gives a "live:" picture while it runs: here it is the same box a picture without a value has
+bool DesignerHost::standInPicture(const std::string&, u32& width, u32& height, std::vector<u8>& rgba) {
+    return decodeImage(kPlaceholderImage, width, height, rgba);
+}
+
 void DesignerHost::uploadAtlas(AtlasKind atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) {
     const size_t k = atlas == AtlasKind::Glyphs ? 0 : 1, page = x / kAtlasSize, pageBytes = static_cast<size_t>(kAtlasSize) * kAtlasSize * (k == 0 ? 1 : 4);
     x %= kAtlasSize;

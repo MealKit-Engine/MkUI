@@ -47,6 +47,8 @@ public:
     // The size decodeImage would give, without decoding (main thread): what is as large as its picture gets its place before the picture is there.
     // false: not known, such a picture is loaded on the spot
     virtual bool imageSize(const std::string& /*assetPath*/, u32& /*width*/, u32& /*height*/) { return false; }
+    // What to show for "live:<name>" before the program has given it (System::setPicture): a tool's stand-in. false: nothing is drawn
+    virtual bool standInPicture(const std::string& /*name*/, u32& /*width*/, u32& /*height*/, std::vector<u8>& /*rgba*/) { return false; }
     // How many pages an atlas may grow to (at most kMaxAtlasPages). A page more is only used once a single frame fills the ones before it.
     // With more than one, what is drawn from page p has p added to its u coordinates (Quad::uv, atlasPage), and uploads for it come with
     // p * kAtlasSize added to x

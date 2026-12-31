@@ -190,7 +190,7 @@ inline std::vector<std::string> words(const std::string& s) {
 }
 
 // The picture of a widget in the Library and of a node in the Tree (AppIcons.cpp)
-enum class WidgetIcon : u8 { Board, Frame, Shape, Component, Column, Row, Grid, Text, Dialogue, Image, Button, Toggle, Slider, Progress, Input, List, Ring, Portrait, Slots, Tooltip, Key, Scroll, Tabs, DropDown, Dialog, Stepper, Radial, Color, Menu, Pages, Keyboard, Radio };
+enum class WidgetIcon : u8 { Board, Frame, Shape, Component, Column, Row, Grid, Text, Dialogue, Image, Button, Toggle, Slider, Progress, Input, List, Ring, Portrait, Slots, Tooltip, Key, Scroll, Tabs, DropDown, Dialog, Stepper, Radial, Color, Menu, Pages, Keyboard, Radio, Particles };
 void drawWidgetIcon(ImDrawList* list, WidgetIcon icon, ImVec2 at, float side); // in the text color, dimmed when disabled
 WidgetIcon iconOf(const SourceNode& node, const Document& doc, const Theme& theme);
 std::string iconRoom(); // spaces in front of a row's name, where its picture goes
@@ -245,6 +245,11 @@ inline const Widget kWidgets[] = {
     {WidgetIcon::Tooltip, trn("Tooltip"), trn("A box that shows by the mouse. Name it in a node's Tooltip setting"),
      "frame tooltip\n  size hug hug\n  layout column\n  padding 8 14\n  radius 6\n  fill #101114F2\n  text tooltipText\n    content {tooltip}\n    fontSize 20\n"
      "    color #FFFFFF\n  end\nend\n"},
+    {WidgetIcon::Particles, trn("Confetti"), trn("Pieces that shoot up and fall when the screen shows"),
+     "frame confetti\n  size 320 24\n  particleBurst 120\n  particles 0 2.5\n  particleSpeed 200 560\n  particleDirection 0 90\n  particleGravity 0 520\n"
+     "  particleSize 18 10\n  particleSpin -360 360\n  particleColor #FFD24D #FF4D6D00\nend\n"},
+    {WidgetIcon::Particles, trn("Sparkles"), trn("Small lights that drift and fade over a box, such as a rare item"),
+     "frame sparkles\n  size 240 240\n  particles 14 1.2 2\n  particleSpeed 10 30\n  particleSize 10 0\n  particleColor #FFF4C2 #FFD24D00\nend\n"},
     {WidgetIcon::Key, trn("Key prompt"), trn("The key or button of an input action, for the device in use"),
      "text prompt\n  content <action:ui.confirm> Confirm\n  fontSize 26\n  color #FFFFFF\nend\n"},
     {WidgetIcon::Scroll, trn("Scroll area"), trn("Clips its content and scrolls it with the wheel or the gamepad"),

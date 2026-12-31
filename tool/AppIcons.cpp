@@ -177,6 +177,11 @@ void draw(const Pen& d, WidgetIcon icon) {
             for (const float x : {5.5f, 9.8f, 14.2f, 18.5f}) d.dot(x, y, 1.1f, d.ink);
         d.stroke(8, 15.7f, 16, 15.7f, d.accent);
         break;
+    case WidgetIcon::Particles: // dots flying up from a point
+        d.dot(12, 19, 2.6f, d.accent);
+        for (const auto& [x, y] : {std::pair{5.0f, 10.0f}, {12.0f, 5.0f}, {19.0f, 10.0f}}) d.dot(x, y, 2.0f, d.ink);
+        for (const auto& [x, y] : {std::pair{8.0f, 14.0f}, {16.0f, 14.0f}, {8.5f, 4.5f}, {17.0f, 4.0f}}) d.dot(x, y, 1.1f, d.soft);
+        break;
     case WidgetIcon::Radio:
         d.ring(12, 12, 8.5f, d.ink);
         d.dot(12, 12, 4.2f, d.accent);
@@ -207,7 +212,7 @@ WidgetIcon iconOf(const SourceNode& node, const Document& doc, const Theme& them
         const char* key;
         WidgetIcon icon;
     } kText[] = {{"textInput", WidgetIcon::Input}, {"typewriter", WidgetIcon::Dialogue}},
-      kFrame[] = {{"toggle", WidgetIcon::Toggle},    {"radio", WidgetIcon::Radio},      {"slider", WidgetIcon::Slider},     {"select", WidgetIcon::DropDown},
+      kFrame[] = {{"particles", WidgetIcon::Particles}, {"particleBurst", WidgetIcon::Particles}, {"toggle", WidgetIcon::Toggle},    {"radio", WidgetIcon::Radio},      {"slider", WidgetIcon::Slider},     {"select", WidgetIcon::DropDown},
                   {"step", WidgetIcon::Stepper},     {"typeKey", WidgetIcon::Keyboard}, {"pad", WidgetIcon::Color},         {"opens", WidgetIcon::DropDown},
                   {"button", WidgetIcon::Button},    {"closes", WidgetIcon::Button},    {"drag", WidgetIcon::Slots},        {"drop", WidgetIcon::Slots},
                   {"list", WidgetIcon::List},        {"scrollSnap", WidgetIcon::Pages}, {"scroll", WidgetIcon::Scroll},     {"modal", WidgetIcon::Dialog},

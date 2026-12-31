@@ -253,6 +253,14 @@ struct Size {
     bool drawn = false;
 };
 
+constexpr std::string_view kLive = "live:"; // pictures of setLive: no files
+bool isLive(const std::string& path) { return path.compare(0, kLive.size(), kLive) == 0; }
+
+struct LivePicture {
+    u32 w = 0, h = 0;
+    std::vector<u8> padded; // kept: the atlas may give its place to another
+};
+
 constexpr u32 kMostVectorPixels = 1020; // a side; larger ones are stretched
 
 // Pictures that aren't files are in the same map: a byte no path starts with, then the key. Short enough to allocate nothing
@@ -296,6 +304,7 @@ struct Atlas::Impl {
     Shelves glyphShelves, imageShelves;
     std::unordered_map<std::string, Image> images; // by asset path, or madeName
     std::unordered_map<std::string, VectorFile> vectors;
+    std::unordered_map<std::string, LivePicture> live; // by "live:<name>"
     bool streaming = false;
     std::vector<std::shared_ptr<ImageLoad>> loads; // in the order asked for
     std::unordered_set<std::string> atOnce; // pictures that lost their region while they were shown: not to be missing for a frame
@@ -895,6 +904,26 @@ ImageInfo Atlas::image(const std::string& assetPath) {
         return it->second.info;
     }
     if (!m->host) return m->noImage;
+    if (isLive(assetPath)) {
+        auto it = m->live.find(assetPath);
+        if (it == m->live.end()) {
+            u32 w = 0, h = 0;
+            std::vector<u8> pixels;
+            if (m->host->standInPicture(assetPath.substr(kLive.size()), w, h, pixels)) {
+                setLive(assetPath.substr(kLive.size()), w, h, pixels.data());
+                it = m->live.find(assetPath);
+            }
+        }
+        ImageInfo waiting; // nothing to draw yet, and nothing wrong
+        waiting.valid = waiting.loading = true;
+        if (it == m->live.end()) return waiting;
+        Image img;
+        img.used = m->frame;
+        if (!m->uploadPadded(img, it->second.w, it->second.h, it->second.padded)) return waiting;
+        const ImageInfo info = img.info;
+        m->images[assetPath] = std::move(img);
+        return info;
+    }
     if (isSvg(assetPath)) {
         const VectorFile& f = m->vectorFile(assetPath);
         return f.valid ? picture(assetPath, f.image.width, f.image.height) : m->noImage;
@@ -931,9 +960,33 @@ ImageInfo Atlas::image(const std::string& assetPath) {
     return info;
 }
 
+void Atlas::setLive(const std::string& name, u32 w, u32 h, const u8* rgba) {
+    const std::string path = std::string(kLive) + name;
+    const auto shown = m->images.find(path);
+    if (w == 0 || h == 0 || !rgba || w + 2 >= kSize || h + 2 >= kSize) {
+        if (w && h && m->host) m->host->log(LogLevel::Warn, "UI: live picture larger than the atlas - " + name);
+        m->live.erase(path);
+        if (shown != m->images.end()) {
+            if (shown->second.placed) m->imageShelves.release(shown->second.x, shown->second.y);
+            m->images.erase(shown);
+        }
+        return;
+    }
+    std::vector<u8> pixels(rgba, rgba + static_cast<size_t>(w) * h * 4);
+    LivePicture& p = m->live[path];
+    p.w = w, p.h = h, p.padded = Impl::paddedOf(pixels, w, h);
+    if (shown == m->images.end() || !shown->second.placed) return; // placed when something draws it
+    if (shown->second.info.width == w && shown->second.info.height == h && m->host) {
+        m->show(shown->second, w, h, shown->second.x, shown->second.y, p.padded);
+    } else {
+        m->imageShelves.release(shown->second.x, shown->second.y);
+        m->images.erase(shown);
+    }
+}
+
 ImageInfo Atlas::measured(const std::string& assetPath) {
     ImageInfo out = picture(assetPath, 0.0f, 0.0f);
-    if (!out.loading) return out;
+    if (!out.loading || isLive(assetPath)) return out;
     ImageLoad& l = **m->loadOf(assetPath);
     if (l.sizeW == 0 && !m->host->imageSize(assetPath, l.sizeW, l.sizeH)) {
         m->atOnce.insert(assetPath);
@@ -950,7 +1003,7 @@ void Atlas::setStreaming(bool on) {
 bool Atlas::streaming() const { return m->streaming; }
 
 void Atlas::request(const std::string& assetPath) {
-    if (!m->host || assetPath.empty() || isSvg(assetPath) || m->images.count(assetPath) || m->loadOf(assetPath) != m->loads.end()) return;
+    if (!m->host || assetPath.empty() || isSvg(assetPath) || isLive(assetPath) || m->images.count(assetPath) || m->loadOf(assetPath) != m->loads.end()) return;
     m->start(assetPath, false);
 }
 
@@ -1061,7 +1114,7 @@ void Atlas::reloadChanged() {
         m->resetGlyphs();
     }
     for (auto it = m->images.begin(); it != m->images.end();) {
-        if (it->first[0] == '\x01' || host.fileTime(it->first) == it->second.time) {
+        if (it->first[0] == '\x01' || isLive(it->first) || host.fileTime(it->first) == it->second.time) {
             ++it;
             continue;
         }

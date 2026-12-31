@@ -1093,6 +1093,7 @@ void System::Impl::emitNode(Screen& s, i32 index, f32 opacity, const f32 clip[4]
         q.flags = kQuadShape;
         quads.push_back(q);
     }
+    emitParticles(s, n, d, r, k, opacity, clip, ownMask);
     quadBoxes.resize(quads.size(), static_cast<u32>(index)); // all quads since the last node's
     // Children
     f32 childClip[4] = {clip[0], clip[1], clip[2], clip[3]};

@@ -371,6 +371,20 @@ struct LocalSet {
     std::string text;
 };
 
+// "particles": a small emitter on a node, in logical units. Its pictures are round dots, or the node's "src" on a frame
+struct Particles {
+    f32 rate = 0.0f, life[2] = {1.0f, 1.0f};        // a second; seconds (least, most)
+    u32 burst = 0;                                  // at once, each time the node shows
+    f32 speed[2] = {100.0f, 100.0f};                // units a second
+    f32 direction = 0.0f, spread = 360.0f;          // degrees clockwise from up, and how wide about that
+    f32 gravity[2] = {0.0f, 0.0f};                  // units a second a second
+    f32 size[2] = {12.0f, 12.0f};                   // at birth and at death
+    f32 spin[2] = {0.0f, 0.0f};                     // degrees a second (least, most)
+    ColorValue color0, color1;                      // at birth and at death
+    bool colored = false;                           // without "particleColor": white, fading out
+    bool on() const { return rate > 0.0f || burst > 0; }
+};
+
 struct Node {
     std::string name;
     std::string id; // Penpot shape id (exported files; layout comparison finds nodes by it)
@@ -393,6 +407,7 @@ struct Node {
     Shape shape;
     bool hidden = false, clip = false;
     bool clipRound = false;  // "clip round": children are cut to the node's rounded corners too, not only to its box
+    Particles particles;
     std::string mask;        // "mask ui/hexagon.png": the node and its children show through the picture's alpha, stretched over the box
     BlendMode blend = BlendMode::Normal; // "blend <mode>": the node's own shape, picture or text, not its shadow or children
     bool hasVisibleWhen = false; // "visible {field} [<op> <value>]"

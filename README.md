@@ -187,6 +187,10 @@ until `imagesLoading()` is 0. A host without threads needs nothing more: `render
 |---|---|
 | `fill linear <x0> <y0> <x1> <y1> <color> [place] <color> [place] ...`, `radial <x> <y> <rx> <ry> ...`, `conic <x> <y> <start> ...` | Any number of colors, each with its place (0 to 1) or spread evenly |
 | `shape ellipse\|polygon <corners> [rounding]\|star <points> [inner] [rounding]\|ring <thickness> [start] [sweep]\|path <w> <h> <SVG path data>` | What the frame's fill, stroke and shadows follow instead of its box. A path is stretched from w × h to the box |
+| `src live:<name>` | A picture the program makes, given each time it changes with `System::setPicture`: a video's frames, a portrait, a minimap. The Designer shows a box |
+| `particles <a second> <seconds> [<most>]`, `particleBurst <count>` | Confetti, sparkles, coins: pieces from the node's box (round, or a frame's `src`), at once when it shows and then steadily. Up to 500 a node; none with reduced motion |
+| `particleSpeed <min> [<max>]`, `particleDirection <degrees> [<spread>]`, `particleGravity <x> <y>` | How they fly, in units a second; direction 0 is up, without a spread all go that way |
+| `particleSize <birth> [<death>]`, `particleSpin <min> [<max>]`, `particleColor <birth> [<death>]` | How they look over their life; without a color white, fading out |
 | `src ui/icon.svg` | An SVG file: paths, shapes, strokes, gradients, groups and classes. No text, filters, masks or `use` (a warning says so). `currentColor` is white, for `tint` |
 | `strokeAlign inside\|center\|outside`, `dash <drawn> <left out> [<speed>]`, `strokeCap butt\|round\|square`, `strokeJoin miter\|round\|bevel` | The line of `stroke`. A speed makes the dashes of a box run around it |
 | `innerShadow <dx> <dy> <blur> <spread> <color>`, `glow <size> <color>` | Shadow inside the edge; a glow around it |
@@ -421,7 +425,7 @@ files the game reads as they are.
   that are blended in, every field it reads and what that reads now. **Speed** has the time of the last 240 frames, what they were made of
   (`System::stats`: time of the layout, draw calls as the engine makes them) and what is needlessly made again, and **Show overdraw** paints how often each place is drawn over.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
-  area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
+  area, cooldown ring, round picture, item slots, tooltip, key prompt, confetti, sparkles) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
   mouse when its children are free). **Make component** moves a selected frame into `ui/components/<name>.ui` and leaves a `use`;
   **Edit component** opens the file behind a `use`. Each widget has a small picture (`tool/AppIcons.cpp`), and the same

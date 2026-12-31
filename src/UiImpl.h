@@ -146,6 +146,10 @@ inline bool allowedText(const std::string& text, const Node& d, InputType type) 
 
 // ---------------------------------------------------------------- Screens
 
+struct Particle { // "particles": where it is from the node's corner, and how old
+    f32 x = 0, y = 0, vx = 0, vy = 0, age = 0, life = 1, angle = 0, spin = 0;
+};
+
 struct RNode {
     u32 src = 0;
     i32 parent = -1;
@@ -162,6 +166,10 @@ struct RNode {
     bool wasWanted = true;  // "visible" asked for the node last frame
     f32 typeTime = 0.0f;    // "typewriter": since its text began, and whether all of it is there
     bool typeDone = false;
+    std::vector<Particle> particles;
+    f32 particleDue = 0.0f;  // not yet one more
+    u32 particleSeed = 0;
+    bool burstDone = false;  // "particleBurst", since it showed
     std::vector<f32> propMix; // [property * State::Count + state]: only for nodes with per-property transitions
     std::string text; // text with bindings resolved
     bool placeholder = false; // the text input is empty and shows placeholder text
@@ -813,6 +821,8 @@ struct System::Impl {
     bool stepLink(const Screen& s, i32 step);
     f32 typeTimes(const RNode& n, const Node& d);
     void typeOn(Screen& s, i32 index, f32 dt);
+    void stepParticles(RNode& n, const Node& d, f32 dt); // Particles.cpp
+    void emitParticles(Screen& s, const RNode& n, const Node& d, const Rect& r, f32 k, f32 opacity, const f32 clip[4], u32 mask);
     static void caretPoint(const RNode& n, const Node& d, u32 glyph, f32& x, f32& y, f32& h);
     static u32 lineLast(const Shaped& sh, size_t line);
     static u32 glyphAt(const RNode& n, const Node& d, f32 x, f32 y);
