@@ -721,6 +721,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Paste look"), .chord = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V, .enabled = selected, .run = [this] { pasteLookHere(); }, .section = trn("Edit"), .keysApply = here},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelection(); }, .section = trn("Edit"),
          .flags = mkkit::kRepeat, .keysApply = here},
+        {.name = trn("Edit text"), .chord = ImGuiKey_F2, .enabled = selected, .run = [this] { startTyping(m_selected); }, .section = trn("Edit"), .keysApply = here},
+        {.name = trn("Make translatable"), .enabled = selected, .run = [this] { makeTranslatable(m_selected); }, .section = trn("Edit")},
         {.name = trn("Wrap in frame"), .chord = ImGuiMod_Ctrl | ImGuiKey_G, .enabled = selected, .run = [this] { wrapSelection(); }, .section = trn("Edit"),
          .keysApply = here},
         alignCommand(trn("Align left"), 0),
@@ -896,6 +898,7 @@ void App::drawMenu() {
         c.menuItem("Duplicate");
         c.menuItem("Delete node");
         ImGui::Separator();
+        c.menuItem("Edit text");
         c.menuItem("Wrap in frame");
         c.menuItem("Make component");
         c.menuItem("Undo asset rename");

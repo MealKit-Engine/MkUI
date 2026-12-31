@@ -3,6 +3,7 @@
 //
 //   open ui/menu.ui             select play title         command Duplicate         panel Find
 //   key Ctrl+Shift+V            type Hello                click play                click 960 540 (board units)
+//   doubleclick title
 //   drag play 40 0              interact on|off           wait 10 (frames)          copy <rest of the line> (\n: a new line)
 //   write ui/menu.ui from ui/other.ui                     another program saves the file     capture out.png
 //   expect file ui/menu.ui      expect selected play      expect selected none      expect saved      expect unsaved
@@ -119,7 +120,7 @@ std::string App::driveStep(const std::string& line) {
         std::string text = after(1);
         for (size_t at = 0; (at = text.find("\\n", at)) != std::string::npos; ++at) text.replace(at, 2, "\n");
         ImGui::SetClipboardText(text.c_str());
-    } else if (w[0] == "click" || w[0] == "drag") {
+    } else if (w[0] == "click" || w[0] == "drag" || w[0] == "doubleclick") {
         float x = 0, y = 0, ruler = 0;
         NodeBox box{};
         const bool dragging = w[0] == "drag", byPlace = !dragging && n == 3;
@@ -133,6 +134,8 @@ std::string App::driveStep(const std::string& line) {
         if (w[1] == "rulerX") px = m_onPanel[0] + 100.0f * m_onPanel[2], py = m_panelAt[1] + ruler;
         if (w[1] == "rulerY") px = m_panelAt[0] + ruler, py = m_onPanel[1] + 100.0f * m_onPanel[2];
         moveTo(px, py);
+        // A busy machine's frames can be further apart than a double click allows
+        if (w[0] == "doubleclick") onFrame([] { ImGui::GetIO().MouseDoubleClickTime = 60.0f; });
         button(true);
         if (dragging) {
             float dx = 0, dy = 0;
@@ -144,6 +147,10 @@ std::string App::driveStep(const std::string& line) {
             }
         }
         button(false);
+        if (w[0] == "doubleclick") {
+            button(true), button(false);
+            onFrame([] { ImGui::GetIO().MouseDoubleClickTime = 0.3f; });
+        }
     } else if (w[0] == "interact" && n == 2) m_interact = w[1] == "on";
     else if (w[0] == "wait" && n == 2) rest(static_cast<size_t>(std::clamp(std::atoi(w[1].c_str()), 0, 10000)));
     else if (w[0] == "write" && n == 4 && w[2] == "from") {

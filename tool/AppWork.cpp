@@ -217,6 +217,7 @@ void App::editedOnDisk(const FileEdits& edits, bool done) {
             m_themeExternal = false;
         }
     }
+    if (std::any_of(edits.files.begin(), edits.files.end(), [](const FileEdits::File& f) { return f.name.rfind("strings/", 0) == 0; })) m_host.loadStrings(m_language);
     scanFiles();
 }
 

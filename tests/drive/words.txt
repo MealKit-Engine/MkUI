@@ -1,0 +1,43 @@
+# The words of a screen: typed in place, made translatable, and typed again in the project's language
+doubleclick title
+type Good day
+key Enter
+expect text content Good day
+expect no text Good dayHello
+expect unsaved
+command Edit text
+type Never
+key Escape
+expect text content Good day
+expect no text Good dayHello
+command Undo
+expect text content Hello
+expect no text Good dayHello
+command Redo
+expect text content Good day
+expect no text Good dayHello
+command Edit text
+type Hi there
+# leaving the box keeps it
+click quit
+expect text content Hi there
+expect no text dayHi there
+select title
+command Make translatable
+expect text key menu.title
+expect no text content Hi there
+expect disk assets/strings/ko.txt menu.title = Hi there
+command Undo
+expect text content Hi there
+expect no text dayHi there
+expect no disk assets/strings/ko.txt menu.title
+command Redo
+expect disk assets/strings/ko.txt menu.title = Hi there
+command Edit text
+type Welcome
+key Enter
+expect disk assets/strings/ko.txt menu.title = Welcome
+expect no disk assets/strings/ko.txt Hi there
+expect text key menu.title
+command Undo
+expect disk assets/strings/ko.txt menu.title = Hi there

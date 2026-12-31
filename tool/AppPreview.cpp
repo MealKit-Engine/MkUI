@@ -868,6 +868,7 @@ void App::drawPreview(double dt) {
                 else if (!toggle) clearSelection();
                 startDrag(4, toggle ? 1 : 0, mouse.x, mouse.y);
             } else if (toggle) toggleSelect(path);
+            else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && startTyping(path)) select(path);
             else {
                 m_hasPressed = !m_also.empty() && isSelected(path); // a drag moves them all, a click selects this one
                 m_pressed = path;
@@ -932,6 +933,10 @@ void App::drawPreview(double dt) {
         draw->AddRect(from, mouse, IM_COL32(80, 170, 255, 200));
     }
     drawGuides(*draw, toPanel);
+    if (NodeBox typed{}; m_type.on && boxOf(m_type.path, typed)) {
+        const ImVec2 p = toPanel(typed.x, typed.y), q = toPanel(typed.x + typed.w, typed.y + typed.h);
+        drawTyping(p, q.x - p.x);
+    } else if (m_type.on) endTyping(false);
     if (pen) drawPen(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     if (!pen && !m_interact && !m_eyes.mirrored) drawAnimationPath(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     else m_timeline.pathHot = -1;
