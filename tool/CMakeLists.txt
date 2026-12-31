@@ -85,6 +85,13 @@ if(MKUI_BUILD_TESTS)
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/../tests/drive/run.cmake)
         set_tests_properties(mkui_drive_${name} PROPERTIES TIMEOUT 120)
     endforeach()
+    # The window as approved in tests/window (MkKit cmake/Golden.cmake; approve a change with MKKIT_GOLDEN_UPDATE=1)
+    if(NOT CMAKE_CROSSCOMPILING) # RunGolden starts the program itself, past Wine
+        include(${MKKIT_DIR}/cmake/Golden.cmake)
+        mkkit_golden_test(mkui_window_dark MkUI ../tests/window/dark.png ARGS --project ../drive/project --file ui/menu.ui --frames 40 --size 1300x820)
+        mkkit_golden_test(mkui_window_light MkUI ../tests/window/light.png ARGS --project ../drive/project --file ui/other.ui --frames 40 --size 1300x820 --theme light)
+        mkkit_golden_test(mkui_window_contrast MkUI ../tests/window/contrast.png ARGS --project ../drive/project --file ui/menu.ui --frames 40 --size 1300x820 --theme contrast --text-size 125)
+    endif()
 endif()
 
 # Manifest (version from project(mkui VERSION ...)). exe is written without an extension, .exe is appended on Windows

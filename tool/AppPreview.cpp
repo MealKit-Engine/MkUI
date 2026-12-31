@@ -786,7 +786,14 @@ void App::drawPreview(double dt) {
     renderPreview(res.w, res.h);
     m_focusMap = m_ui->focusMap(m_screen);
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(m_target)), pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    // In 16 pieces: SDL's software renderer (no GPU: virtual machines, remote desktops) leaves out half of one large textured quad
+    constexpr int kPieces = 4;
+    for (int gy = 0; gy < kPieces; ++gy)
+        for (int gx = 0; gx < kPieces; ++gx) {
+            const ImVec2 a(gx / float(kPieces), gy / float(kPieces)), b((gx + 1) / float(kPieces), (gy + 1) / float(kPieces));
+            draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(m_target)), ImVec2(pos.x + size.x * a.x, pos.y + size.y * a.y),
+                           ImVec2(pos.x + size.x * b.x, pos.y + size.y * b.y), a, b);
+        }
     if (m_space.on) { // no nodes are picked or moved there: a drag turns the panel
         if (!m_interact && ImGui::IsItemActive()) {
             m_space.yaw = std::clamp(m_space.yaw + io.MouseDelta.x * 0.4f, -80.0f, 80.0f);
