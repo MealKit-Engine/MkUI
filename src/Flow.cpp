@@ -1,6 +1,7 @@
 #include "mkui/Flow.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -37,7 +38,7 @@ Flow parseFlow(std::string_view text) {
     std::istringstream in{std::string(text)};
     bool top = true;
     for (std::string line; std::getline(in, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        while (!line.empty() && line.back() == '\r') line.pop_back();
         std::istringstream words(line);
         std::string key, a, b, c, more;
         words >> key;
@@ -54,7 +55,7 @@ Flow parseFlow(std::string_view text) {
         else if (key == "at" && !c.empty() && exact) {
             char *endX = nullptr, *endY = nullptr;
             const f32 x = std::strtof(b.c_str(), &endX), y = std::strtof(c.c_str(), &endY);
-            if (!*endX && !*endY) flow.places.push_back({a, x, y});
+            if (!*endX && !*endY && std::abs(x) <= 1e7f && std::abs(y) <= 1e7f) flow.places.push_back({a, x, y}); // also refuses nan
         }
     }
     return flow;

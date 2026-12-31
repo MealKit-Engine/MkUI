@@ -8,7 +8,7 @@
 
 namespace mkui::tool {
 
-std::vector<mkcontract::Finding> writeFindings(const std::string& project, const std::string& file, const std::string& text) {
+std::vector<mkcontract::Finding> writeFindings(const std::string& project, const std::string& file, const std::string& text, bool alone) {
     std::vector<mkcontract::Finding> out;
     if (file.rfind("ui/", 0) != 0) return {{true, 0, "the game reads .ui files from assets/ui"}};
     std::set<std::string> said; // a component's mistake comes up in every screen with it
@@ -57,7 +57,7 @@ std::vector<mkcontract::Finding> writeFindings(const std::string& project, const
     };
     if (isTheme) names(file, themeText);
     for (const std::string& name : files) {
-        if (name == kThemeFile || (screen && name != file)) continue;
+        if (name == kThemeFile || ((screen || alone) && name != file)) continue;
         std::string of;
         if (!host.readFile(name, of)) continue;
         upgradeUi(of);

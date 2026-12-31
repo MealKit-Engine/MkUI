@@ -3,6 +3,7 @@
 //         [--command <name>] [--palette <text>] [--frames N --capture <png>] [--drive <script>]
 //   MkUI --write ui/menu.ui --from <text file> --project <project folder> [--base <text file>] [--dry-run]   the whole new text of a file, checked
 //         first; --undo-write ui/menu.ui --project <project folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//         --check-files --project <project folder> checks every .ui of the project, --check-file ui/menu.ui one, writing nothing
 //   MkUI --find <text> [--replace <text>] [--match-case] [--whole-word] [--property <name>] [--dry-run] --project <project folder> [--file ui/menu.ui]
 //   MkUI --diff <old .ui> <new .ui>
 //   MkUI --merge <base> <ours> <theirs>    writes ours; git: [merge "mkui"] driver = MkUI --merge %O %A %B
@@ -84,7 +85,7 @@ int main(int argc, char** argv) {
     }
     if (write.asked()) {
         write.project = project;
-        return mkcontract::runWrite(write, {{".ui"}, [&](const std::string& text) { return mkui::tool::writeFindings(project, write.file, text); }});
+        return mkcontract::runWrite(write, {{".ui"}, [&](const std::string& text) { return mkui::tool::writeFindings(project, write.file, text, write.check); }});
     }
     if (taking) {
         if (project.empty()) {
