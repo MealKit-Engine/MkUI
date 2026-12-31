@@ -121,6 +121,7 @@ CheckResult ScreenChecker::run(const CheckView& view, bool measure) {
     Values values = valuesOf(view.file, view.set, view.language); // first: may run the view with everything on
     if (!m_hasLanguage || m_language != view.language) {
         m_host.loadStrings(view.language);
+        m_ui.setLocale(localeOf(view.language)); // its fonts and variants in the theme, numbers and dates
         m_language = view.language, m_hasLanguage = true;
     }
     m_ui.closeAll(); // nothing of the view before stays: transitions, scroll positions
@@ -329,6 +330,13 @@ int screenChecks(const std::string& project, const CheckOptions& options) {
         }
         files = {options.only};
     }
+    if (!options.language.empty()) {
+        if (options.language != kPseudoLanguage && std::find(checker.languages.begin(), checker.languages.end(), options.language) == checker.languages.end()) {
+            std::printf("FAIL no language %s\n", options.language.c_str());
+            return 1;
+        }
+        checker.languages = {options.language};
+    }
     if (files.empty()) {
         std::printf("FAIL no screens in %s\n", utf8Of(pathOf(project) / "assets" / "ui").c_str());
         return 1;
@@ -366,7 +374,7 @@ int screenChecks(const std::string& project, const CheckOptions& options) {
             const std::vector<CheckView> possible = checker.views(file, true), approved = approvedViews(project, file);
             std::vector<CheckView> views;
             for (const CheckView& v : possible)
-                if (v.language == checker.language && v.width == kReferenceW && v.height == kReferenceH) views.push_back(v);
+                if ((v.language == checker.language || v.language == options.language) && v.width == kReferenceW && v.height == kReferenceH) views.push_back(v);
             for (const CheckView& v : approved) {
                 const bool made = std::any_of(possible.begin(), possible.end(), [&](const CheckView& p) { return p.set == v.set && p.language == v.language; });
                 if (!made) {

@@ -35,6 +35,16 @@ struct Action {
 };
 
 enum class State : u8; // mkui/Document.h
+enum class SoundOn : u8;
+
+// A "sound" line of a node or the theme whose moment came: the game plays this event of its sounds (without a place in the world)
+struct SoundCue {
+    std::string event;
+    SoundOn on{};
+    ScreenId screen = kNoScreen;
+    std::string node;
+    i32 player = 0; // whose input it was
+};
 
 // A key that edits text, in the order pressed
 struct TextKey {
@@ -179,6 +189,8 @@ struct NodeBox {
 // What the last update and render did, for a profiler
 struct FrameStats {
     f32 updateMs = 0, renderMs = 0; // render lays out too
+    f32 layoutMs = 0;    // of renderMs: reading the bound fields, breaking texts, placing the nodes
+    u32 drawCalls = 0;   // what a renderer needs for the quads (Draw.h drawCalls), panels included
     u32 screens = 0, nodes = 0, visibleNodes = 0;
     u32 quads = 0, masks = 0, panels = 0;
     u32 rebuilds = 0;     // screens whose nodes were made anew: a list got rows or lost some, a file changed
@@ -281,7 +293,8 @@ public:
     void bind(ScreenId screen, Model viewModel); // must live while the screen is open
     void setSafeMargin(f32 share); // a TV cuts the edges: "safeArea" nodes keep this share of the width and height free on each side (0 to 0.2)
     void setScale(f32 uiScale);
-    // How numbers, dates and plurals are written: setLocale(localeOf("ko")). English until then
+    // How numbers, dates and plurals are written: setLocale(localeOf("ko")). English until then. The theme's lines for the language count too:
+    // "fonts ko ..." and "variant ko ..."
     void setLocale(const Locale& locale);
     // Letters this much larger (0.5 to 3). Boxes that hug their text grow, "autoSize" keeps inside its box; "textScale off" on a text keeps it
     void setTextScale(f32 scale);
@@ -319,6 +332,8 @@ public:
     // This screen only listens to that player's navigation (-1: everyone's) and is laid out in a part of the display (nullptr: all of it)
     void setPlayer(ScreenId screen, i32 player, const Viewport* part = nullptr);
     const std::vector<Action>& actions() const;
+    // What the last update asks to play, with what open(), close() and press() asked for before it. An event is in it once
+    const std::vector<SoundCue>& sounds() const;
     bool wantsMouse() const;
     bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
     bool wantsKeyboard() const;

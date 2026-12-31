@@ -1,0 +1,7 @@
+# One script of tests/drive on a fresh copy of the project (tool/CMakeLists.txt)
+file(REMOVE_RECURSE ${WORK})
+file(COPY ${CMAKE_CURRENT_LIST_DIR}/project/ DESTINATION ${WORK})
+execute_process(COMMAND ${MKUI} --drive ${SCRIPT} --project ${WORK} --file ui/menu.ui RESULT_VARIABLE code)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "exit code ${code}")
+endif()

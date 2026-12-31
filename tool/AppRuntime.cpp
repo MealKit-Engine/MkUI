@@ -167,6 +167,8 @@ void App::drawCosts() {
         const auto percent = [](float v) { return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%"; };
         cell(tr("Nodes"), std::to_string(s.visibleNodes) + " / " + std::to_string(s.nodes));
         cell(tr("Quads"), std::to_string(s.quads));
+        cell(tr("Draw calls in the game"), std::to_string(s.drawCalls));
+        cell(tr("Layout"), mkkit::format("%.2f ms", static_cast<double>(s.layoutMs)));
         cell(tr("Draw calls as triangles"), std::to_string(m_list.commands.size()));
         cell(tr("Masks"), std::to_string(s.masks));
         cell(tr("Texts laid out"), std::to_string(s.textsShaped));

@@ -5,9 +5,13 @@
 // Most useful built with -fsanitize=address,undefined.
 #include "mkui/AnimationSource.h"
 #include "mkui/Document.h"
+#include "mkui/Find.h"
+#include "mkui/Look.h"
+#include "mkui/Merge.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
+#include "mkui/UiTest.h"
 #include "mkui/Values.h"
 
 #include <cstdio>
@@ -66,12 +70,12 @@ public:
     void uploadAtlas(mkui::AtlasKind, u32, u32, u32, u32, const u8*) override {}
 };
 
-const char* const kTheme = "color ink #101010\ncolor accent #FFAA00\npaint panel linear 0 0 0 1 $ink $accent\nshadow soft 0 2 8 0 #00000080\n"
+const char* const kTheme = "sound focus a.tick\nsound change a.step\nfonts en a b\nvariant en color ink #202020\ncolor ink #101010\ncolor accent #FFAA00\npaint panel linear 0 0 0 1 $ink $accent\nshadow soft 0 2 8 0 #00000080\n"
                            "map rank 1 Gold\nmap rank * Other\nprompt pad.A ui/a.png\nstyle card\n  fill $panel\n  radius 8\n  on hover fill $accent\nend\n"
                            "animate pulse\n  key 0 opacity 0.5\n  key 1 opacity 1 easeOut\n  loop pingpong\nend\n";
 const char* const kPart = "@format ui 1\nparam field hp\nparam label Text\nboard part 200 60\n  layout row\n  gap 4\n  text label\n    content @label {@field:f1}\n  end\n  slot\nend\n";
 const char* const kScreens[] = {
-    "@format ui 1\nanimate in\n  x -40 0\n  duration 0.3\n  loop once\nend\nstyle title\n  fontSize 30\n  color $accent\nend\nboard a 1920 1080\n  navigation\n  firstFocus go\n  back a.back\n  safeArea\n"
+    "@format ui 1\nanimate in\n  x -40 0\n  duration 0.3\n  loop once\nend\nstyle title\n  fontSize 30\n  color $accent\nend\nboard a 1920 1080\n  navigation\n  sound open a.open\n  sound press a.press\n  firstFocus go\n  back a.back\n  safeArea\n"
     "  frame bar\n    pos 10 10\n    size 600 80\n    layout row wrap\n    padding 4 8\n    gap 6\n    align center\n    justify space-between\n    style card\n    clip round\n    play in\n"
     "    text t\n      style title\n      size fill hug\n      content Hello <1>big</1> {name|none} {rank:map rank} <action:confirm> <img:ui/a.png>\n      span 1 color #FF0000\n      span 1 size 40\n      outline 2 #000000\n      wrap word\n      maxLines 2\n      overflow ellipsis\n    end\n"
     "    frame go\n      size 100 40\n      button a.go\n      fill #203040\n      on hover fill #405060\n      on show opacity 0\n      on hide opacity 0\n      transition fill 0.2 easeOut delay 0.05\n      when {hp} < 0.25 fill #C03030\n      tooltip tip Some text\n      focusDown on\n    end\n"
@@ -112,9 +116,10 @@ std::vector<std::string> linesOf(const std::string& text) {
     return out;
 }
 
-std::string mutate(const std::vector<std::string>& corpus, Random& random) {
-    static const char* const kValues[] = {"0", "-1", "1e30", "-1e30", "nan", "inf", "1e-30", "4294967296", "-2147483649", "99999999999999999999", "fill", "hug", "none", "{", "}", "{}", "{:}", "{|}",
+const char* const kValues[] = {"0", "-1", "1e30", "-1e30", "nan", "inf", "1e-30", "4294967296", "-2147483649", "99999999999999999999", "fill", "hug", "none", "{", "}", "{}", "{:}", "{|}",
                                           "$", "$ink", "@field", "#", "#12", "#GGGGGG", "", "<1>", "</1>", "<img:>", "<action:>", "ui/part.ui", "ui/self.ui", "\xFF\xFE", "\xE2\x80", "%", "1fr", "0fr", "100%"};
+
+std::string mutate(const std::vector<std::string>& corpus, Random& random) {
     std::vector<std::string> lines = linesOf(corpus[random.below(corpus.size())]);
     const std::vector<std::string> other = linesOf(corpus[random.below(corpus.size())]);
     const u32 edits = 1 + random.below(8);
@@ -183,6 +188,25 @@ bool round(u64 seed, const std::vector<std::string>& corpus, const std::string& 
     if (const std::vector<mkui::AnimationBlock> blocks = mkui::animationBlocks(text); !blocks.empty() && blocks[0].plain) mkui::setAnimation(moved, blocks[0]);
     mkui::playLength(mkui::playSteps(doc, doc.animations));
     mkui::themeRefs(text, false);
+
+    { // two broken versions of one file: a merge of readable ones is readable
+        const std::string other = mutate({text}, random), third = mutate({text}, random);
+        const mkui::UiMerge merged = mkui::mergeUi(text, other, third, random.chance(50));
+        mkui::Source a, b;
+        if (merged.readable && mkui::parseSource(other, a) && mkui::parseSource(third, b) && mkui::parseSource(text, a) && !mkui::parseSource(merged.text, a)) {
+            std::printf("seed %llu: a merged screen can't be read\n", static_cast<unsigned long long>(seed));
+            return false;
+        }
+        mkui::diffUi(text, other);
+        mkui::FindOptions find;
+        find.text = kValues[random.below(std::size(kValues))], find.wholeWord = random.chance(50);
+        mkui::replaceText(text, find, "x");
+        mkui::UiTest test;
+        mkui::parseUiTest(text, test);
+        mkui::CopiedNodes copied;
+        if (mkui::parseSource(text, a) && mkui::parseSource(other, b) && mkui::parseCopied(mkui::writeCopied(b, {{0}}), copied))
+            mkui::pasteLook(a, {{0}, {1}}, copied.nodes[0], copied.blocks, doc, nullptr);
+    }
 
     mkui::ValueModel vm;
     vm.set("name", "Some name"), vm.set("hp", 0.2f), vm.set("rank", 1), vm.set("on", true), vm.set("choice", 1), vm.set("vol", 0.5f);

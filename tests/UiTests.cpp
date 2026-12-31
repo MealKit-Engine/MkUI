@@ -4,15 +4,20 @@
 #include "mkui/Check.h"
 #include "mkui/Document.h"
 #include "mkui/Draw.h"
+#include "mkui/Find.h"
 #include "mkui/Flow.h"
 #include "mkui/Format.h"
 #include "mkui/Host.h"
 #include "mkui/Import.h"
+#include "mkui/Look.h"
+#include "mkui/Merge.h"
 #include "mkui/PathEdit.h"
+#include "mkui/Pseudo.h"
 #include "mkui/Raster.h"
 #include "mkui/Source.h"
 #include "mkui/ThemeSource.h"
 #include "mkui/Ui.h"
+#include "mkui/UiTest.h"
 #include "mkui/Values.h"
 #include "mkui/Vector.h"
 
@@ -4221,7 +4226,289 @@ void testSolo() {
     check(draw() == all - 1, "a closed screen hides nobody");
 }
 
+namespace {
+
+// "sound" lines: which event is asked for, when and once
+void testSounds() {
+    using mkui::SoundOn;
+    const std::string theme = "@format ui 1\nsound press ui/click\nsound focus ui/tick\nsound refuse ui/no\nsound open ui/open\nstyle quiet\n  sound press none\nend\n";
+    const std::string text = "@format ui 1\nboard t 1000 500\n  navigation\n  sound close ui/shut\n  frame a\n    pos 0 0\n    size 100 100\n    button a\n  end\n  frame b\n    pos 0 100\n    size 100 100\n    button b\n    sound press ui/start\n  end\n"
+                             "  frame c\n    pos 0 200\n    size 100 100\n    button c\n    style quiet\n  end\n  frame d\n    pos 0 300\n    size 100 100\n    button d\n    disabled locked\n  end\n"
+                             "  frame e\n    pos 200 0\n    size 100 20\n    slider vol 0 1 0.1\n    sound change ui/step\n  end\nend\n";
+    Bench b;
+    b.vm.set("vol", 0.5f), b.vm.set("locked", true);
+    const auto heard = [&] {
+        std::string out;
+        for (const mkui::SoundCue& c : b.ui.sounds()) out += (out.empty() ? "" : " ") + c.event;
+        return out;
+    };
+    const auto click = [&](float x, float y) {
+        b.mouse(x, y, true, true);
+        std::string out = heard();
+        b.mouse(x, y, false);
+        return out + heard();
+    };
+    b.open(text, theme);
+    check(b.errors().empty() && heard() == "ui/open", "opening a screen that takes the focus plays the theme's sound");
+    b.mouse(50, 50, false);
+    check(heard() == "ui/tick" && b.ui.sounds()[0].node == "a" && b.ui.sounds()[0].on == SoundOn::Focus, "the pointer comes to a button");
+    b.mouse(52, 50, false);
+    check(heard().empty(), "and stays there");
+    check(click(50, 50) == "ui/click", "a press");
+    b.mouse(50, 150, false);
+    check(click(50, 150) == "ui/start", "a node's own sound comes before the theme's");
+    b.mouse(50, 250, false);
+    check(click(50, 250).empty(), "none keeps it quiet, from a style too");
+    b.mouse(50, 350, false);
+    check(heard().empty() && click(50, 350) == "ui/no", "a disabled button refuses");
+    b.mouse(210, 10, false);
+    b.mouse(210, 10, true, true);
+    b.frame(0.1);
+    b.mouse(280, 10, true);
+    check(heard() == "ui/step", "a slider being dragged");
+    b.mouse(281, 10, true);
+    b.mouse(282, 10, true);
+    check(heard().empty(), "but not every frame of it");
+    b.mouse(282, 10, false);
+    b.in.mouse = false, b.in.navigation = true, b.in.down = true;
+    b.frame();
+    check(heard() == "ui/tick", "the gamepad moves the focus");
+    b.ui.close(b.screen);
+    b.frame();
+    check(heard() == "ui/shut", "a screen closes");
+    Bench plain;
+    plain.open(text.substr(0, text.find("  sound close")) + "  frame a\n    size 100 100\n    button a\n  end\nend\n");
+    plain.mouse(50, 50, true, true);
+    check(plain.ui.sounds().empty(), "without lines nothing plays");
+    Bench hud;
+    hud.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 100 100\n  end\nend\n", theme);
+    check(hud.ui.sounds().empty(), "the theme's open is for menus, not for what the game shows all the time");
+    MemoryHost host;
+    mkui::Document doc;
+    std::vector<std::string> errors;
+    check(!mkui::parseDocument("board t 10 10\n  sound pres ui/a\nend\n", "ui/x.ui", doc, host) && !doc.errors.empty(), "an unknown moment is a mistake");
+}
+
+void testLanguageTheme() {
+    MemoryHost host;
+    host.files["ui/theme.ui"] = "@format ui 1\nfonts ja NotoJP.ttf Pretendard\nfonts pt-BR B\nfonts pt A\ncolor ink #111111\nnumber big 20\nvariant ar number big 24\nvariant dark color ink #EEEEEE\n";
+    host.files["ui/t.ui"] = "@format ui 1\nboard t 1000 500\n  frame a\n    size $big 10\n    fill $ink\n  end\nend\n";
+    mkui::Theme theme;
+    std::vector<std::string> errors;
+    check(mkui::loadTheme(theme, host, &errors) && errors.empty() && theme.fonts.size() == 3, "fonts lines are read");
+    const auto first = [&](const char* language) {
+        const std::vector<std::string>* files = theme.fontsOf(language);
+        return files && !files->empty() ? files->front() : std::string();
+    };
+    check(first("ja") == "NotoJP" && first("ja-JP") == "NotoJP" && first("pt-BR") == "B" && first("pt-PT") == "A" && first("ko").empty(), "the whole tag first, then its language");
+    mkui::System ui(host, mkui::valueBinder());
+    const mkui::ScreenId s = ui.open("ui/t.ui");
+    const auto width = [&] {
+        ui.update({}, {0, 0, 1000, 500}, 1.0);
+        ui.render();
+        return ui.boxes(s)[1].w;
+    };
+    check(near(width(), 20), "the theme as it is");
+    ui.setLocale(mkui::localeOf("ar"));
+    check(near(width(), 24), "a variant with the language's name counts in that language");
+    ui.setLocale(mkui::localeOf("en"));
+    check(near(width(), 20), "and not in another");
+    std::string out;
+    mkui::pseudoText("Hi {name} <1>all</1>", out);
+    check(out.find("{name}") != std::string::npos && out.find("<1>") != std::string::npos && out.find("Hi") == std::string::npos && out.size() > 24, "stand-in text keeps fields and tags");
+}
+
+void testDrawCalls() {
+    std::vector<mkui::Quad> quads(5);
+    for (mkui::Quad& q : quads) q.rect[2] = q.rect[3] = 10, q.color0 = 0xFFFFFFFFu;
+    check(mkui::drawCalls({}, 100, 100) == 0 && mkui::drawCalls(quads, 100, 100) == 1, "quads of one kind are one draw call");
+    quads[2].flags |= mkui::kQuadAdd;
+    check(mkui::drawCalls(quads, 100, 100) == 3, "another blend in between makes three");
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  frame a\n    size 100 100\n    fill #FFFFFF\n  end\nend\n");
+    b.frame();
+    check(b.ui.stats().drawCalls == 1 && b.ui.stats().layoutMs >= 0.0f && b.ui.stats().layoutMs <= b.ui.stats().renderMs + 0.01f, "and the system counts them");
+}
+
+void testFind() {
+    const std::string text = "board menu 100 100\n  text ink\n    content Ink and inkwell\n    fill $ink\n    on hover fill $ink2\n  end\nend\n";
+    mkui::FindOptions o;
+    o.text = "ink";
+    check(mkui::findText(text, o).size() == 5, "found whatever the case");
+    o.matchCase = true;
+    check(mkui::findText(text, o).size() == 4, "or as written");
+    o.wholeWord = true;
+    const std::vector<mkui::FindHit> hits = mkui::findText(text, o);
+    check(hits.size() == 2 && hits[0].line == 2 && hits[1].line == 4 && hits[1].shown == "fill $ink" && hits[1].shownAt == 6, "whole words, with their line");
+    o.property = "fill", o.wholeWord = false;
+    check(mkui::findText(text, o).size() == 2, "only in fill lines, those of states too");
+    mkui::u32 done = 0;
+    check(mkui::replaceText(text, o, "tint", {false, true}, &done).find("on hover fill $tint2") != std::string::npos && done == 1, "only the picked one is replaced");
+    o = {};
+    o.text = "in", o.matchCase = true;
+    check(mkui::replaceText("in in\n", o, "inin") == "inin inin\n", "what was put in isn't searched again");
+}
+
+void testLook() {
+    const std::string text = "@format ui 1\nstyle card\n  fill #111111\n  radius 4\nend\nstyle row\n  layout row\nend\nboard t 100 100\n  frame a\n    pos 5 5\n    size 20 20\n    style card\n    stroke 1 #FFFFFF\n    on hover fill #222222\n    button go\n  end\n"
+                             "  frame b\n    pos 50 5\n    style row\n    fill #ABCDEF\n    shadow 0 1 2 0 #000000\n    frame in\n    end\n  end\n  text c\n    opacity 0.5\n    color #333333\n    content Hi\n  end\nend\n";
+    MemoryHost host;
+    mkui::Document doc;
+    mkui::parseDocument(text, "ui/a.ui", doc, host);
+    mkui::Source s;
+    mkui::parseSource(text, s);
+    mkui::CopiedNodes copied;
+    check(mkui::parseCopied(mkui::writeCopied(s, {{0}}), copied) && mkui::pasteLook(s, {{1}, {2}}, copied.nodes[0], copied.blocks, doc, nullptr) == 2, "a copied node gives its look");
+    const std::string out = mkui::writeSource(s);
+    const std::string b = out.substr(out.find("  frame b"), out.find("  text c") - out.find("  frame b"));
+    check(b.find("style row card\n") != std::string::npos && b.find("stroke 1 #FFFFFF") != std::string::npos && b.find("on hover fill #222222") != std::string::npos, "fills, borders, states and styles");
+    check(b.find("#ABCDEF") == std::string::npos && b.find("shadow") == std::string::npos && b.find("pos 50 5") != std::string::npos && b.find("button") == std::string::npos && b.find("size") == std::string::npos,
+          "in place of its own; its place and what it does stay");
+    const std::string c = out.substr(out.find("  text c"));
+    check(c.find("#333333") != std::string::npos && c.find("Hi") != std::string::npos && c.find("fill") == std::string::npos && c.find("opacity") == std::string::npos, "a text only takes what both have");
+    mkui::Source other;
+    mkui::parseSource("@format ui 1\nboard o 10 10\n  frame x\n  end\nend\n", other);
+    mkui::Document otherDoc;
+    mkui::parseDocument(mkui::writeSource(other), "ui/o.ui", otherDoc, host);
+    mkui::pasteLook(other, {{0}}, copied.nodes[0], copied.blocks, otherDoc, nullptr);
+    check(mkui::writeSource(other).find("style card\n  fill #111111") != std::string::npos, "its style comes along to another file");
+}
+
+void testMerge() {
+    const std::string base = "@format ui 1\nstyle card\n  fill #111111\nend\n\nboard t 100 100\n  # the menu\n  frame a\n    pos 0 0\n    size 10 10\n    fill #000000\n  end\n\n  frame b\n    pos 0 20\n    text label\n      content Hi\n      fontSize 20\n    end\n  end\n  frame c\n    size 5 5\n    radius 3\n    fill #0A0A0A\n  end\nend\n";
+    const auto with = [](std::string text, const std::string& from, const std::string& to) { return text.replace(text.find(from), from.size(), to); };
+    const auto merged = [&](const std::string& ours, const std::string& theirs) { return mkui::mergeUi(base, ours, theirs); };
+    check(merged(base, with(base, "Hi", "Yo")).text == with(base, "Hi", "Yo") && merged(with(base, "Hi", "Yo"), base).text == with(base, "Hi", "Yo"), "only one side changed something");
+    // Lines next to each other: a text merge would stop here
+    mkui::UiMerge m = merged(with(base, "pos 0 0", "pos 1 1"), with(base, "size 10 10", "size 20 20"));
+    check(m.conflicts.empty() && m.text == with(with(base, "pos 0 0", "pos 1 1"), "size 10 10", "size 20 20"), "two properties of one node");
+    m = merged(with(base, "#000000", "#FF0000"), with(base, "#000000", "#00FF00"));
+    check(m.conflicts.size() == 1 && m.conflicts[0].node == "frame a" && m.conflicts[0].theirs == "fill #00FF00" && m.text.find("fill #FF0000") != std::string::npos, "the same property both ways is a conflict, ours stays");
+    m = mkui::mergeUi(base, with(base, "#000000", "#FF0000"), with(base, "#000000", "#00FF00"), true);
+    check(m.text.find("    # merge: theirs has \"fill #00FF00\"\n    fill #FF0000\n") != std::string::npos, "and is noted in the file when asked for");
+    // Moved here, changed there
+    const std::string bBlock = "  frame b\n    pos 0 20\n    text label\n      content Hi\n      fontSize 20\n    end\n  end\n";
+    std::string moved = with(base, bBlock, "");
+    moved = with(moved, "    fill #000000\n  end\n", "    fill #000000\n    frame b\n      pos 0 20\n      text label\n        content Hi\n        fontSize 20\n      end\n    end\n  end\n");
+    m = merged(moved, with(base, "Hi", "Yo"));
+    check(m.conflicts.empty() && m.text == with(moved, "Hi", "Yo"), "a node moved here and changed there");
+    m = merged(with(base, "Hi", "Yo"), moved);
+    check(m.conflicts.empty() && m.text == with(moved, "Hi", "Yo"), "and the other way around");
+    // Removed and changed
+    m = merged(with(base, bBlock, ""), with(base, "Hi", "Yo"));
+    check(m.conflicts.size() == 1 && m.text.find("frame b") != std::string::npos && m.text.find("content Yo") != std::string::npos, "removed here, changed inside there: it stays, with what is around it");
+    m = merged(with(base, bBlock, ""), with(base, "pos 0 0", "pos 3 3"));
+    check(m.conflicts.empty() && m.text.find("frame b") == std::string::npos && m.text.find("pos 3 3") != std::string::npos, "removed here, untouched there: gone");
+    // Added on both sides at one place, and renamed
+    m = merged(with(base, "  frame b\n", "  frame x\n  end\n  frame b\n"), with(base, "  frame b\n", "  frame y\n  end\n  frame b\n"));
+    check(m.conflicts.empty() && m.text.find("frame x") != std::string::npos && m.text.find("frame y") != std::string::npos && m.text.find("frame y") < m.text.find("frame b"), "both added a node at one place");
+    m = merged(with(base, "frame c", "frame corner"), with(base, "radius 3", "radius 9"));
+    check(m.conflicts.empty() && m.text == with(with(base, "frame c", "frame corner"), "radius 3", "radius 9"), "renamed here, changed there");
+    // Each into the other
+    const std::string flat = "board t 1 1\n  frame a\n  end\n  frame b\n  end\nend\n";
+    m = mkui::mergeUi(flat, "board t 1 1\n  frame a\n    frame b\n    end\n  end\nend\n", "board t 1 1\n  frame b\n    frame a\n    end\n  end\nend\n");
+    mkui::Source s;
+    check(!m.conflicts.empty() && mkui::parseSource(m.text, s) && m.text.find("frame a") != std::string::npos && m.text.find("frame b") != std::string::npos, "two nodes that each went into the other: both are kept");
+    const std::string theme = "@format ui 1\ncolor ink #111111\ncolor paper #EEEEEE\nstyle big\n  fontSize 40\nend\n";
+    m = mkui::mergeUi(theme, with(theme, "#111111", "#222222"), with(with(theme, "#EEEEEE", "#FFFFFF"), "40", "50"));
+    check(m.conflicts.empty() && m.text == with(with(with(theme, "#EEEEEE", "#FFFFFF"), "40", "50"), "#111111", "#222222"), "the theme too");
+    check(!mkui::mergeUi(base, "board t 1 1\n", base + "x").readable, "a broken file isn't merged");
+
+    std::string all;
+    for (const mkui::UiChange& c : mkui::diffUi(base, with(with(with(moved, "Hi", "Yo"), "frame c", "frame corner"), "  frame a\n", "  frame new\n  end\n  frame a\n"))) all += mkui::describe(c) + "\n";
+    check(all == "+ frame new in board t\n> frame b: from board t to frame a\n~ text label: content Hi -> content Yo\n> frame c is now frame corner\n", "a diff in words");
+    if (all.find("+ frame new in board t\n") != 0) std::printf("%s", all.c_str());
+    check(mkui::diffUi(base, base).empty(), "nothing differs");
+}
+
+void testUiTests() {
+    const std::string text = "@format ui 1\nlocal page 0\nboard t 1000 500\n  navigation\n  frame go\n    pos 0 0\n    size 100 40\n    button go\n    setLocal page 1\n    sound press ui/click\n  end\n  frame off\n    pos 0 50\n    size 100 40\n    button off\n    disabled locked\n  end\n"
+                             "  frame vol\n    pos 200 0\n    size 200 20\n    slider vol 0 1 0.1\n  end\n  text name\n    pos 200 100\n    size 200 40\n    textInput who\n  end\n  text say\n    pos 0 200\n    size 300 40\n    content Hello {who}\n  end\n  frame two\n    pos 0 300\n    size 10 10\n    visible {page} == 1\n  end\nend\n";
+    const auto run = [&](const std::string& steps, bool parses = true) {
+        Bench b;
+        b.vm.set("vol", 0.5f), b.vm.set("who", "Ann"), b.vm.set("locked", true);
+        b.host.files["ui/t.ui"] = text;
+        b.screen = b.ui.open("ui/t.ui");
+        b.ui.bind(b.screen, b.vm.model());
+        mkui::UiTest test;
+        std::vector<std::string> errors;
+        std::string out;
+        if (mkui::parseUiTest("@format ui-test 1\nscreen ui/t.ui\nsize 500 250\n" + steps, test, &errors) != parses) out = "parse ";
+        for (const std::string& e : errors) out += e + "\n";
+        mkui::UiTestValues values;
+        values.set = [&](const std::string& f, const std::string& v) { return b.vm.has(f) && (f == "vol" ? b.vm.set(f, std::stof(v)) : b.vm.set(f, v), true); };
+        values.get = [&](const std::string& f, std::string& v) {
+            if (!b.vm.has(f)) return false;
+            v = f == "vol" ? std::to_string(b.vm.getFloat(f)) : b.vm.getString(f);
+            return true;
+        };
+        if (errors.empty())
+            for (const mkui::UiTestFailure& f : mkui::runUiTest(test, b.ui, b.screen, values)) out += std::to_string(f.line) + ": " + f.text + "\n";
+        mkui::UiTest again;
+        if (errors.empty() && (!mkui::parseUiTest(mkui::writeUiTest(test), again) || mkui::writeUiTest(again) != mkui::writeUiTest(test))) out += "doesn't read back the same";
+        return out;
+    };
+    const std::string good = run("expect hidden two\npress go\nexpect action go go\nexpect sound ui/click\nexpect visible two\nset who Bo Lee\nexpect text say Hello Bo Lee\ndrag vol 0.8\nexpect value vol 0.8\n"
+                                 "press off\nexpect no action\npress name\ntype !\nexpect value who Bo Lee!\nkey enter\nkey down\nwait 0.5\n");
+    check(good.empty(), "a written down test runs");
+    if (!good.empty()) std::printf("%s\n", good.c_str());
+    check(run("press go\nexpect action stop\nexpect text say Bye\npress nobody\npress go\nexpect action x\n") ==
+              "5: expected the action stop, got go (go)\n6: say shows \"Hello Ann\" and not \"Bye\"\n7: there is no node nobody\n", "what isn't as expected goes on, what can't be done ends it");
+    check(run("pres go\nexpect\nwait -1\n", false).find("line 4: ") == 0, "mistakes with their line");
+    Bench b;
+    b.vm.set("vol", 0.5f), b.vm.set("who", "Ann"), b.vm.set("locked", true);
+    b.open(text);
+    mkui::UiTestRecorder recorder;
+    recorder.start("ui/t.ui", 1000, 500);
+    const auto mouse = [&](float x, float y, bool down, bool pressed = false) {
+        b.in.mouse = b.in.mouseMoved = true, b.in.mouseX = x, b.in.mouseY = y, b.in.mouseDown = down, b.in.mousePressed = pressed;
+        const mkui::FrameInput in = b.in;
+        b.frame();
+        recorder.frame(in, b.ui, b.screen, 0.016);
+    };
+    mouse(50, 20, false), mouse(50, 20, true, true), mouse(50, 20, false);
+    mouse(300, 10, true, true), mouse(360, 10, true), mouse(360, 10, false);
+    mouse(900, 400, true, true), mouse(900, 400, false);
+    std::string written = mkui::writeUiTest(recorder.test());
+    check(written == "@format ui-test 1\nscreen ui/t.ui\nsize 1000 500\n\npress go\nexpect action go go\ndrag vol 0.8\nexpect action changed vol\nclick 900 400\n", "what someone does is written down");
+    if (written.find("click 900") == std::string::npos) std::printf("%s", written.c_str());
+}
+
+void testGuidesAndThemeLines() {
+    std::printf("[guides, theme lines]\n");
+    mkui::Box box;
+    box.x = 100, box.y = 50, box.w = 40, box.h = 20;
+    mkui::Snap snap;
+    snap.dx = 3.0f;
+    snap.lines.push_back({true, 103, 0, 10});
+    mkui::snapToGuides(snap, box, 0, {122.0f, 300.0f}, {}, 6.0f);
+    check(snap.dx == 2.0f && snap.dy == 0.0f && snap.lines.size() == 1 && snap.lines[0].at == 122.0f, "a guide wins over another node's edge: the middle goes to it");
+    snap = {};
+    mkui::snapToGuides(snap, box, 2, {138.0f, 101.0f}, {74.0f}, 6.0f);
+    check(snap.dx == -2.0f, "a pulled right edge ignores a guide at the left one");
+    snap = {};
+    mkui::snapToGuides(snap, box, 0, {110.0f}, {}, 6.0f);
+    check(snap.dx == 0.0f && snap.lines.empty(), "out of reach: nothing");
+    std::string text = "@format ui 1\nsound press ui/a\nstyle s\n  sound press ui/b\nend\nfonts ko A B\n", value;
+    check(mkui::themeLine(text, "sound press", value) && value == "ui/a" && !mkui::themeLine(text, "sound focus", value), "a line of the theme, not one in a style");
+    mkui::setThemeLine(text, "sound focus", "ui/f");
+    mkui::setThemeLine(text, "sound press", "");
+    mkui::setThemeLine(text, "fonts ko", "C");
+    mkui::setThemeLine(text, "fonts ja", "J");
+    check(text == "@format ui 1\nsound focus ui/f\nstyle s\n  sound press ui/b\nend\nfonts ko C\nfonts ja J\n", "lines of the theme set, taken away and added beside their like");
+}
+
+} // namespace
+
 int main() {
+    testSounds();
+    testLanguageTheme();
+    testDrawCalls();
+    testFind();
+    testLook();
+    testMerge();
+    testUiTests();
+    testGuidesAndThemeLines();
     testShadowTriangles();
     testFormatSteps();
     testFlow();

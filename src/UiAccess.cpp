@@ -234,7 +234,7 @@ void System::Impl::stepFocus(Screen& s, int dir) {
     }
     const WidgetKind w = s.doc.nodes[s.nodes[static_cast<size_t>(s.focus)].src].widget;
     if (dir >= 2 && (w == WidgetKind::Slider || w == WidgetKind::Select)) {
-        activate(s, s.focus, dir == 2 ? -1 : 1);
+        activate(s, s.focus, dir == 2 ? -1 : 1, true);
         return;
     }
     if (padHeld && padHeld == keyOf(s, s.focus)) { // a pad taken hold of with confirm

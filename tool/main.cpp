@@ -1,8 +1,12 @@
 // MkUI Designer executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
 //   MkUI [--project <project folder>] [--file ui/menu.ui] [--select <node>] [--zoom 1.5] [--show Values] [--values <set>] [--follow] [--resolution N] [--lang <code>] [--game-lang <language>]
-//         [--command <name>] [--palette <text>] [--frames N --capture <png>]
+//         [--command <name>] [--palette <text>] [--frames N --capture <png>] [--drive <script>]
 //   MkUI --write ui/menu.ui --from <text file> --project <project folder> [--base <text file>] [--dry-run]   the whole new text of a file, checked
 //         first; --undo-write ui/menu.ui --project <project folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//   MkUI --find <text> [--replace <text>] [--match-case] [--whole-word] [--property <name>] [--dry-run] --project <project folder> [--file ui/menu.ui]
+//   MkUI --diff <old .ui> <new .ui>
+//   MkUI --merge <base> <ours> <theirs>    writes ours; git: [merge "mkui"] driver = MkUI --merge %O %A %B
+//   MkUI --ui-test [<name>] --project <project folder>    the click tests in art/ui/tests
 //   MkUI --focus-check|--theme-check --project <project folder>
 //   MkUI --convert [--dry-run] --project <project folder>
 //   MkUI --take [<set>] [--game-lang <language>] --project <project folder> [--file ui/menu.ui]
@@ -10,6 +14,7 @@
 //   MkUI [--layout-check] [--text-check] [--image-check [--approve] [--out <folder>]] --project <project folder> [--file ui/menu.ui]
 #include "App.h"
 #include "Checks.h"
+#include "FileWork.h"
 
 #include <mkcontract/References.h>
 #include <mkkit/SdlApp.h>
@@ -31,6 +36,9 @@ int main(int argc, char** argv) {
     std::string project, file, show, values, take, gameLang;
     bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false, convert = false;
     mkui::tool::CheckOptions checks;
+    mkui::FindOptions find;
+    std::string replacement, uiTest, drive;
+    bool replacing = false, uiTests = false;
     float zoom = 1.0f;
     mkcontract::WriteJob write;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
@@ -41,6 +49,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) file = argv[++i];
         else if (std::strcmp(argv[i], "--show") == 0 && i + 1 < argc) show = argv[++i];
         else if (std::strcmp(argv[i], "--values") == 0 && i + 1 < argc) values = argv[++i];
+        else if (std::strcmp(argv[i], "--drive") == 0 && i + 1 < argc) drive = argv[++i];
         else if (std::strcmp(argv[i], "--follow") == 0) follow = true;
         else if (std::strcmp(argv[i], "--game-lang") == 0 && i + 1 < argc) gameLang = argv[++i];
         else if (std::strcmp(argv[i], "--take") == 0 || std::strcmp(argv[i], "--take-backdrop") == 0) {
@@ -50,6 +59,17 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--focus-check") == 0) focusCheck = true;
         else if (std::strcmp(argv[i], "--theme-check") == 0) themeCheck = true;
         else if (std::strcmp(argv[i], "--convert") == 0) convert = true;
+        else if (std::strcmp(argv[i], "--find") == 0 && i + 1 < argc) find.text = argv[++i];
+        else if (std::strcmp(argv[i], "--replace") == 0 && i + 1 < argc) replacement = argv[++i], replacing = true;
+        else if (std::strcmp(argv[i], "--match-case") == 0) find.matchCase = true;
+        else if (std::strcmp(argv[i], "--whole-word") == 0) find.wholeWord = true;
+        else if (std::strcmp(argv[i], "--property") == 0 && i + 1 < argc) find.property = argv[++i];
+        else if (std::strcmp(argv[i], "--diff") == 0 && i + 2 < argc) return mkui::tool::diffCommand(argv[i + 1], argv[i + 2]);
+        else if (std::strcmp(argv[i], "--merge") == 0 && i + 3 < argc) return mkui::tool::mergeCommand(argv[i + 1], argv[i + 2], argv[i + 3]);
+        else if (std::strcmp(argv[i], "--ui-test") == 0) {
+            uiTests = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') uiTest = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--layout-check") == 0) checks.layout = true;
         else if (std::strcmp(argv[i], "--text-check") == 0) checks.text = true;
         else if (std::strcmp(argv[i], "--image-check") == 0) checks.image = true;
@@ -87,6 +107,13 @@ int main(int argc, char** argv) {
         }
         return mkui::tool::convertProject(project, write.dryRun);
     }
+    if (!find.text.empty() || replacing || uiTests) {
+        if (project.empty() || (!uiTests && find.text.empty())) {
+            std::printf(uiTests ? "--ui-test needs --project <folder>\n" : "--find and --replace need --find <text> and --project <folder>\n");
+            return 1;
+        }
+        return uiTests ? mkui::tool::uiTestCommand(project, uiTest) : mkui::tool::findCommand(project, find, replacing ? &replacement : nullptr, file, write.dryRun);
+    }
     if (focusCheck || themeCheck) {
         if (project.empty()) {
             std::printf("%s needs --project <folder>\n", focusCheck ? "--focus-check" : "--theme-check");
@@ -100,9 +127,20 @@ int main(int argc, char** argv) {
             return 1;
         }
         checks.only = file;
+        checks.language = gameLang;
         return mkui::tool::screenChecks(project, checks);
     }
     mkui::tool::App app;
+    if (!drive.empty()) { // no window, nothing of the user's read or written, and the clock of a 60 Hz screen
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE); // over the one of runSdlApp
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "software", SDL_HINT_OVERRIDE);
+        common.frames = 1000000;
+        if (common.lang.empty()) common.lang = "en";
+        if (!app.startDrive(drive)) {
+            std::printf("--drive can't read %s\n", drive.c_str());
+            return 1;
+        }
+    }
     mkkit::SdlAppHooks hooks;
     hooks.start = [&](const mkkit::SdlAppHost& host) {
         app.window = host.window;
@@ -119,9 +157,14 @@ int main(int argc, char** argv) {
         app.showCrash(host.crashReport);
     };
     hooks.requestQuit = [&] { app.requestQuit(); };
-    hooks.done = [&] { return app.canQuit(); };
-    hooks.frame = [&](double dt) { app.frame(dt); }; // renders the preview into its own target before the window is drawn
+    hooks.done = [&] { return app.canQuit() || app.driveDone(); };
+    hooks.frame = [&](double dt) { app.frame(drive.empty() ? dt : 1.0 / 60.0); }; // renders the preview into its own target before the window is drawn
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
-    return mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng), .version = MKUI_VERSION}, common, hooks);
+    const int code = mkkit::runSdlApp({.title = "MkUI", .width = 1500, .height = 900, .docking = true, .layoutName = "MkUI", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng), .version = MKUI_VERSION}, common, hooks);
+    if (drive.empty() || code != 0) return code;
+    const std::string error = !app.driveDone() ? "the Designer closed before the script's end" : app.driveError();
+    if (error.empty()) std::printf("DRIVE OK %s\n", drive.c_str());
+    else std::printf("DRIVE FAIL %s\n%s\n", drive.c_str(), error.c_str());
+    return error.empty() ? 0 : 1;
 }

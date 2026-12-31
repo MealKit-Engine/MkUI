@@ -6,7 +6,7 @@
 #   MKUI_STB_DIR          folder containing stb_truetype.h (the implementation is compiled here)
 #   MKUI_MKCONTRACT_DIR   mkcontract source folder, used only if no mkcontract target exists yet ("@format ui N" lines)
 cmake_minimum_required(VERSION 3.25)
-project(mkui VERSION 0.37.0 LANGUAGES CXX)
+project(mkui VERSION 0.38.0 LANGUAGES CXX)
 
 if(NOT MKUI_STB_DIR)
     set(MKUI_STB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
@@ -44,6 +44,11 @@ add_library(mkui STATIC
     include/mkui/Import.h
     include/mkui/PathEdit.h
     include/mkui/Flow.h
+    include/mkui/Pseudo.h
+    include/mkui/Find.h
+    include/mkui/Look.h
+    include/mkui/Merge.h
+    include/mkui/UiTest.h
     src/Format.cpp
     src/Document.cpp
     src/Source.cpp
@@ -74,6 +79,11 @@ add_library(mkui STATIC
     src/Import.cpp
     src/PathEdit.cpp
     src/Flow.cpp
+    src/Pseudo.cpp
+    src/Find.cpp
+    src/Look.cpp
+    src/Merge.cpp
+    src/UiTest.cpp
     src/StbTruetype.cpp)
 target_include_directories(mkui PUBLIC include)
 target_include_directories(mkui SYSTEM PRIVATE ${MKUI_STB_DIR})
@@ -82,7 +92,7 @@ target_compile_features(mkui PUBLIC cxx_std_20)
 target_compile_definitions(mkui PUBLIC MKUI_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkui PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Format.cpp src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Format.cpp src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp src/Pseudo.cpp src/Find.cpp src/Look.cpp src/Merge.cpp src/UiTest.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkui PRIVATE -Wall -Wextra)

@@ -1,0 +1,8 @@
+@format ui 1
+board other 1920 1080
+  frame back
+    pos 10 10
+    size 100 40
+    button start
+  end
+end

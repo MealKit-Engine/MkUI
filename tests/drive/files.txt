@@ -1,0 +1,19 @@
+# Back and forward keep what was selected
+select play
+open ui/other.ui
+expect file ui/other.ui
+command Back
+expect file ui/menu.ui
+expect selected play
+command Forward
+expect file ui/other.ui
+command Back
+# Another program saves the file while there are edits here: both stay
+drag play 40 0
+expect unsaved
+write ui/menu.ui from ui/menu_theirs.txt
+command Put both together
+expect text pos 150 210
+expect text Good morning
+expect no text Hello
+expect unsaved

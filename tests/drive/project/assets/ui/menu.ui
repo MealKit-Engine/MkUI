@@ -1,0 +1,23 @@
+@format ui 1
+board menu 1920 1080
+  navigation
+  text title
+    pos 100 40
+    size 400 60
+    content Hello
+    fontSize 40
+  end
+  frame play
+    pos 100 200
+    size 300 80
+    fill $accent
+    radius 8
+    button start
+  end
+  frame quit
+    pos 100 400
+    size 300 80
+    fill #222222
+    button quit
+  end
+end

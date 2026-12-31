@@ -151,6 +151,7 @@ struct CheckOptions {
     bool layout = false, text = false, image = false;
     bool approve = false;  // --approve: today's pictures become the approved ones
     std::string only;      // --file
+    std::string language;  // --game-lang: this one alone, also "pseudo" (mkui/Pseudo.h)
     std::string out;       // --out: where changed pictures go (default <project>/build/ui-check)
 };
 // "LAYOUT|TEXT|IMAGE ok|FAIL <file>: ..." per screen, exit code 1 when one of them fails

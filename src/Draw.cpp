@@ -370,4 +370,35 @@ void tessellatePanel(const PanelDraw& panel, PanelList& out, f32 grid) {
     }
 }
 
+u32 drawCalls(const std::vector<Quad>& quads, f32 width, f32 height) {
+    constexpr u32 kHalves = 6; // sizes a blur is made at, the whole one among them (MkRender kUiHalves)
+    constexpr u32 kBlend = kQuadInvert | (3u << kQuadBlendShift);
+    u32 calls = 0, depth = 0;
+    const Quad* run = nullptr; // what the open run began with
+    for (const Quad& q : quads) {
+        const u32 kind = q.flags & kQuadKinds;
+        if (kind != kQuadBackdrop && kind != kQuadLayer) {
+            if (!run || (run->flags & kBlend) != (q.flags & kBlend)) ++calls;
+            run = &q;
+            continue;
+        }
+        run = nullptr;
+        const bool layer = kind == kQuadLayer;
+        if (layer && !(q.flags & kQuadLayerEnd)) {
+            if (depth < kMaxLayers) ++depth;
+            continue;
+        }
+        if (layer && !depth) continue;
+        depth -= layer;
+        const f32 right = std::min(q.rect[0] + q.rect[2], q.clip[2]), bottom = std::min(q.rect[1] + q.rect[3], q.clip[3]);
+        const f32 x0 = std::max({q.rect[0], q.clip[0], 0.0f}), y0 = std::max({q.rect[1], q.clip[1], 0.0f});
+        if (x0 >= (width > 0.0f ? std::min(right, width) : right) || y0 >= (height > 0.0f ? std::min(bottom, height) : bottom)) continue;
+        const f32 third = std::max(q.softness, 0.0f) / 3.0f, sigma = std::sqrt(third * (third + 1.0f));
+        u32 halves = 0;
+        while (halves + 1 < kHalves && sigma / static_cast<f32>(1u << halves) > 4.0f) ++halves;
+        calls += halves + 3; // each half, across, down, and the result
+    }
+    return calls;
+}
+
 } // namespace mkui

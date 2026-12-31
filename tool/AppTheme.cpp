@@ -1,5 +1,6 @@
 // MkUI window: the Theme panel (assets/ui/theme.ui: colors, numbers, shadows, styles, and where each is used) and --theme-check.
 #include "AppShared.h"
+#include "FileWork.h"
 
 #include <mkcontract/Files.h>
 
@@ -224,7 +225,7 @@ void App::renamedOnDisk(const ThemeRename& rename, bool done) {
         if (f.name == m_file) {
             m_savedText = done ? f.after : f.before;
             m_text = m_lastSnapshot = m_savedText;
-            m_fileTime = std::filesystem::last_write_time(m_host.assets / pathOf(m_file), ec);
+            m_fileTime = std::filesystem::last_write_time(m_host.assetFile(m_file), ec);
         }
     scanFiles();
     notify(trf("Renamed in %d places in %d files", static_cast<int>(rename.places), static_cast<int>(rename.files.size())));
@@ -387,13 +388,15 @@ void App::drawTheme() {
     if (m_themeExternal) {
         ImGui::TextColored(mkkit::warning(), "%s", tr("Changed on disk."));
         ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Put both together"))) mergeThemeFromDisk();
+        ImGui::SameLine();
         if (ImGui::SmallButton(tr("Reload (drop my edits)"))) {
             loadThemeFile();
             m_history.clear();
             themeEdited();
         }
     }
-    for (const std::string& e : m_themeErrors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
+    for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     const char* tabs[] = {tr("Colors"), tr("Numbers"), tr("Shadows"), tr("Styles"), tr("Other")};
     form::beginSegments();
     for (int i = 0; i < 5; ++i)
@@ -465,6 +468,7 @@ void App::drawTheme() {
         ImGui::PopID();
         if (listChanged) break; // the lines moved
     }
+    if (m_themeTab == 4 && !m_themeSearch[0]) drawThemeLines(), shown = 1;
     if (shown == 0) {
         if (m_themeSearch[0]) mkkit::noMatches();
         else ImGui::TextDisabled("%s", tr("None yet: add one with +"));
@@ -510,6 +514,16 @@ int themeCheck(const std::string& project) {
     std::error_code ec;
     for (const auto& module : std::filesystem::directory_iterator(pathOf(project) / "modules", ec))
         folder(module.path() / "assets" / "ui", "modules/" + utf8Of(module.path().filename()) + "/ui/");
+    for (const UnknownSound& u : unknownSounds(project)) ++unknown, std::printf("  %s:%u: no sound event %s\n", u.file.c_str(), u.line, u.event.c_str());
+    std::vector<std::string> fonts; // without the ending, like the "font" lines
+    listAssets(assets / "fonts", "", {".ttf", ".otf", ".ttc"}, false, fonts);
+    if (DesignerHost host; host.assets = assets, host.quiet = true, true) {
+        Theme read;
+        loadTheme(read, host);
+        for (const FontOrder& order : read.fonts)
+            for (const std::string& file : order.files)
+                if (std::find(fonts.begin(), fonts.end(), file) == fonts.end()) ++unknown, std::printf("  %s: fonts %s: there is no assets/fonts/%s\n", kThemeFile, order.language.c_str(), file.c_str());
+    }
     int unused = 0;
     for (size_t i = 0; i < entries.size(); ++i)
         if (uses[i] == 0) {

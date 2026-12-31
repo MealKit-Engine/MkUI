@@ -110,6 +110,15 @@ i32 System::Impl::nodeAt(const Screen& s, f32 x, f32 y, bool& covered, const Fit
     return -1;
 }
 
+i32 System::Impl::disabledAt(const Screen& s, f32 x, f32 y) const {
+    bool covered = false;
+    return nodeAt(s, x, y, covered, [&](i32 k) {
+        const RNode& n = s.nodes[static_cast<size_t>(k)];
+        const WidgetKind w = s.doc.nodes[n.src].widget;
+        return n.disabled && w != WidgetKind::None && w != WidgetKind::Scroll && w != WidgetKind::List;
+    });
+}
+
 // The widget of a "radialPick" frame that lies in a direction from its middle, -1: none
 i32 System::Impl::radialAt(const Screen& s, i32 frame, f32 dx, f32 dy) const {
     const RNode& f = s.nodes[static_cast<size_t>(frame)];
@@ -184,10 +193,31 @@ void System::Impl::emit(Screen& s, i32 index, const std::string& name, const std
     actions.push_back(std::move(a));
 }
 
-void System::Impl::activate(Screen& s, i32 index, i32 step) {
+// Asks for the sound the node, else the theme, has for this
+void System::Impl::soundOf(Screen& s, u32 src, SoundOn on) {
+    if (src >= s.doc.nodes.size()) return;
+    const Node& d = s.doc.nodes[src];
+    const auto same = [&](const Sound& x) { return x.on == on; };
+    const std::string* event = nullptr;
+    if (const auto own = std::find_if(d.sounds.begin(), d.sounds.end(), same); own != d.sounds.end()) event = &own->event;
+    else if ((src > 0 || s.doc.navigation) && !(on == SoundOn::Change && d.widget == WidgetKind::TextInput)) // a HUD that shows makes none, and typing neither
+        if (const auto usual = std::find_if(theme.sounds.begin(), theme.sounds.end(), same); usual != theme.sounds.end()) event = &usual->event;
+    if (!event || event->empty()) return;
+    if (on == SoundOn::Change) { // a slider that is dragged: not every frame
+        constexpr f64 kChangeEvery = 0.05;
+        if (time - lastChange < kChangeEvery && time >= lastChange) return;
+        lastChange = time;
+    }
+    for (const SoundCue& c : nextSounds)
+        if (c.event == *event && c.player == actingPlayer) return; // once is enough
+    nextSounds.push_back({*event, on, s.id, d.name, actingPlayer});
+}
+
+void System::Impl::activate(Screen& s, i32 index, i32 step, bool adjusts) {
     RNode& n = s.nodes[static_cast<size_t>(index)];
     const Node& d = s.doc.nodes[n.src];
     Value v;
+    if (d.widget != WidgetKind::Slider && (d.widget != WidgetKind::None || keyLink || overLink)) soundOf(s, n.src, adjusts ? SoundOn::Change : SoundOn::Press);
     switch (d.widget) {
     case WidgetKind::Button:
         setLocals(s, d);
@@ -258,7 +288,7 @@ bool System::Impl::setPad(Screen& s, i32 index, f32 x, f32 y) {
         writeNumber(v, d.padRange[axis * 2] + static_cast<f64>(std::clamp(axis ? y : x, 0.0f, 1.0f)) * (d.padRange[axis * 2 + 1] - d.padRange[axis * 2]));
         changed |= numberOf(v) != before;
     }
-    if (changed) emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+    if (changed) emit(s, index, d.action.empty() ? "changed" : d.action, d.field), soundOf(s, n.src, SoundOn::Change);
     return changed;
 }
 
@@ -275,6 +305,7 @@ bool System::Impl::setSlider(Screen& s, i32 index, f64 value) { // true if the v
     writeNumber(v, value);
     if (numberOf(v) == before) return false;
     emit(s, index, d.action.empty() ? "changed" : d.action, d.field);
+    soundOf(s, n.src, SoundOn::Change);
     return true;
 }
 
@@ -955,6 +986,7 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
             break;
         }
         if (!any) continue;
+        const NodeKey before = s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() && focusVisible ? keyOf(s, s.focus) : NodeKey{};
         const bool turned = s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() ? s.nodes[static_cast<size_t>(s.focus)].flipped : s.mirrored;
         for (int shown = 0; shown < 4; ++shown)
             if (const int dir = turned && shown >= 2 ? shown ^ 1 : shown; dirs[shown] && !(dir >= 2 && stepLink(s, dir == 3 ? 1 : -1))) {
@@ -970,6 +1002,8 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
                 break;
             }
         if (in.tab) tabFocus(s, in.tab);
+        if (focusVisible && s.focus >= 0 && !(keyOf(s, s.focus) == before) && (dirs[0] || dirs[1] || dirs[2] || dirs[3] || in.tab || in.stickX != 0.0f || in.stickY != 0.0f))
+            soundOf(s, s.nodes[static_cast<size_t>(s.focus)].src, SoundOn::Focus);
         if (in.pick && s.focus >= 0 && focusable(s, s.focus) && !s.nodes[static_cast<size_t>(s.focus)].draggable &&
             s.doc.nodes[s.nodes[static_cast<size_t>(s.focus)].src].opensAlt) {
             focusVisible = true;

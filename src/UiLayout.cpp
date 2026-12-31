@@ -1071,6 +1071,7 @@ void System::Impl::openPopup(Screen& s, i32 owner, u32 src, PopupSide side, f32 
     p.x = x, p.y = y;
     p.focuses = focusVisible;
     s.popups.push_back(p);
+    soundOf(s, src, SoundOn::Open);
 }
 
 void System::Impl::openFrom(Screen& s, i32 owner) { // an "opens" line
@@ -1088,6 +1089,7 @@ void System::Impl::closePopups(Screen& s, size_t from) {
     for (size_t p = s.popups.size(); p-- > from;) {
         Popup& o = s.popups[p];
         if (o.leaving) continue;
+        soundOf(s, o.src, SoundOn::Close);
         if (s.focus >= 0 && within(s, o, s.focus)) s.focus = o.owner ? indexOf(s, o.owner) : -1;
         if (s.editing >= 0 && within(s, o, s.editing)) s.editing = -1;
         if (s.doc.nodes[o.src].hasHide && o.node >= 0) {
@@ -1230,6 +1232,11 @@ bool System::Impl::keysShown() const {
 
 void System::Impl::layout(Screen& s, f32 rootW, f32 rootH) {
     if (s.nodes.empty()) return;
+    const struct Timer { // this function has several ways out
+        f32& ms;
+        Clock::time_point from = Clock::now();
+        ~Timer() { ms += milliseconds(from); }
+    } timer{layoutNow};
     findPopups(s);
     findTip(s);
     if (s.mirrored)

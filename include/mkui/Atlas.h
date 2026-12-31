@@ -73,8 +73,11 @@ public:
     // Kept text draws this glyph again. false: its region went to another glyph, ask for it with glyph()
     bool use(const Glyph& glyph);
 
-    // Font name → index (first font if missing, -1 if there are no fonts at all)
+    // Font name → index (the default font if missing, -1 if there are no fonts at all)
     i32 font(const std::string& name);
+    // Fonts to look in first for a letter that the text's own doesn't have, and whose first one is the default font. Names without the
+    // extension; ones that aren't there are passed over. true: it was another order, so texts have to be shaped again
+    bool setFontOrder(const std::vector<std::string>& names);
     const FontMetrics& metrics(i32 font);
     // If not in this font, looks in other fonts (fontOut changes)
     Glyph glyph(i32& fontInOut, u32 codepoint);

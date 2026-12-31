@@ -1,5 +1,6 @@
 // The Designer's work on files and values, without a window (tool/Checks.h, tool/ThemeRename.h).
 #include "Checks.h"
+#include "FileWork.h"
 #include "ThemeRename.h"
 
 #include <mkcontract/Files.h>
@@ -196,9 +197,67 @@ void testWriteFindings() {
     check(!findings("hud.ui", hud).empty(), "a screen outside of ui/");
 }
 
+void testReplace() {
+    const Project p("replace");
+    const std::string hud = "@format ui 1\nboard hud 100 100\n  frame go\n    button old.name\n  end\nend\n", menu = "@format ui 1\nboard menu 100 100\n  frame a\n    button old.name\n  end\n  frame b\n    button old.name\n  end\nend\n";
+    p.write("assets/ui/hud.ui", hud), p.write("assets/ui/menu.ui", menu), p.write("modules/shop/assets/ui/shop.ui", hud);
+    const std::string dir = mkcontract::utf8Of(p.dir);
+    mkui::FindOptions o;
+    o.text = "old.name", o.wholeWord = true;
+    const std::vector<FoundFile> found = findInProject(dir, o);
+    check(found.size() == 3 && found[2].module && found[1].hits.size() == 2, "a text is found in every screen, the modules' too");
+    FileEdits edits;
+    mkui::u32 places = 0;
+    std::string why;
+    check(replaceFound(found, o, "new.name", {{"ui/menu.ui", {false, true}}}, edits, places, why) && edits.files.size() == 2 && places == 2 && writeEdits(dir, edits, false, why), "what is picked is replaced");
+    check(p.read("assets/ui/hud.ui").find("new.name") != std::string::npos && p.read("assets/ui/menu.ui").find("old.name") < p.read("assets/ui/menu.ui").find("new.name") && p.read("modules/shop/assets/ui/shop.ui") == hud, "in the project's files only");
+    check(writeEdits(dir, edits, true, why) && p.read("assets/ui/hud.ui") == hud && p.read("assets/ui/menu.ui") == menu, "and taken back");
+    p.write("assets/ui/menu.ui", menu + "# later\n");
+    check(!writeEdits(dir, edits, false, why) && !why.empty() && p.read("assets/ui/hud.ui") == hud, "not over a file that changed in between, and then nowhere");
+    o = {};
+    o.text = "frame";
+    why.clear();
+    check(!replaceFound(findInProject(dir, o), o, "end", {}, edits, places, why) && !why.empty(), "nor when a screen couldn't be read anymore");
+    o.text = "old.name";
+    const std::string with = "x.y";
+    check(findCommand(dir, o, &with, "ui/hud.ui", true) == 0 && p.read("assets/ui/hud.ui") == hud && findCommand(dir, o, &with, "ui/hud.ui", false) == 0 && p.read("assets/ui/hud.ui").find("x.y") != std::string::npos, "--replace, and --dry-run");
+}
+
+void testUiTestFiles() {
+    const Project p("uitest");
+    p.write("assets/ui/theme.ui", "@format ui 1\nsound press uiPress\nsound open uiOpen\nfonts en Missing\n");
+    p.write("assets/strings/en.txt", "menu.go = Start the game\n");
+    p.write("assets/sounds.events", "@format audio-events 2\nevent uiPress\n  clip a.wav\n");
+    p.write("assets/ui/menu.ui", "@format ui 1\nboard menu 1920 1080\n  navigation\n  frame go\n    size 300 80\n    button start\n    text label\n      key menu.go\n    end\n  end\n  text who\n    pos 0 200\n    content {name}\n  end\nend\n");
+    p.write("art/ui/tests/start.uitest", "@format ui-test 1\nscreen ui/menu.ui\nset name Ann\npress go\nexpect action start\nexpect sound uiPress\nexpect text who Ann\nexpect text label Start the game\n");
+    p.write("art/ui/tests/shop/bad.uitest", "@format ui-test 1\nscreen ui/menu.ui\npress stop\n");
+    const std::string dir = mkcontract::utf8Of(p.dir);
+    const std::vector<std::string> names = uiTestNames(dir);
+    check(names.size() == 2 && names[0] == "shop/bad" && names[1] == "start", "the tests of a project");
+    check(runProjectTestFile(dir, "start").empty(), "one that passes");
+    for (const mkui::UiTestFailure& f : runProjectTestFile(dir, "start")) std::printf("  %u %s\n", f.line, f.text.c_str());
+    check(uiTestCommand(dir, "start") == 0 && uiTestCommand(dir, "") == 1 && uiTestCommand(dir, "none") == 1, "--ui-test");
+    const std::vector<UnknownSound> unknown = unknownSounds(dir);
+    check(unknown.size() == 1 && unknown[0].event == "uiOpen" && unknown[0].line == 3 && themeCheck(dir) == 1, "a sound nobody made is told, and a font that isn't there");
+    DesignerHost host;
+    host.quiet = true, host.assets = p.dir / "assets";
+    check(host.loadStrings("pseudo") && host.text("menu.go") != "Start the game" && host.text("menu.go").size() > 20, "the stand-in language");
+    ProjectNotes notes;
+    notes["ui/menu.ui"].down = {960, 12.5f}, notes["ui/menu.ui"].locked = {"go"};
+    check(writeNotes(dir, notes) && readNotes(dir) == notes, "guides and locked nodes are kept");
+    check(writeNotes(dir, {}) && !fs::exists(p.dir / "art/ui/guides.txt"), "without any there is no file");
+    p.write("a.ui", "board a 1 1\n  frame x\n    size 1 1\n    fill #000000\n  end\nend\n"), p.write("b.ui", "board a 1 1\n  frame x\n    size 2 2\n    fill #000000\n  end\nend\n");
+    p.write("c.ui", "board a 1 1\n  frame x\n    size 1 1\n    fill #FFFFFF\n  end\nend\n");
+    const auto path = [&](const char* name) { return mkcontract::utf8Of(p.dir / name); };
+    check(diffCommand(path("a.ui"), path("a.ui")) == 0 && diffCommand(path("a.ui"), path("b.ui")) == 1, "--diff");
+    check(mergeCommand(path("a.ui"), path("b.ui"), path("c.ui")) == 0 && p.read("b.ui") == "board a 1 1\n  frame x\n    size 2 2\n    fill #FFFFFF\n  end\nend\n", "--merge writes ours, as git asks");
+}
+
 } // namespace
 
 int main() {
+    testReplace();
+    testUiTestFiles();
     testJpeg();
     testRename();
     testConvert();
