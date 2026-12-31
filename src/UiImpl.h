@@ -580,6 +580,7 @@ struct System::Impl {
     f64 lastChange = -1.0;                    // when a "change" sound was last asked for
     bool wantsMouse = false, wantsKeyboard = false;
     u32 keyboardOf = 0; // bits of the players wantsKeyboard is about
+    u32 confirmOf = 0;  // ... and of those whose confirm a screen would use (takesConfirm)
     struct Drag { // a finger scrolling a scroll area (FrameInput::touch)
         ScreenId screen = kNoScreen;
         i32 node = -1;

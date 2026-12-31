@@ -962,6 +962,8 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
     for (Screen* sp : order) {
         Screen& s = *sp;
         if ((s.player >= 0 && s.player != player) || (s.panel && s.id != panelFocus)) continue;
+        const u32 bit = 1u << (static_cast<u32>(player) & 31u);
+        if (s.fresh && s.doc.navigation) confirmOf |= bit; // a confirm pressed now reaches it with the next update
         if (s.fresh) break; // if the top is a just-opened screen, don't pass to screens below this time either
         bool any = false;
         for (size_t i = 0; i < s.nodes.size() && !any && s.doc.navigation; ++i) any = focusable(s, static_cast<i32>(i));
@@ -986,6 +988,7 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
             break;
         }
         if (!any) continue;
+        confirmOf |= bit;
         const NodeKey before = s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() && focusVisible ? keyOf(s, s.focus) : NodeKey{};
         const bool turned = s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() ? s.nodes[static_cast<size_t>(s.focus)].flipped : s.mirrored;
         for (int shown = 0; shown < 4; ++shown)

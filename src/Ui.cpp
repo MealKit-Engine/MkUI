@@ -223,7 +223,7 @@ void System::Impl::update(const FrameInput* players, u32 count, f64 dt) {
     actingPlayer = 0;
     actions.clear();
     wantsMouse = wantsKeyboard = false;
-    keyboardOf = 0;
+    keyboardOf = confirmOf = 0;
     time += dt;
     if (time >= nextReload) {
         nextReload = time + kReloadSeconds;
@@ -693,6 +693,7 @@ bool System::wantsFinger(u32 id) const {
     return std::any_of(m->fingers.begin(), m->fingers.end(), [&](const Impl::Finger& f) { return f.id == id && f.on; });
 }
 bool System::wantsKeyboard() const { return m->wantsKeyboard; }
+bool System::takesConfirm(u32 player) const { return player < 32 && (m->confirmOf & (1u << player)) != 0; }
 bool System::wantsKeyboard(u32 player) const { return player < 32 && (m->keyboardOf & (1u << player)) != 0; }
 bool System::editingText(std::string& value, u32& maxLength) const { return m->editingValue(value, maxLength); }
 
