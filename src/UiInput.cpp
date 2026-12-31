@@ -1010,6 +1010,16 @@ void System::Impl::navigate(const FrameInput& in, i32 player, f32 dt) {
             openFrom(s, s.focus);
             break;
         }
+        // Confirm before any arrow: it presses "firstFocus". Anything else only gets the focus shown, so no choice is made unseen
+        if (in.confirm && !carry.active && !(s.focus >= 0 && static_cast<size_t>(s.focus) < s.nodes.size() && focusable(s, s.focus))) {
+            const i32 named = s.doc.firstFocus.empty() ? -1 : findByName(s, s.doc.firstFocus);
+            if (named >= 0 && focusable(s, named)) s.focus = named;
+            else {
+                stepFocus(s, 1);
+                if (s.focus >= 0) wantsKeyboard = true, keyboardOf |= 1u << (static_cast<u32>(player) & 31u);
+                break;
+            }
+        }
         if ((in.confirm || in.pick) && s.focus >= 0 && focusable(s, s.focus)) {
             focusVisible = true;
             const RNode& n = s.nodes[static_cast<size_t>(s.focus)];

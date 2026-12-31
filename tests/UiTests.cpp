@@ -1655,6 +1655,31 @@ void testFocusMap() {
     check(m.stops[0].adjusts && m.stops[0].next[3] == -1 && m.problems.size() == 1, "focus map: a slider keeps left and right");
 }
 
+// Enter before any arrow: it presses "firstFocus"; when that can't be pressed, it only shows the focus, so nothing is chosen unseen
+void testConfirmFirst() {
+    MemoryHost host;
+    mkui::ValueModel vm;
+    vm.set("off", true);
+    const auto run = [&](const std::string& board, const std::string& firstExtra) {
+        host.files["ui/c.ui"] = "@format ui 1\nboard t 1000 1000\n" + board + "  frame a\n    size 100 40\n    button t.a\n" + firstExtra +
+                                "  end\n  frame b\n    pos 0 100\n    size 100 40\n    button t.b\n  end\nend\n";
+        mkui::System ui(host, mkui::valueBinder());
+        ui.bind(ui.open("ui/c.ui"), vm.model());
+        mkui::FrameInput in;
+        std::string fired;
+        for (int frame = 0; frame < 6; ++frame) {
+            in.navigation = true, in.confirm = frame == 2 || frame == 4;
+            ui.update(in, {0, 0, 1000, 1000}, 1.0 / 60.0);
+            for (const mkui::Action& act : ui.actions()) fired += std::to_string(frame) + act.name + " ";
+            ui.render();
+        }
+        return fired;
+    };
+    check(run("  navigation\n  firstFocus a\n", "") == "2t.a 4t.a ", "confirm with no focus presses firstFocus");
+    check(run("  navigation\n  firstFocus a\n", "    disabled off\n") == "4t.b ", "confirm only shows the focus when firstFocus is disabled");
+    check(run("  navigation\n", "") == "4t.a ", "confirm only shows the focus on a screen without firstFocus");
+}
+
 // The names in file order, children in brackets: "a b(c d)"
 std::string outline(const mkui::SourceNode& n) {
     std::string out;
@@ -4683,6 +4708,7 @@ int main() {
     testThemeSource();
     testReloadTheme();
     testFocusMap();
+    testConfirmFirst();
     testPenpotExpected();
     testLoadWarnings();
     testImageGradient();
