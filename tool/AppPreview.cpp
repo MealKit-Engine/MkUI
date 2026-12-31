@@ -651,6 +651,7 @@ void App::drawPreview(double dt) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's then
     ImGui::PopStyleVar();
+    drawTabs();
     drawPreviewBar();
     if (m_screen == kNoScreen) {
         mkkit::emptyState(tr("Pick a .ui file on the left"));

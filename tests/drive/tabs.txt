@@ -1,0 +1,23 @@
+# Several screens open at once: each keeps its unsaved edits, undo steps and selection
+select play
+drag play 40 0
+expect unsaved
+open ui/other.ui
+expect file ui/other.ui
+open ui/menu.ui
+expect file ui/menu.ui
+expect selected play
+expect text pos 150 210
+expect no disk ui/menu.ui pos 150 210
+command Undo
+expect text pos 100 200
+command Redo
+command Next screen
+expect file ui/other.ui
+command Save all
+expect disk ui/menu.ui pos 150 210
+command Previous screen
+expect file ui/menu.ui
+expect saved
+command Close screen
+expect file ui/other.ui

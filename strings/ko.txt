@@ -817,3 +817,7 @@ Confetti = 색종이
 Pieces that shoot up and fall when the screen shows = 화면이 뜰 때 솟았다가 떨어지는 조각
 Sparkles = 반짝이
 Small lights that drift and fade over a box, such as a rare item = 희귀한 아이템처럼 상자 위를 떠다니다 사라지는 작은 빛
+Save all = 모두 저장
+Close screen = 화면 닫기
+Next screen = 다음 화면
+Previous screen = 이전 화면

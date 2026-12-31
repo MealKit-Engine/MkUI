@@ -182,6 +182,19 @@ private:
     std::vector<std::pair<std::string, std::string>> m_words; // language, what the shown key says there
     std::string m_wordsKey;
     double m_wordsTime = 0;
+    // Several screens open at once (tool/AppTabs.cpp)
+    struct Kept; // one that isn't the open one
+    bool tabUnsaved(const std::string& file) const;
+    std::vector<std::string> unsavedScreens() const;
+    void keepScreen();
+    void restoreScreen(Kept& kept);
+    void addTab(const std::string& file);
+    void forgetTabs();
+    bool saveAll();
+    void dropTab(const std::string& file);
+    void closeTab(const std::string& file);
+    void nextTab(int step);
+    void drawTabs();
     void pushUndo(std::string before) { m_history.push({std::move(before), m_themeText, {}}); } // before: the screen's text
     void undo(bool redo);
     void drawHistory();
@@ -374,7 +387,7 @@ private:
     void drawAssetRename();
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
-    bool unsaved() const { return m_text != m_savedText || themeDirty(); }
+    bool unsaved() const { return m_text != m_savedText || themeDirty() || !unsavedScreens().empty(); }
     // parent null: into the selected container, else after the selection, else at the end of the board.
     // parent given: last child of it, at pos (logical, inside parent) when its children are free
     void insertNode(SourceNode node, const Path* parent = nullptr, const float* pos = nullptr);
@@ -568,6 +581,15 @@ private:
         std::shared_ptr<FileEdits> edits = {}; // ... wrote these files too
         bool operator==(const Snapshot&) const = default;
     };
+    struct Kept {
+        std::string text, savedText, theme; // theme: as it was when the screen was left
+        mkkit::History<Snapshot> history;
+        std::vector<Path> selection;
+        float panX = 0, panY = 0;
+    };
+    std::vector<std::string> m_tabs; // open screens, in the order they were opened
+    std::map<std::string, Kept> m_kept;
+    std::string m_closing, m_tabShown; // the tab asked about; whose tab the bar showed last
     mkkit::History<Snapshot> m_history; // of the open screen and the theme together
 
     std::string m_themeText, m_themeSaved; // ui/theme.ui as edited, as on disk

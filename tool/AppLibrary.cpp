@@ -143,10 +143,6 @@ bool App::makeComponent(const std::string& name) {
 }
 
 bool App::newScreen(const std::string& name) {
-    if (m_text != m_savedText) {
-        notify(tr("Save the open screen first"), true);
-        return false;
-    }
     const std::string asset = "ui/" + name + ".ui";
     const std::filesystem::path file = m_host.assets / pathOf(asset);
     std::error_code ec;
@@ -268,7 +264,7 @@ void App::drawNameDialog() {
         ok = false;
         if (kind == 4 || m_renameFrom != m_nameInput) ImGui::TextColored(mkkit::warning(), "%s", tr("The theme has this name already"));
     }
-    if (kind == 5 && (m_text != m_savedText || themeDirty())) {
+    if (kind == 5 && unsaved()) {
         ok = false;
         ImGui::TextColored(mkkit::warning(), "%s", tr("Save your edits first (Ctrl+S)"));
     }

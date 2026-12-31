@@ -371,6 +371,9 @@ files the game reads as they are.
 - **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
   in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
   buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
+- **Several screens** stay open as tabs above the preview, each with its own unsaved edits, undo steps and selection; going to another screen asks
+  nothing. A dot marks the ones not saved. Ctrl+Page Up / Down go from tab to tab, Ctrl+W closes one (asking first if it has edits), Save all
+  (Ctrl+Alt+S) writes them all, and quitting lists them.
 - **Words**: a double click on a text in the preview (or F2) types it in place; Enter keeps, Ctrl+Enter starts a line, Esc leaves it. A text with a
   strings key is typed in the language the preview shows, and Properties has it in every language of the project (`assets/strings/<language>.txt`;
   only that key's line changes). **Make translatable** turns a fixed text into a key named after the screen and the node. Ctrl+Z takes these back, the strings files too.

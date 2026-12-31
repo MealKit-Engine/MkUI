@@ -199,7 +199,7 @@ void App::addTheme(ThemeKind kind, const std::string& name) {
 
 // Every file that names it, in one go. A step of the history like any other, which also takes the files back
 bool App::renameTheme(ThemeKind kind, const std::string& from, const std::string& to) {
-    if (themeDirty() || m_text != m_savedText || !validThemeName(to) || themeNameTaken(m_themeEntries, kind, to)) return false;
+    if (unsaved() || !validThemeName(to) || themeNameTaken(m_themeEntries, kind, to)) return false;
     auto rename = std::make_shared<ThemeRename>();
     rename->kind = kind, rename->from = from, rename->to = to;
     std::string why;
