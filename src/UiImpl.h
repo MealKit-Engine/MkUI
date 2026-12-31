@@ -568,6 +568,8 @@ struct System::Impl {
     ScreenId nextId = 1;
     f32 uiScale = 1.0f;
     std::vector<Action> actions;
+    std::vector<SoundCue> sounds, nextSounds; // of the last update; asked for since it ended
+    f64 lastChange = -1.0;                    // when a "change" sound was last asked for
     bool wantsMouse = false, wantsKeyboard = false;
     u32 keyboardOf = 0; // bits of the players wantsKeyboard is about
     struct Drag { // a finger scrolling a scroll area (FrameInput::touch)
@@ -710,6 +712,7 @@ struct System::Impl {
     u32 tagView = 0;
     std::vector<WorldDraw> world;
     FrameStats stats;
+    f32 layoutNow = 0.0f; // ms, as below
     u32 rebuildsNow = 0, shapedNow = 0; // counted since the last render ended
     std::vector<PanelCall> panelCalls;
     std::vector<PanelDraw> panels;
@@ -739,6 +742,8 @@ struct System::Impl {
     Scratch& scratchAt(u32 depth) { return scratch[depth]; } // sized in loadScreen (deepest node + 1)
     void warn(const std::string& message) { host.log(LogLevel::Warn, message); }
     void ensureTheme();
+    void orderFonts();
+    void useVariants();
     void loadScreen(Screen& s);
     static i32 docNode(const Screen& s, const std::string& name) {
         for (size_t i = 1; i < s.doc.nodes.size(); ++i)
@@ -1028,10 +1033,13 @@ struct System::Impl {
     static bool isPanel(const Node& d);
     template <class Fits>
     i32 nodeAt(const Screen& s, f32 x, f32 y, bool& covered, const Fits& fits) const;
+    i32 disabledAt(const Screen& s, f32 x, f32 y) const; // a widget that can't be used now
     i32 radialAt(const Screen& s, i32 frame, f32 dx, f32 dy) const;
     i32 hit(Screen& s, f32 x, f32 y, bool& blocks);
     void emit(Screen& s, i32 index, const std::string& name, const std::string& field = {});
-    void activate(Screen& s, i32 index, i32 step = 1);
+    void soundOf(Screen& s, u32 src, SoundOn on); // src: in the document
+    // adjusts: by left or right, which changes its value and doesn't press it
+    void activate(Screen& s, i32 index, i32 step = 1, bool adjusts = false);
     bool setPad(Screen& s, i32 index, f32 x, f32 y);
     bool setSlider(Screen& s, i32 index, f64 value);
     i32 findByName(const Screen& s, const std::string& name) const {

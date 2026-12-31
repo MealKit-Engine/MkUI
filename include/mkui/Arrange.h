@@ -40,4 +40,8 @@ Snap snapMove(const Box& box, const std::vector<Box>& others, const Box& parent,
 // The same for the edges being dragged (1 left, 2 right, 4 top, 8 bottom, added up): dx and dy belong to those edges
 Snap snapResize(const Box& box, u32 edges, const std::vector<Box>& others, const Box& parent, f32 reach);
 
+// Guide lines someone put down (vertical ones at x = down[i], horizontal ones at y = across[i]): within reach they win over what snap found on
+// that axis. box: as dragged, without snap. edges: as in snapResize, 0 when the box moves as a whole
+void snapToGuides(Snap& snap, const Box& box, u32 edges, const std::vector<f32>& down, const std::vector<f32>& across, f32 reach);
+
 } // namespace mkui

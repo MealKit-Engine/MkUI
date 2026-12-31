@@ -428,6 +428,7 @@ void System::Impl::editText(Screen& s, const FrameInput& in) {
         Value v;
         f64 number = 0;
         if (resolve(s, n, d.field, v) && isNumber(v) && readNumber(text, number) && allowedText(text, d, type)) writeNumber(v, number);
+        soundOf(s, s.nodes[static_cast<size_t>(index)].src, SoundOn::Change);
         if (!d.inputAction.empty()) emit(s, index, d.inputAction, d.field);
     }
     if (in.enter && !breaks) {

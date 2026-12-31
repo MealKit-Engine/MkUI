@@ -1,0 +1,33 @@
+# Selecting, moving (it snaps: centered under the title, halfway between the two), undo and saving, as a person does it
+expect file ui/menu.ui
+expect box play 100 200 300 80
+click play
+expect selected play
+drag play 40 0
+expect box play 150 210 300 80
+expect text pos 150 210
+expect unsaved
+command Undo
+expect text pos 100 200
+command Redo
+expect text pos 150 210
+command Save
+expect saved
+expect disk ui/menu.ui pos 150 210
+# The look of a node onto another one
+select play
+command Copy
+select quit
+command Paste look
+expect text fill $accent
+expect no text #222222
+expect text button quit
+command Undo
+expect text #222222
+# Hidden: the mouse goes through to nothing, the file stays as it is
+command Hide in the preview
+expect hidden quit
+expect saved
+click quit
+expect selected none
+command Undo

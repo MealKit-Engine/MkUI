@@ -286,6 +286,8 @@ struct Atlas::Impl {
     Host* host = nullptr;
     bool fontsScanned = false;
     std::vector<FontFile> fonts;
+    std::vector<std::string> order; // setFontOrder
+    std::vector<size_t> search;     // every font: those of `order`, then the others by name
     std::unordered_map<u64, Glyph> glyphs;
     std::vector<GlyphSlot> slots;
     std::vector<u32> freeSlots;
@@ -328,6 +330,18 @@ struct Atlas::Impl {
         }
         for (FontFile& f : fonts) f.tables.open(f.data, static_cast<size_t>(std::max(stbtt_GetFontOffsetForIndex(f.data.data(), 0), 0))); // they stay where they are now
         if (fonts.empty()) host->log(LogLevel::Warn, "UI: no fonts in assets/fonts - text is not drawn");
+        sortSearch();
+    }
+
+    void sortSearch() {
+        search.clear();
+        const auto add = [&](size_t i) {
+            if (std::find(search.begin(), search.end(), i) == search.end()) search.push_back(i);
+        };
+        for (const std::string& name : order)
+            for (size_t i = 0; i < fonts.size(); ++i)
+                if (fonts[i].name == name) add(i);
+        for (size_t i = 0; i < fonts.size(); ++i) add(i);
     }
 
     // A font of pictures alone (CBDT, most color emoji fonts) has no outlines, without which stb_truetype doesn't open it: it is told that
@@ -376,7 +390,8 @@ struct Atlas::Impl {
             return f;
         }
         f.index = stbtt_FindGlyphIndex(&fonts[static_cast<size_t>(font)].info, static_cast<int>(codepoint));
-        for (size_t i = 0; f.index == 0 && i < fonts.size(); ++i) { // in other fonts
+        for (size_t k = 0; f.index == 0 && k < search.size(); ++k) { // in other fonts
+            const size_t i = search[k];
             f.index = stbtt_FindGlyphIndex(&fonts[i].info, static_cast<int>(codepoint));
             if (f.index) f.font = static_cast<i32>(i);
         }
@@ -750,7 +765,16 @@ i32 Atlas::font(const std::string& name) {
     if (m->fonts.empty()) return -1;
     for (size_t i = 0; i < m->fonts.size(); ++i)
         if (m->fonts[i].name == name) return static_cast<i32>(i);
-    return 0;
+    return static_cast<i32>(m->search[0]);
+}
+
+bool Atlas::setFontOrder(const std::vector<std::string>& names) {
+    if (names == m->order) return false;
+    m->order = names;
+    if (!m->fontsScanned) return true;
+    m->sortSearch();
+    m->found.clear(); // the glyphs themselves are kept by the font they are from
+    return true;
 }
 
 const FontMetrics& Atlas::metrics(i32 font) {

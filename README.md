@@ -71,6 +71,7 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 | `clip round`, `mask <picture>` | Cuts children to the rounded corners; shows the node and its children through a picture's alpha |
 | `blend invert\|add\|multiply\|screen` | How the node's own shape, picture or text goes over what is behind it. `invert`: white turns it to its negative, black does nothing. `blend normal` undoes a style's |
 | `key <seconds> <property> <value> [easing]` in `animate` | Keys instead of a start and an end value. `x`, `y`, `scale`, `rotation` and `sweep` can be animated too; they change the drawing, not the layout |
+| `sound press\|focus\|change\|open\|close\|refuse <event>` | A sound of the game when the node is pressed, gets the focus or the pointer, changes its value, shows, goes, or is pressed while disabled. The same line in `ui/theme.ui` is for every widget; `sound press none` keeps one quiet. The library plays nothing: `System::sounds()` has the events of the frame |
 
 **Typing.** `textInput <field> [action]` has a caret, a selection (Shift, the mouse, double and triple click), clipboard
 (`Host::clipboard`), undo, and shows what an input method composes (`FrameInput::composition`; put its window at `System::textCaret`).
@@ -230,6 +231,11 @@ Emoji come in color from a font in `assets/fonts` with COLR (version 0), CBDT or
 Arabic uses the joined letters the font has at U+FB50 to U+FEFC. Scripts that need a full shaping engine (Devanagari, Thai with stacked marks)
 aren't put together. A text input shows right-to-left text in its order too; its arrow keys go by the order of writing.
 
+`fonts <language> <file> [<file> ...]` in `ui/theme.ui` says which fonts a language uses first: the one of texts without a `font` line, and where
+letters the text's own font doesn't have are looked for (Chinese and Japanese draw the same letter differently). A language can also be a
+variant of the theme (`variant ja number bodySize 20`). `mkui::pseudoText` (`mkui/Pseudo.h`) makes stand-in texts, longer and with accents, that show
+what doesn't fit or was never translated.
+
 **Motion.** Every easing (`transition`, `animate`, `moveTransition`) can be `linear`, `easeIn`, `easeOut`, `easeInOut`, the same with
 `Sine`, `Quad`, `Expo` or `Back` behind it, `easeOutElastic`, `easeInBounce`, `easeOutBounce`, `hold`, `bezier(x1,y1,x2,y2)`,
 `spring(<swings>)` or `steps(<count>)` (no spaces inside).
@@ -345,12 +351,26 @@ files the game reads as they are.
   **Styles** picks the node's styles; the other rows show the value the node ends up with, and editing one writes the node's
   own line. The button at the end of a color row picks a theme color. A screen's own style blocks are edited in **Source**, the
   theme's in **Theme**.
+  Below them are the screens of the installed modules, under each module's name. Saving a change to one makes the project's own copy in
+  `assets/ui`, which the module `screens` uses instead; the module's file stays as it is, so updates keep working.
+- **Find** (Ctrl+Shift+F) looks for a name, text, action or color in every screen and in the theme, by property if wanted, and replaces the
+  ticked places in all files at once, as one undo step.
+- **Back** and **Forward** (Alt+Left, Alt+Right, the mouse's thumb buttons) go through the screens that were open, with what was selected.
+- **Assets** shows the project's pictures, screens and fonts with small pictures and a search. A picture or component is dragged onto the preview;
+  a double click opens a screen or adds a picture to the screen.
+- **Hide** and **Lock**: the eye and the lock in a row of the **Tree** (Ctrl+H, Ctrl+L). A hidden node isn't drawn in the preview, until MkUI closes;
+  a locked one isn't picked by the mouse. Neither changes the `.ui` file.
+- **View > Rulers and guides** (Shift+R): drag a line out of a ruler, and nodes snap to it; back onto the ruler takes it away. Guides and
+  locks are kept in `<project>/art/ui/guides.txt`, which isn't shipped.
+- **Tests** records clicks: press the round button, use the screen in the preview, and what was pressed and the actions it sent are a test in
+  `<project>/art/ui/tests/<name>.uitest` (`mkui/UiTest.h` describes the lines). They run here, with `--ui-test`, and in code with `mkui::runUiTest`.
 - **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
   in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
   buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
 - **Cut, Copy, Paste, Duplicate** (Ctrl+X, C, V, D) and **Wrap in frame** (Ctrl+G) work in the tree and the preview. The clipboard holds
   plain `.ui` text with the file's styles and animations the nodes use, so it pastes into another screen. Copies get new names, and
-  lines naming another copied node (`thumb`, `focusUp`...) follow. In the tree, nodes are dragged to another place or parent; one that gets
+  lines naming another copied node (`thumb`, `focusUp`...) follow. **Paste look** (Ctrl+Shift+V) gives the selected nodes only the look of the copied
+  one: colors, styles, corners, letters and states, not place, size, text or behavior. In the tree, nodes are dragged to another place or parent; one that gets
   a free parent stays where it was drawn.
 - **Theme** edits `ui/theme.ui`: colors, numbers, shadows (with layers), styles (the same rows as Properties), gradients, fonts and
   pictures. The screen follows while a value is dragged. The number at the end of a row is how often it is used: click it for the places
@@ -396,7 +416,7 @@ files the game reads as they are.
   play button of a step sends its action.
 - **Runtime** tells what the runtime makes of the selected node (`System::inspect`): why it is hidden, which layout places it, the states
   that are blended in, every field it reads and what that reads now. **Speed** has the time of the last 240 frames, what they were made of
-  (`System::stats`) and what is needlessly made again, and **Show overdraw** paints how often each place is drawn over.
+  (`System::stats`: time of the layout, draw calls as the engine makes them) and what is needlessly made again, and **Show overdraw** paints how often each place is drawn over.
 - **Library** adds ready-made widgets (panel, text, image, button, toggle, slider, progress bar, text input, list, scroll
   area, cooldown ring, round picture, item slots, tooltip, key prompt) and the project's components (`use` nodes) into the selected container or
   after the selection, or where they are dropped on the preview (into the deepest container under the mouse, at the
@@ -432,7 +452,10 @@ files the game reads as they are.
   (MealKit dev builds, engine `ui/` service) is listed with its open screens; **Take values** copies the view model it has
   bound to this screen, **Follow** keeps copying twice a second. `MkUI --take [<set>]` does the same without a window, for one screen
   (`--file`) or all the game has open, with the lists inside rows: real names, pictures and lengths to design with. Saved `.ui` files reload in the running game by themselves.
-- A file changed on disk reloads by itself when there are no edits. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo and redo, and the **History** panel lists the steps by name (a click goes to one).
+  With **Show unsaved edits in the game** on (also in **View**), it draws the open screen and the theme as they are here before they are saved.
+- A file changed on disk reloads by itself when there are no edits. With edits, **Put both together** merges the two by nodes and properties
+  (`mkui/Merge.h`); where both changed the same property yours stays and **Problems** says so.
+- Ctrl+S saves, Ctrl+Z / Ctrl+Y undo and redo, and the **History** panel lists the steps by name (a click goes to one).
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects and files (unsaved edits are asked about first) and opens this one in the editor or another tool. Unsaved work is kept in the user's folder every 10 seconds; after a crash the next start offers to recover it. The status bar at the bottom shows unsaved work, problems, the open file, live connections and the selected node.
@@ -451,6 +474,11 @@ MkUI --rename-asset <asset> --to <path> --project <folder> [--dry-run] [--anyway
 MkUI --undo-rename --project <folder> [--dry-run]   # takes the newest rename back, unless one of its files was changed since
 MkUI --theme-check --project <project folder>   # no window: theme names the screens use that `theme.ui` doesn't have (exit 1), and entries nothing uses
 MkUI [--layout-check] [--text-check] [--image-check] --project <project folder> [--file ui/menu.ui]   # no window: cut texts, text size and contrast, approved pictures; exit 1 when one fails
+MkUI --find <text> [--replace <text>] [--match-case] [--whole-word] [--property <name>] [--dry-run] --project <folder> [--file ui/x.ui]   # no window: every place in the .ui files, or replaces it there (modules' files stay)
+MkUI --ui-test [<name>] --project <folder>   # no window: the click tests of art/ui/tests; exit 1 when one fails
+MkUI --diff <a.ui> <b.ui>   # what changed, by nodes and properties; exit 1 when something did
+MkUI --merge <base> <ours> <theirs>   # writes both sides' changes into <ours>, notes where both changed the same line, exit 1 then. As a git merge driver: driver = MkUI --merge %O %A %B
+MkUI --drive <script> --project <folder>   # no window: presses the Designer itself (tool/Drive.cpp has the lines); how tests/drive tests it
 MkUI --image-check --approve --project <project folder>   # what the screens look like now becomes the approved pictures
 ```
 

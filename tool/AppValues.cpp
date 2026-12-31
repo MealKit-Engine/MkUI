@@ -206,7 +206,7 @@ ValueModel modelOf(const std::vector<App::FakeField>& fields, Values& values) {
 }
 
 std::string screenStem(const std::string& uiFile) {
-    std::string stem = uiFile.substr(3); // without "ui/"
+    std::string stem = ownPath(uiFile).substr(3); // without "ui/"
     stem = stem.substr(0, stem.size() - 3);
     std::replace(stem.begin(), stem.end(), '/', '_');
     return stem;
@@ -462,7 +462,7 @@ void App::valueSetCombo(const char* id) {
         ImGui::SetItemTooltip("%s", tr("Made-up values: every part of the screen shows at once, also parts the game never shows together"));
         ImGui::Separator();
         if (ImGui::Selectable(tr("New value set..."))) m_nameDialog = 3;
-        if (!m_language.empty() && !m_valueSets.empty() && canSaveValues() && m_language != gameLanguage(m_project, m_languages)) {
+        if (!m_language.empty() && m_language != kPseudoLanguage && !m_valueSets.empty() && canSaveValues() && m_language != gameLanguage(m_project, m_languages)) {
             const bool own = hasLanguageValues(m_project, m_file, m_valueSet, m_language);
             if (ImGui::Selectable(trf("Own values in %s", m_language.c_str()).c_str(), own) && !own && !writeValues(valuesPath(m_project, m_file, m_valueSet, m_language), m_file, {}))
                 notify(trf("Cannot write %s", utf8Of(valuesPath(m_project, m_file, m_valueSet, m_language)).c_str()), true);
@@ -783,6 +783,7 @@ void App::drawLive() {
         ImGui::SetItemTooltip(tr("Start the game or press Play in the editor; saved .ui files reload there by themselves."));
         return;
     }
+    drawLiveEdits();
     for (size_t i = 0; i < m_live.size(); ++i) {
         const mkcontract::live::Instance& in = m_live[i];
         ImGui::PushID(static_cast<int>(i));

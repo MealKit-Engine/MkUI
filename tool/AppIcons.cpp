@@ -189,7 +189,7 @@ void draw(const Pen& d, WidgetIcon icon) {
 void drawWidgetIcon(ImDrawList* list, WidgetIcon icon, ImVec2 at, float side) {
     const float unit = side / 24.0f;
     draw({list, {std::round(at.x), std::round(at.y)}, unit, std::max(1.0f, 1.6f * unit), ImGui::GetColorU32(ImGuiCol_Text), ImGui::GetColorU32(ImGuiCol_Text, 0.45f),
-          ImGui::GetColorU32(mkkit::rgb(mkkit::tokens::kFocus)), ImGui::GetColorU32(mkkit::rgb(mkkit::tokens::kTextStrong))},
+          ImGui::GetColorU32(mkkit::focus()), ImGui::GetColorU32(mkkit::textStrong())},
          icon);
 }
 

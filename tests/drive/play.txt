@@ -1,0 +1,6 @@
+# The preview played with the mouse
+interact on
+click play
+expect action start
+expect action sound ui/click
+interact off

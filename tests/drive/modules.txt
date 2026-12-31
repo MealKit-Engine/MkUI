@@ -1,0 +1,12 @@
+# A module's screen: a change is saved as the project's own copy
+open modules/shell/ui/title.ui
+expect file modules/shell/ui/title.ui
+expect saved
+select back
+command Delete node
+expect unsaved
+command Save
+expect saved
+expect file ui/title.ui
+expect no disk ui/title.ui button start
+expect disk modules/shell/assets/ui/title.ui button start

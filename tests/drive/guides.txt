@@ -1,0 +1,14 @@
+# A guide out of the ruler, and a node that snaps to it
+command Rulers and guides
+drag rulerY 203 300
+expect disk art/ui/guides.txt guide ui/menu.ui x 20
+drag play 101 0
+expect box play 203 210 300 80
+command Remove the guides
+expect no disk art/ui/guides.txt guide ui/menu.ui
+# A locked node stays where it is
+select quit
+command Lock in the preview
+expect disk art/ui/guides.txt lock ui/menu.ui quit
+drag quit 50 0
+expect box quit 100 400 300 80

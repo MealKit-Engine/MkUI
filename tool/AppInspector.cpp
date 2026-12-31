@@ -784,6 +784,29 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             }
             ImGui::SetItemTooltip("%s", tr("For a background inside a frame that keeps out of covered edges"));
         }
+        if (!style || !style->name.empty()) {
+            form::section(tr("Sound"));
+            const std::vector<std::string>& events = projectSounds();
+            struct Moment {
+                const char *key, *name, *tip;
+            };
+            static constexpr Moment kMoments[] = {
+                {"sound press", trn("Pressed##sound"), trn("A click, Enter or a gamepad's button on it")},
+                {"sound focus", trn("Focused"), trn("The keys or a gamepad come to it, or the mouse points at it")},
+                {"sound change", trn("Changed"), trn("A slider's step, a choice, a letter in a text input")},
+                {"sound refuse", trn("Refused"), trn("Pressed while it is disabled")},
+                {"sound open", trn("Opens"), trn("A screen, a popup or a frame that shows")},
+                {"sound close", trn("Closes"), trn("A screen, a popup or a frame that goes")},
+            };
+            for (const Moment& m : kMoments) {
+                std::string v, usual;
+                const bool has = get(node, m.key, v);
+                themeLine(m_themeText, m.key, usual);
+                label(tr(m.name), m.key);
+                if (soundCombo(m.key, has, v, usual.empty() ? tr("(none)") : trf("(theme) %s", usual.c_str()), events)) v.empty() ? unset(m.key) : set(m.key, v);
+                ImGui::SetItemTooltip("%s", tr(m.tip));
+            }
+        }
         form::section(tr("Accessibility"));
         static constexpr const char* kReads[] = {"button", "heading", "image", "text", "group", "dialog", "progress", "toggle", "choice", "none"};
         static constexpr const char* kMirror[] = {"off", "picture"};
@@ -980,7 +1003,10 @@ void App::drawText() {
         return;
     }
     if (m_externalChange) {
-        ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), tr("Changed on disk."));
+        ImGui::TextColored(mkkit::warning(), tr("Changed on disk."));
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Put both together"))) mergeFromDisk();
+        ImGui::SetItemTooltip("%s", tr("Goes by nodes and their properties. Where both changed the same one, yours stays and Problems lists it"));
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Reload (drop my edits)"))) reloadFromDisk();
     }
@@ -995,10 +1021,10 @@ void App::drawProblems() {
     bool* open = m_shell.dock.panel("Problems"); // nullptr: closed
     if (!open) return;
     ImGui::Begin(panelTitle(kIconWarning, "Problems").c_str(), open);
-    if (!m_sourceError.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", m_sourceError.c_str());
+    if (!m_sourceError.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_sourceError.c_str());
     if (m_screen != kNoScreen)
-        for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
-    for (const std::string& e : m_themeErrors) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", e.c_str());
+        for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
+    for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
     for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
     if (!m_actions.empty()) {
@@ -1012,7 +1038,7 @@ void App::drawProblems() {
 void App::keepUnsaved() {
     const bool ok = m_recovery.update(m_time, [this] {
         std::vector<mkkit::RecoveryFile> files;
-        if (!m_file.empty() && m_text != m_savedText) files.push_back({"assets/" + m_file, m_text});
+        if (!m_file.empty() && m_text != m_savedText) files.push_back({"assets/" + ownPath(m_file), m_text});
         if (themeDirty()) files.push_back({std::string("assets/") + kThemeFile, m_themeText});
         return files;
     });
@@ -1054,7 +1080,7 @@ void App::drawUnsavedDialog() {
     };
     const bool screenOnly = m_pendingAction == 2; // the theme's edits stay open with the next screen
     std::vector<std::string> files;
-    if (m_text != m_savedText) files.push_back("assets/" + m_file);
+    if (m_text != m_savedText) files.push_back("assets/" + ownPath(m_file));
     if (!screenOnly && themeDirty()) files.push_back(std::string("assets/") + kThemeFile);
     switch (mkkit::unsavedDialog(files, iconFont)) {
     case mkkit::UnsavedAnswer::Save:

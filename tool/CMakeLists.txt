@@ -24,7 +24,7 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkK
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 # Everything but main(), once for the app and its tests
-add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp PenpotServer.h PenpotServer.cpp Strings.h)
+add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp AppWork.cpp Drive.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp FileWork.h FileWork.cpp PenpotServer.h PenpotServer.cpp Strings.h)
 target_link_libraries(mkui_app PUBLIC mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
     target_link_libraries(mkui_app PUBLIC ws2_32) # Penpot plugin server sockets
@@ -77,6 +77,14 @@ if(MKUI_BUILD_TESTS)
         target_compile_options(mkui_file_fuzz PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkui_file_fuzz COMMAND mkui_file_fuzz)
+    # The Designer itself, pressed by the scripts in tests/drive (tool/Drive.cpp), each on a fresh copy of the project there
+    file(GLOB drives CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../tests/drive/*.txt)
+    foreach(drive ${drives})
+        get_filename_component(name ${drive} NAME_WE)
+        add_test(NAME mkui_drive_${name} COMMAND ${CMAKE_COMMAND} -DMKUI=$<TARGET_FILE:MkUI> -DSCRIPT=${drive} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/drive/${name}
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/../tests/drive/run.cmake)
+        set_tests_properties(mkui_drive_${name} PROPERTIES TIMEOUT 120)
+    endforeach()
 endif()
 
 # Manifest (version from project(mkui VERSION ...)). exe is written without an extension, .exe is appended on Windows

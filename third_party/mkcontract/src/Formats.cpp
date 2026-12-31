@@ -32,6 +32,7 @@ const std::vector<Format>& formats() {
         {"mealkit.project", "", "project", 1, "", "Name, engine and settings of the project"},
         {"*.events", "assets", "audio-events", 3, "MkAudio", "Sound events, buses, snapshots and music"},
         {"*.ui", "assets/ui", "ui", 1, "MkUI", "Screens, components and the theme"},
+        {"*.uitest", "art/ui/tests", "ui-test", 1, "MkUI", "Screen tests"},
         {"*.fx", "assets/effects", "effect", 2, "MkFx", "Particle effects"},
         {"*.scene", "assets", "scene", 6, "MkRender", "Scenes"},
         {"*.prefab", "assets", "prefab", 2, "MkRender", "Objects placed together"},

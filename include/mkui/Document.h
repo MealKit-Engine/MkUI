@@ -268,6 +268,19 @@ enum class InputType : u8 { Text, Integer, Number, Password };
 enum class Gesture : u8 { Double, Long, Alt, SwipeLeft, SwipeRight, SwipeUp, SwipeDown, Pinch };
 inline constexpr const char* kGestureNames[] = {"double", "long", "alt", "swipeLeft", "swipeRight", "swipeUp", "swipeDown", "pinch"};
 
+// "sound <when> <event|none>": a sound event of the game, for what happens to a widget, a popup or (on the board) the screen. Press: it is pressed,
+// by whatever. Focus: the focus moves to it, or the pointer comes over it. Change: its value moves (sliders, pads, selects with left and right, typing).
+// Open, Close: the screen or the popup shows and goes. Refuse: a click on it while it is disabled. The theme has the same lines, for all that
+// have none of their own
+enum class SoundOn : u8 { Press, Focus, Change, Open, Close, Refuse, Count };
+inline constexpr const char* kSoundNames[] = {"press", "focus", "change", "open", "close", "refuse"};
+struct Sound {
+    SoundOn on = SoundOn::Press;
+    std::string event; // empty: "none"
+};
+// Replaces the one for the same moment. false: not "sound <when> <event|none>" with these words after "sound"
+bool readSound(const std::vector<std::string>& words, std::vector<Sound>& out);
+
 // "scrollSnap items|pages|<size>": where a scroll area comes to rest
 enum class ScrollSnap : u8 { None, Items, Pages, Size };
 
@@ -514,6 +527,7 @@ struct Node {
     f32 inputMin = -1e9f, inputMax = 1e9f; // "inputRange <min> <max>": the same for a number outside
     std::string inputAction;          // "inputAction <action>": fired each time typing changes the text
     std::vector<std::pair<Gesture, std::string>> gestures; // gesture -> action
+    std::vector<Sound> sounds;        // "sound <press|focus|change|open|close|refuse> <event|none>"
     bool repeat = false;              // "repeat [<delay> <interval>]": a held button fires again and again
     f32 repeatDelay = 0.4f, repeatEvery = 0.1f;
     f32 scrollSmooth = 0.0f;          // "scrollSmooth [seconds]": the wheel glides to where it scrolls
@@ -659,8 +673,18 @@ struct Prompt {
     std::string input, value;
 };
 
+// "fonts <language> <file> [<file> ...]": which fonts a language looks in, in this order, for letters the text's own font doesn't have; the first one
+// is also the font of texts without a "font" line. The files without a line of the language come after them. "fonts zh-TW" goes before "fonts zh"
+struct FontOrder {
+    std::string language;
+    std::vector<std::string> files; // names in assets/fonts, without the extension
+};
+
 struct Theme {
     std::vector<Prompt> prompts;
+    std::vector<Sound> sounds; // of every widget and popup without a line of its own; open and close also of screens with "navigation"
+    std::vector<FontOrder> fonts;
+    const std::vector<std::string>* fontsOf(const std::string& language) const; // nullptr: it has no line
     std::vector<std::pair<std::string, u32>> colors;
     std::vector<MapEntry> maps;
     std::vector<std::pair<std::string, f32>> numbers;
@@ -672,7 +696,7 @@ struct Theme {
     bool number(const std::string& name, f32& out) const;
 };
 inline constexpr const char* kThemeFile = "ui/theme.ui"; // relative to assets
-// variants: whose "variant <name> ..." lines count, a later one over an earlier one
+// variants: whose "variant <name> ..." lines count, a later one over an earlier one. System also gives the language's ("variant ja font title ...")
 bool loadTheme(Theme& out, Host& host, std::vector<std::string>* errors = nullptr, const std::vector<std::string>& variants = {});
 
 // Reads a .ui at a path relative to assets (use rereads that file and inserts it as a subtree). Even on failure uses what was read and puts line numbers in errors.
@@ -684,6 +708,9 @@ bool parseDocument(const std::string& text, const std::string& assetPath, Docume
 // reported in errors and skipped
 std::vector<std::string> expandStyles(const std::vector<std::string>& lines, const std::vector<Style>& local, const Theme* theme,
                                       std::vector<std::string>* errors = nullptr);
+
+// What a property line sets: of two lines with the same key the later one counts ("fill", "on hover fill", "text" for key and content)
+std::string lineKey(const std::string& line);
 
 // Applies one property line to a node (state overrides use this function too). false for unknown properties
 bool applyProperty(Node& node, const std::string& line, const Theme* theme, std::string* error = nullptr);

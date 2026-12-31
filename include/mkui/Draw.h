@@ -50,6 +50,10 @@ struct DrawList {
 void tessellate(const Quad* quads, size_t count, DrawList& out);
 inline void tessellate(const std::vector<Quad>& quads, DrawList& out) { tessellate(quads.data(), quads.size(), out); }
 
+// How many draw calls the SDF way takes for a list, as MkRender draws it: one for every run of quads with the same blend, and for each blur on a
+// display of that size (0: none is cut off) those of its passes
+u32 drawCalls(const std::vector<Quad>& quads, f32 width = 0.0f, f32 height = 0.0f);
+
 // Panels in the world (System::drawPanel). x to w are clip space: give them to the vertex shader as they are, with the depth test the panel
 // asks for. No command has a clip rect: the triangles are cut to it
 struct PanelVertex {

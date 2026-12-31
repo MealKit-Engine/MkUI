@@ -1,5 +1,6 @@
 // What --write asks of the new text of a screen, a component or the theme.
 #include "Checks.h"
+#include "FileWork.h"
 
 #include "AppShared.h"
 
@@ -64,6 +65,15 @@ std::vector<mkcontract::Finding> writeFindings(const std::string& project, const
         parseDocument(of, name, doc, host, &theme);
         for (const std::string& e : doc.errors) add(true, e);
         names(name, of);
+    }
+    if (const std::vector<std::string> events = soundEvents(project); !events.empty()) { // the game says so too, but it isn't a mistake of the file
+        std::istringstream in(text);
+        int number = 0;
+        for (std::string line; std::getline(in, line);) {
+            ++number;
+            const std::vector<std::string> w = words(trim(line));
+            if (w.size() == 3 && w[0] == "sound" && w[2] != "none" && w[2][0] != '@' && !std::binary_search(events.begin(), events.end(), w[2])) out.push_back({false, number, "no sound event " + w[2]});
+        }
     }
     if (!screen) return out;
 
