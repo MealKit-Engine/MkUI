@@ -1,5 +1,7 @@
 #include "mkui/Atlas.h"
 
+#include "Shaping.h"
+
 #include "FontTables.h"
 
 #include "mkui/Host.h"
@@ -211,6 +213,7 @@ struct FontFile {
     bool onlyPictures = false; // no outlines to bake
     f32 scale = 0.0f; // font units → baked pixels
     FontMetrics metrics;
+    std::shared_ptr<void> shaper; // HarfBuzz's view of data, made when first needed
 };
 
 struct Image {
@@ -883,6 +886,23 @@ u32 Atlas::sequence(i32& font, const u32* codepoints, size_t count, size_t& used
     used = from[glyphsUsed];
     font = first.font;
     return kGlyphCode | made;
+}
+
+bool Atlas::shapes() { return shapingBuilt(); }
+
+i32 Atlas::fontWith(i32 font, u32 codepoint) {
+    if (font < 0 || font >= static_cast<i32>(m->fonts.size())) return font;
+    return m->find(font, codepoint).font;
+}
+
+bool Atlas::shape(i32 font, const u32* codepoints, size_t count, std::vector<ShapedPiece>& out) {
+    out.clear();
+    if (!shapingBuilt() || font < 0 || font >= static_cast<i32>(m->fonts.size())) return false;
+    FontFile& file = m->fonts[static_cast<size_t>(font)];
+    if (!file.shaper) file.shaper = openShaper(file.data.data(), file.data.size(), stbtt_GetFontOffsetForIndex(file.data.data(), 0));
+    if (!file.shaper) return false;
+    shapeWith(file.shaper.get(), codepoints, count, out);
+    return !out.empty();
 }
 
 f32 Atlas::kerning(i32 font, u32 a, u32 b) {

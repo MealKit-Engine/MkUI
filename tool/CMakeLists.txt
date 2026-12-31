@@ -116,6 +116,9 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
+if(MKUI_HARFBUZZ)
+    install(FILES ${mkui_hb_dir}/COPYING DESTINATION . RENAME HarfBuzz-LICENSE.txt)
+endif()
 # Language files, read from beside the executable
 mkkit_app_strings(MkUI ../strings)
 

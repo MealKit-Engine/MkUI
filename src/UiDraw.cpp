@@ -190,19 +190,20 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
         };
         // One glyph with its pen at x (logical units); size: of its letters
         const auto draw = [&](ShapedGlyph& g, f32 penX, f32 base, f32 size, u32 color, bool ownColor, const LetterLook* effect, u32 index, f32 alpha) {
-            if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.cp); // not drawn for long: its region was given away
+            if (g.hidden) return;
+            if (!atlas.use(g.glyph)) g.glyph = atlas.glyph(g.font, g.code()); // not drawn for long: its region was given away
             const bool colored = g.glyph.color;
             if (!colored && !(g.glyph.u1 > g.glyph.u0)) return;
-            const Glyph large = !colored && size * k > kLargeText ? atlas.sized(g.font, g.cp, size * k, reachOf(size)) : Glyph{};
+            const Glyph large = !colored && size * k > kLargeText ? atlas.sized(g.font, g.code(), size * k, reachOf(size)) : Glyph{};
             const Glyph& pic = large.valid ? large : g.glyph;
             Quad q;
             q.rect[0] = s.originX + sq(penX + g.shift + pic.x0 * size) * k;
-            q.rect[1] = s.originY + (base + pic.y0 * size) * k;
+            q.rect[1] = s.originY + (base - g.lift + pic.y0 * size) * k;
             q.rect[2] = (pic.x1 - pic.x0) * size * sx * k;
             q.rect[3] = (pic.y1 - pic.y0) * size * k;
             std::memcpy(q.clip, clip, sizeof(q.clip));
             if (colored) {
-                const ImageInfo img = atlas.colorGlyph(g.font, g.cp, size * k);
+                const ImageInfo img = atlas.colorGlyph(g.font, g.code(), size * k);
                 if (!img.valid) return;
                 q.uv[0] = img.u0, q.uv[1] = img.v0, q.uv[2] = img.u1, q.uv[3] = img.v1;
                 q.color0 = withAlpha(0xFFFFFFFFu, opacity * alpha);
@@ -331,6 +332,7 @@ void System::Impl::emitText(Screen& s, RNode& n, const Node& d, const Look& v, f
                 penX = from + (width - (g.glyph.x0 + g.glyph.x1) * run.size) * 0.5f;
             }
             draw(g, penX, baseline - run.raise, run.size, color, ownColor, effect, i, alpha);
+            for (u32 e = g.extraBegin; e < g.extraBegin + g.extraCount; ++e) draw(sh.extra[e], penX, baseline - run.raise, run.size, color, ownColor, effect, i, alpha);
             if ((run.underline || run.strike || overIt) && g.cp != '\n' && !g.cap) {
                 const f32 thick = std::max(1.0f / k, run.size * 0.06f);
                 if (run.underline || overIt) strip(baseline + run.size * 0.12f, thick, withAlpha(color, alpha));
