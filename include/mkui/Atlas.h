@@ -95,6 +95,10 @@ public:
     ImageInfo image(const std::string& assetPath);
     // image() with its size known, also while it loads
     ImageInfo measured(const std::string& assetPath);
+    // A picture of the program's own, drawn as "live:<name>" (a video's frame, a portrait, a minimap): straight alpha RGBA8, w * h * 4
+    // bytes. Given again in the same size it keeps its place in the atlas. A width or height of 0 takes it away
+    void setLive(const std::string& name, u32 w, u32 h, const u8* rgba);
+
     // The picture for a place of w x h pixels: an .svg is drawn at that size (0: only its own size is asked for), anything else is image()
     ImageInfo picture(const std::string& assetPath, f32 w, f32 h);
 

@@ -813,3 +813,7 @@ Edit text = 글 고치기
 Make translatable = 번역할 수 있게 만들기
 Gives the text a strings key, so each language can say it its own way = 글에 문자열 키를 붙여 언어마다 다르게 쓸 수 있게 합니다
 Nothing yet in this language = 이 언어에는 아직 없습니다
+Confetti = 색종이
+Pieces that shoot up and fall when the screen shows = 화면이 뜰 때 솟았다가 떨어지는 조각
+Sparkles = 반짝이
+Small lights that drift and fade over a box, such as a rare item = 희귀한 아이템처럼 상자 위를 떠다니다 사라지는 작은 빛

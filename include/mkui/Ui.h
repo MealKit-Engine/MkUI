@@ -282,6 +282,9 @@ public:
     bool imageStreaming() const;
     // Ahead of their use, in either way: a picture, or all that a .ui file names (not those that only a view model knows)
     void preloadImage(const std::string& assetPath);
+    // A picture the program makes, drawn where a screen says "src live:<name>" or a bound field holds that: a video's frame, a portrait, a
+    // minimap. Straight alpha RGBA8 (copied). Give it again for each new frame; 0 x 0 takes it away. Before update or render
+    void setPicture(const std::string& name, u32 width, u32 height, const u8* rgba);
     void preload(const std::string& uiPath);
     u32 imagesLoading() const; // asked for and not there yet: a loading screen waits until it is 0
 

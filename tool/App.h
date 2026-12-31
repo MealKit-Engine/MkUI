@@ -77,6 +77,7 @@ public:
     DesignerHost();
     void loadBindings();
     bool actionInputs(const std::string& action, std::string& inputs) override;
+    bool standInPicture(const std::string& name, u32& width, u32& height, std::vector<u8>& rgba) override; // "live:" pictures
     bool clipboard(std::string& text) override;
     void setClipboard(const std::string& text) override;
     bool readFile(const std::string& path, std::string& out) override;

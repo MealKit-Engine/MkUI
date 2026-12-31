@@ -814,7 +814,7 @@ constexpr const char* kPropertyNames[] = {
     "constraints", "content", "disabled", "drag", "drop", "fill", "fillHsv", "flip", "focusDown", "focusLeft", "focusRight", "focusUp", "font", "fontSize", "fontSizeField",
     "gap", "gesture", "gradientField", "hidden", "id", "indent", "inputAction", "inputRange", "inputType", "justify", "justifyItems", "justifySelf", "key", "layout", "letterSpacing", "lineHeight", "list",
     "margin", "mask", "max", "maxLength", "maxLines", "min", "minLength", "modal", "multiline", "offsetField", "on", "opacity", "opens", "opacityField", "outline", "outlineColorField", "outlineField",
-    "overflow", "pad", "padding", "padRange", "pageField", "popup", "radialPick", "radio", "moveTransition", "countUp", "play", "playDelay", "placeholder", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "sameWidth", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
+    "overflow", "pad", "padding", "padRange", "pageField", "popup", "radialPick", "radio", "moveTransition", "countUp", "play", "playDelay", "placeholder", "particleBurst", "particleColor", "particleDirection", "particleGravity", "particleSize", "particleSpeed", "particleSpin", "particles", "pos", "radius", "refresh", "repeat", "rotation", "rows", "safeArea", "sameWidth", "scaleField", "scroll", "scrollBounce", "scrollSmooth", "scrollSnap", "select", "setLocal", "shadow", "size", "skew",
     "skewField", "slice", "slider", "slot", "sound", "span", "squeeze", "squeezeField", "src", "step", "strike", "stroke", "style", "sweep", "sweepField", "sweepFrom",
     "textAlign", "textInput", "thumb", "tint", "toggle", "tooltip", "typeKey",
     "transform", "transition", "underline", "verticalAlign", "virtual", "visible", "when", "widthRatio", "wrap"};
@@ -1399,6 +1399,42 @@ bool applyProperty(Node& n, const std::string& line, const Theme* theme, std::st
             return fail("<dx> <dy> <blur> <spread> <color>, or none");
         list.push_back(s);
         return true;
+    }
+    if (k.rfind("particle", 0) == 0) {
+        Particles& p = n.particles;
+        const auto range = [&](f32 (&out)[2]) { // one value, or least and most
+            if (args < 1 || args > 2 || !num(1, out[0])) return false;
+            out[1] = out[0];
+            return args < 2 || num(2, out[1]);
+        };
+        if (k == "particles") {
+            if (args < 2 || args > 3 || !num(1, p.rate) || !num(2, p.life[0]) || p.rate < 0.0f || p.life[0] <= 0.0f) return fail("particles <a second> <seconds> [<most seconds>]");
+            p.life[1] = p.life[0];
+            if (args == 3 && (!num(3, p.life[1]) || p.life[1] < p.life[0])) return fail("particles <a second> <seconds> [<most seconds>]");
+            return true;
+        }
+        if (k == "particleBurst") {
+            f32 count = 0.0f;
+            if (args != 1 || !num(1, count) || count < 0.0f) return fail("particleBurst <count>");
+            p.burst = static_cast<u32>(std::min(count, 500.0f));
+            return true;
+        }
+        if (k == "particleSpeed") return range(p.speed) || fail("particleSpeed <units a second> [<most>]");
+        if (k == "particleDirection") {
+            if (args < 1 || args > 2 || !num(1, p.direction)) return fail("particleDirection <degrees from up> [<spread>]");
+            p.spread = 0.0f;
+            return args < 2 || num(2, p.spread) || fail("particleDirection <degrees from up> [<spread>]");
+        }
+        if (k == "particleGravity") return (args == 2 && num(1, p.gravity[0]) && num(2, p.gravity[1])) || fail("particleGravity <x> <y>");
+        if (k == "particleSize") return range(p.size) || fail("particleSize <at birth> [<at death>]");
+        if (k == "particleSpin") return range(p.spin) || fail("particleSpin <degrees a second> [<most>]");
+        if (k == "particleColor") {
+            if (args < 1 || args > 2 || !parseColor(t[1], p.color0)) return fail("particleColor <color> [<at death>]");
+            p.color1 = p.color0;
+            if (args == 2 && !parseColor(t[2], p.color1)) return fail("particleColor <color> [<at death>]");
+            p.colored = true;
+            return true;
+        }
     }
     if (k == "src") {
         if (args != 1) return fail("src <assets path> | src {field}");

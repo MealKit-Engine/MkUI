@@ -729,6 +729,8 @@ void System::Impl::rebuild(Screen& s, bool dataChanged) {
                 s.nodes[i].stateInit = o.stateInit;
                 s.nodes[i].wasWanted = o.wasWanted;
                 s.nodes[i].typeTime = o.typeTime, s.nodes[i].typeDone = o.typeDone;
+                s.nodes[i].particles = o.particles, s.nodes[i].particleDue = o.particleDue;
+                s.nodes[i].particleSeed = o.particleSeed, s.nodes[i].burstDone = o.burstDone;
                 s.nodes[i].text = o.text; // or its typewriter would start over
                 break;
             }

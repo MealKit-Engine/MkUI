@@ -2507,6 +2507,42 @@ void testDragDrop() {
     check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "throw" && b.ui.actions()[0].node == "bin" && b.ui.actions()[0].dragIndex == 0, "a gamepad carries it too");
 }
 
+void testLiveAndParticles() {
+    Bench b;
+    b.open("@format ui 1\nboard t 1000 500\n  image portrait\n    pos 0 0\n    size 100 100\n    src live:face\n  end\n"
+           "  frame confetti\n    pos 500 250\n    size 0 0\n    particles 10 1\n    particleBurst 20\n    particleColor #FF0000 #FF000000\n"
+           "    particleSpeed 100\n    particleSize 8\n  end\nend\n");
+    const auto count = [&](mkui::u32 kind) {
+        int n = 0;
+        for (const mkui::Quad& q : b.ui.render()) n += (q.flags & mkui::kQuadKinds) == kind;
+        return n;
+    };
+    b.frame();
+    check(count(mkui::kQuadImage) == 0, "a live picture not given yet draws nothing");
+    check(count(mkui::kQuadShape) >= 20, "a burst at once");
+    std::vector<mkui::u8> red(4 * 4 * 4, 255);
+    b.ui.setPicture("face", 4, 4, red.data());
+    check(count(mkui::kQuadImage) == 1, "given, it is drawn");
+    const float u = [&] {
+        for (const mkui::Quad& q : b.ui.render())
+            if ((q.flags & mkui::kQuadKinds) == mkui::kQuadImage) return q.uv[0];
+        return -1.0f;
+    }();
+    b.ui.setPicture("face", 4, 4, red.data());
+    bool same = false;
+    for (const mkui::Quad& q : b.ui.render())
+        if ((q.flags & mkui::kQuadKinds) == mkui::kQuadImage) same = q.uv[0] == u;
+    check(same, "a new frame of the same size keeps its place");
+    b.ui.setPicture("face", 0, 0, nullptr);
+    check(count(mkui::kQuadImage) == 0, "taken away");
+    for (int i = 0; i < 180; ++i) b.frame();
+    const int steady = count(mkui::kQuadShape);
+    check(steady >= 8 && steady <= 12, "then ten a second that live a second");
+    b.ui.setReducedMotion(true);
+    b.frame();
+    check(count(mkui::kQuadShape) == 0, "none with reduced motion");
+}
+
 void testMasks() {
     Bench b;
     b.host.files["ui/hex.png"] = "png";
@@ -4579,6 +4615,7 @@ int main() {
     testDocument();
     testSourceRoundTrip();
     testSystem();
+    testLiveAndParticles();
     testTouchScroll();
     testTessellate();
     testValueModel();
