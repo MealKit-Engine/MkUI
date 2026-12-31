@@ -37,6 +37,15 @@ struct ShapedGlyph {
     f32 wait = 0.0f;  // seconds a typewriter rests before it
     bool mark = false; // stands on the letter before it
     u16 cap = 0;    // keycap (<cap:E>): on its first glyph how many it has (an empty one at each end), kCapInside on the others
+    // Shaped by HarfBuzz (scripts that join and reorder letters): there is still one of these a code point, so carets and selections count
+    // letters, but what is drawn is a glyph of the font that need not be this letter's, or none
+    u32 drawn = 0;          // kGlyphCode | the glyph to draw instead of cp, 0: cp
+    f32 lift = 0.0f;        // logical units above the baseline
+    bool joined = false;    // no line break before it: the rest of a cluster
+    bool hidden = false;    // nothing of its own to draw
+    u32 extraBegin = 0;     // Shaped::extra: glyphs beyond one a letter (a vowel written on both sides)
+    u16 extraCount = 0;
+    u32 code() const { return drawn ? drawn : cp; }
 };
 inline constexpr u16 kCapInside = 0xFFFF;
 inline constexpr f32 kCapMargin = 0.08f, kCapTextSize = 0.72f; // em: free on each side of a keycap; its text
@@ -58,6 +67,7 @@ inline constexpr f32 kRubySize = 0.5f; // of the letters below
 
 struct Shaped {
     std::vector<ShapedGlyph> small;
+    std::vector<ShapedGlyph> extra; // ShapedGlyph::extraBegin
     std::vector<Ruby> rubies;
     std::vector<std::string> links; // names of the <link:name> parts, in order
     // With right-to-left letters: the level of each glyph (Bidi.h; bit 7: its paragraph runs right to left), and the glyphs from left to

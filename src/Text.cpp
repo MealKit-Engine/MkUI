@@ -233,6 +233,77 @@ void shapeRightToLeft(const Node& d, Atlas& atlas, Shaped& out) {
 
 } // namespace
 
+// Scripts whose letters join, stack or change places: they are drawn right only when HarfBuzz shapes them. Arabic is not among them:
+// shapeRightToLeft gives it its forms, with or without HarfBuzz
+bool complexScript(u32 cp) { return (cp >= 0x0900 && cp <= 0x109F) || (cp >= 0x1780 && cp <= 0x17FF); }
+bool joiner(u32 cp) { return cp == 0x200C || cp == 0x200D; }
+bool thaiLeadingVowel(u32 cp) { return (cp >= 0x0E40 && cp <= 0x0E44) || (cp >= 0x0EC0 && cp <= 0x0EC4); } // written before its consonant
+
+// Replaces what the runs of such letters draw and how far each takes the pen
+void shapeScripts(Atlas& atlas, Shaped& out) {
+    std::vector<ShapedGlyph>& glyphs = out.glyphs;
+    const auto takes = [&](const ShapedGlyph& g) { return g.image < 0 && !g.cap && !g.ruby && (complexScript(g.cp) || joiner(g.cp)); };
+    std::vector<u32> cps;
+    std::vector<ShapedPiece> pieces;
+    for (size_t from = 0; from < glyphs.size();) {
+        if (!takes(glyphs[from]) || joiner(glyphs[from].cp)) {
+            ++from;
+            continue;
+        }
+        const TextRun& run = out.runs[glyphs[from].run];
+        const i32 font = atlas.fontWith(run.font, glyphs[from].cp);
+        size_t to = from + 1;
+        while (to < glyphs.size() && takes(glyphs[to]) && glyphs[to].run == glyphs[from].run &&
+               (joiner(glyphs[to].cp) || atlas.fontWith(run.font, glyphs[to].cp) == font))
+            ++to;
+        cps.clear();
+        for (size_t i = from; i < to; ++i) cps.push_back(glyphs[i].cp);
+        if (!atlas.shape(font, cps.data(), cps.size(), pieces)) {
+            from = to;
+            continue;
+        }
+        for (size_t first = 0; first < cps.size();) { // cluster by cluster: its letters share its width evenly
+            u32 end = static_cast<u32>(cps.size());
+            for (const ShapedPiece& p : pieces)
+                if (p.cluster > first) end = std::min(end, p.cluster);
+            const size_t letters = end - first;
+            f32 width = run.letterSpacing;
+            for (const ShapedPiece& p : pieces)
+                if (p.cluster == first) width += p.advance * run.size;
+            const f32 each = width / static_cast<f32>(letters);
+            for (size_t i = 0; i < letters; ++i) {
+                ShapedGlyph& g = glyphs[from + first + i];
+                g.font = font;
+                g.advance = each;
+                g.hidden = true;
+                g.joined = i > 0 || (first > 0 && thaiLeadingVowel(cps[first - 1]));
+            }
+            size_t n = 0;
+            f32 pen = 0.0f;
+            const u32 extraBegin = static_cast<u32>(out.extra.size());
+            for (const ShapedPiece& p : pieces) {
+                if (p.cluster != first) continue;
+                ShapedGlyph& letter = glyphs[from + first + (n < letters ? n : 0)];
+                ShapedGlyph piece = letter;
+                piece.drawn = kGlyphCode | p.glyph;
+                piece.glyph = atlas.glyph(piece.font, piece.drawn);
+                piece.shift = pen + p.x * run.size - each * static_cast<f32>(n < letters ? n : 0);
+                piece.lift = p.y * run.size;
+                piece.hidden = false;
+                pen += p.advance * run.size;
+                if (n < letters) letter = piece;
+                else out.extra.push_back(piece);
+                ++n;
+            }
+            ShapedGlyph& head = glyphs[from + first];
+            head.extraBegin = extraBegin;
+            head.extraCount = static_cast<u16>(out.extra.size() - extraBegin);
+            first = end;
+        }
+        from = to;
+    }
+}
+
 // Resolves tags (<1>…</1>) into styles and decides font/size/width per glyph
 void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& out, f32 size, bool plain, f32 spanZoom) {
     out.plain = plain;
@@ -241,6 +312,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
     out.lines.clear();
     out.images.clear();
     out.small.clear();
+    out.extra.clear();
     out.rubies.clear();
     out.links.clear();
     out.levels.clear();
@@ -369,7 +441,9 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
         g.link = link;
         g.wait = wait, wait = 0.0f;
         rightToLeft |= cp >= 0x590 && isRightToLeft(cp);
-        if (isInvisible(cp)) { // nothing to draw; a glyph all the same in a text input, where each character has one
+        // A joiner between letters that HarfBuzz shapes tells it which form to take
+        const bool shapedJoiner = joiner(cp) && Atlas::shapes() && !out.glyphs.empty() && complexScript(out.glyphs.back().cp);
+        if (isInvisible(cp) && !shapedJoiner) { // nothing to draw; a glyph all the same in a text input, where each character has one
             if (!plain) wait = g.wait;
             else out.glyphs.push_back(g);
             continue;
@@ -389,6 +463,7 @@ void shapeGlyphs(const Node& d, const std::string& text, Atlas& atlas, Shaped& o
         }
         out.glyphs.push_back(g);
     }
+    if (Atlas::shapes()) shapeScripts(atlas, out);
     if (rightToLeft && !out.glyphs.empty()) shapeRightToLeft(d, atlas, out);
     for (const ShapedGlyph& g : out.glyphs) out.waits += g.wait;
 }
@@ -398,7 +473,7 @@ namespace {
 // The glyph can't be parted from the one before it: the rest of a keycap, of the letters under one reading, a mark
 bool sticks(const Shaped& s, u32 i) {
     const ShapedGlyph& g = s.glyphs[i];
-    return g.cap == kCapInside || g.mark || (g.ruby && i > 0 && s.glyphs[i - 1].ruby == g.ruby);
+    return g.cap == kCapInside || g.mark || g.joined || (g.ruby && i > 0 && s.glyphs[i - 1].ruby == g.ruby);
 }
 
 u32 withoutSpaces(const Shaped& s, const ShapedLine& line) { // the line's end before the spaces it ends with

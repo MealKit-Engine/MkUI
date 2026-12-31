@@ -1,4 +1,5 @@
 // mkui tests without an engine: an in-memory host, no GPU (atlas uploads are dropped).
+#include "mkui/Text.h"
 #include "mkui/AnimationSource.h"
 #include "mkui/Arrange.h"
 #include "mkui/Check.h"
@@ -614,8 +615,9 @@ public:
         atlas.images = images.data();
     }
     std::vector<std::string> listFiles(const std::string&, const char* extension) override {
-        return std::string(extension) == ".ttf" ? std::vector<std::string>{"a.ttf"} : std::vector<std::string>{};
+        return std::string(extension) == ".ttf" ? fontFiles : std::vector<std::string>{};
     }
+    std::vector<std::string> fontFiles{"a.ttf"};
     bool decodeImage(const std::string& bytes, mkui::u32& w, mkui::u32& h, std::vector<mkui::u8>& pixels) override { // "W H gray"
         unsigned gray = 255;
         if (std::sscanf(bytes.c_str(), "%u %u %u", &w, &h, &gray) < 2) return false;
@@ -2505,6 +2507,78 @@ void testDragDrop() {
     for (int i = 0; i < 4; ++i) press(&mkui::FrameInput::right); // slots 1 to 3, the bin
     press(&mkui::FrameInput::confirm);
     check(b.ui.actions().size() == 1 && b.ui.actions()[0].name == "throw" && b.ui.actions()[0].node == "bin" && b.ui.actions()[0].dragIndex == 0, "a gamepad carries it too");
+}
+
+// Devanagari and Thai (MKUI_HARFBUZZ): tests/fonts holds those blocks of Noto Sans
+void testShaping() {
+    if (!mkui::Atlas::shapes()) return;
+    FontHost host;
+    for (const char* name : {"Devanagari", "Thai"}) {
+        std::ifstream file(std::string(MKUI_SOURCE_DIR "/tests/fonts/") + name + ".ttf", std::ios::binary);
+        host.files[std::string("fonts/") + name + ".ttf"] = std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    host.fontFiles = {"a.ttf", "Devanagari.ttf", "Thai.ttf"};
+    mkui::Atlas atlas;
+    atlas.setHost(&host);
+    mkui::Node node;
+    node.text.size = 40.0f;
+    mkui::Shaped s;
+    const auto shape = [&](const char* text, bool plain = false) { mkui::shapeGlyphs(node, text, atlas, s, 0.0f, plain); };
+    const auto visible = [&](size_t i) { return !s.glyphs[i].hidden; };
+
+    shape("\u0915\u093F"); // ka, vowel i: the vowel is drawn before the letter it follows
+    check(s.glyphs.size() == 2 && visible(0) && visible(1) && s.glyphs[1].joined && s.glyphs[0].font != atlas.font("a"), "a Devanagari syllable is one cluster");
+    const mkui::u32 first = s.glyphs[0].drawn;
+    const mkui::u32 ka = mkui::kGlyphCode;
+    check(first != 0 && first != ka && s.glyphs[0].shift < s.glyphs[1].shift + s.glyphs[0].advance, "the letters draw the font's glyphs");
+    shape("\u093F");
+    const mkui::u32 vowel = s.glyphs.empty() ? 0 : s.glyphs.back().drawn;
+    shape("\u0915");
+    const mkui::u32 letter = s.glyphs[0].drawn;
+    shape("\u0915\u093F");
+    check(s.glyphs[0].drawn != letter && s.glyphs[1].drawn == letter && vowel != 0, "the vowel sign moves in front");
+
+    shape("\u0915\u094D\u0937"); // k, virama, ssa: one conjunct
+    check(s.glyphs.size() == 3 && visible(0) && !visible(1) && !visible(2) && s.glyphs[1].joined && s.glyphs[2].joined, "a conjunct is one glyph for three letters");
+    check(std::abs(s.glyphs[0].advance - s.glyphs[2].advance) < 0.01f && s.glyphs[2].advance > 0.0f, "its letters share the width, for the caret");
+
+    shape("\u0915\u094D\u0937", true);
+    check(s.glyphs.size() == 3, "a text input keeps a glyph a letter");
+
+    shape("\u0E19\u0E49\u0E33"); // Thai "water": sara am is two marks
+    check(s.glyphs.size() == 3, "Thai keeps a glyph a letter");
+    size_t glyphs = 0;
+    for (const mkui::ShapedGlyph& g : s.glyphs) glyphs += g.hidden ? 0u : 1u;
+    check(glyphs + s.extra.size() == 4, "glyphs beyond one a letter are drawn too");
+
+    shape("\u0E01\u0E34\u0E19 \u0E40\u0E01"); // lines don't part a mark from its letter, nor a vowel written first
+    check(s.glyphs.size() == 6 && s.glyphs[1].joined && s.glyphs[5].joined && !s.glyphs[4].joined, "Thai breaks between clusters only");
+    mkui::breakLines(node, s, 1.0f, -1.0f, atlas);
+    bool whole = true;
+    for (const mkui::ShapedLine& line : s.lines) whole &= line.begin >= s.glyphs.size() || !s.glyphs[line.begin].joined;
+    check(whole && s.lines.size() > 1, "no line starts inside a cluster");
+
+    shape("abc \u0915\u093F <b>");
+    check(s.glyphs[0].drawn == 0 && !s.glyphs[0].hidden, "other letters are as before");
+
+    host.files["ui/t.ui"] = "@format ui 1\nboard t 600 200\n  text a\n    pos 10 10\n    size 500 80\n    content \u0915\u094D\u0937\u093F \u0E19\u0E49\u0E33\n    fontSize 40\n    color #FFFFFF\n  end\nend\n";
+    NoBinder binder;
+    mkui::System ui(host, binder);
+    ui.open("ui/t.ui");
+    const mkui::Canvas canvas = drawn(ui, host, 600, 200);
+    int lit = 0;
+    for (mkui::u32 y = 0; y < 100; ++y)
+        for (mkui::u32 x = 0; x < 300; ++x) lit += canvas.at(x, y)[0] > 128 ? 1 : 0;
+    check(lit > 100 && host.warnings == 0, "shaped text is drawn");
+    size_t letters = 0;
+    for (const mkui::Quad& q : ui.render()) letters += (q.flags & 0xFFFFu) == mkui::kQuadGlyph ? 1u : 0u;
+    check(letters == 6, "with all their glyphs: two of the conjunct and its vowel, four of the Thai word");
+    if (const char* out = std::getenv("MKUI_SHAPING_PICTURE")) {
+        std::ofstream raw(out, std::ios::binary);
+        raw << "P5 600 200 255\n";
+        for (mkui::u32 y = 0; y < 200; ++y)
+            for (mkui::u32 x = 0; x < 600; ++x) raw.put(static_cast<char>(canvas.at(x, y)[0]));
+    }
 }
 
 void testLiveAndParticles() {
@@ -4616,6 +4690,7 @@ int main() {
     testSourceRoundTrip();
     testSystem();
     testLiveAndParticles();
+    testShaping();
     testTouchScroll();
     testTessellate();
     testValueModel();

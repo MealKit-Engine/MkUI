@@ -232,8 +232,11 @@ plays) doesn't move the click area: the node would slip away from under it. In `
 | `span <n> background <color>` | Behind its letters |
 
 Emoji come in color from a font in `assets/fonts` with COLR (version 0), CBDT or sbix glyphs, also those made of several (families, flags).
-Arabic uses the joined letters the font has at U+FB50 to U+FEFC. Scripts that need a full shaping engine (Devanagari, Thai with stacked marks)
-aren't put together. A text input shows right-to-left text in its order too; its arrow keys go by the order of writing.
+Arabic uses the joined letters the font has at U+FB50 to U+FEFC.
+Indic scripts, Thai, Lao, Tibetan, Burmese and Khmer are shaped by HarfBuzz (`MKUI_HARFBUZZ`: on in MkUI's own build and the Designer, off
+under `add_subdirectory`, where `-DMKUI_HARFBUZZ=ON` turns it on). The project needs a font with those letters in `assets/fonts`. Carets still
+step letter by letter, and a cluster's letters share its width. Thai and the other scripts written without spaces wrap between clusters, not
+between words. A text input shows right-to-left text in its order too; its arrow keys go by the order of writing.
 
 `fonts <language> <file> [<file> ...]` in `ui/theme.ui` says which fonts a language uses first: the one of texts without a `font` line, and where
 letters the text's own font doesn't have are looked for (Chinese and Japanese draw the same letter differently). A language can also be a
@@ -516,7 +519,8 @@ cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build
 ```
 
 Added to another project with `add_subdirectory`, only the library is built (no tests, no Designer). `MKUI_STB_DIR` and `MKUI_MKCONTRACT_DIR`
-point to the including side's copies (defaults: `third_party/`). If an `mkcontract` target already exists it is used.
+point to the including side's copies (defaults: `third_party/`). With `MKUI_HARFBUZZ` the configure step downloads HarfBuzz 15.1.0
+(`MKUI_HARFBUZZ_DIR`: an unpacked copy instead). A program that ships with it includes HarfBuzz's license (its `COPYING`). If an `mkcontract` target already exists it is used.
 
 ## The XAML-like layer (MealKit ROADMAP "UI 2", built)
 

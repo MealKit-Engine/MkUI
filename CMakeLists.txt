@@ -3,10 +3,12 @@
 # Built standalone it includes tests and the MkUI Designer (tool/); added by another project with add_subdirectory, only the library.
 #   cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 # Values the including side can set (defaults to this repo's third_party/):
+#   MKUI_HARFBUZZ         draw Indic, Thai, Khmer and Burmese letters right with HarfBuzz (on here, off under add_subdirectory)
+#   MKUI_HARFBUZZ_DIR     unpacked HarfBuzz source; empty: the release below is downloaded
 #   MKUI_STB_DIR          folder containing stb_truetype.h (the implementation is compiled here)
 #   MKUI_MKCONTRACT_DIR   mkcontract source folder, used only if no mkcontract target exists yet ("@format ui N" lines)
 cmake_minimum_required(VERSION 3.25)
-project(mkui VERSION 0.42.0 LANGUAGES CXX)
+project(mkui VERSION 0.43.0 LANGUAGES CXX)
 
 if(NOT MKUI_STB_DIR)
     set(MKUI_STB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
@@ -20,6 +22,7 @@ if(NOT TARGET mkcontract)
 endif()
 option(MKUI_BUILD_TESTS "Build mkui tests" ${PROJECT_IS_TOP_LEVEL})
 option(MKUI_BUILD_TOOL "Build the MkUI Designer (SDL3 + Dear ImGui)" ${PROJECT_IS_TOP_LEVEL})
+option(MKUI_HARFBUZZ "Shape Indic, Thai and other joining scripts with HarfBuzz" ${PROJECT_IS_TOP_LEVEL})
 
 add_library(mkui STATIC
     include/mkui/Types.h
@@ -60,6 +63,8 @@ add_library(mkui STATIC
     src/Atlas.cpp
     src/Text.cpp
     src/Bidi.cpp
+    src/Shaping.h
+    src/Shaping.cpp
     src/Access.cpp
     src/Locale.cpp
     src/FontTables.h
@@ -93,11 +98,34 @@ target_compile_features(mkui PUBLIC cxx_std_20)
 target_compile_definitions(mkui PUBLIC MKUI_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkui PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Format.cpp src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp src/Pseudo.cpp src/Find.cpp src/Look.cpp src/Merge.cpp src/UiTest.cpp src/Particles.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Format.cpp src/Document.cpp src/Source.cpp src/ThemeSource.cpp src/AnimationSource.cpp src/Arrange.cpp src/Raster.cpp src/Check.cpp src/Atlas.cpp src/Text.cpp src/Bidi.cpp src/Shaping.cpp src/Access.cpp src/Locale.cpp src/FontTables.cpp src/Ui.cpp src/UiParts.cpp src/UiBind.cpp src/UiEdit.cpp src/UiLayout.cpp src/UiDraw.cpp src/UiInput.cpp src/UiAccess.cpp src/Draw.cpp src/Values.cpp src/Vector.cpp src/Import.cpp src/PathEdit.cpp src/Flow.cpp src/Pseudo.cpp src/Find.cpp src/Look.cpp src/Merge.cpp src/UiTest.cpp src/Particles.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkui PRIVATE -Wall -Wextra)
     set_source_files_properties(src/StbTruetype.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
+if(MKUI_HARFBUZZ)
+    if(NOT MKUI_HARFBUZZ_DIR)
+        include(FetchContent)
+        # SOURCE_SUBDIR without a CMakeLists.txt: only unpacked, its own build is not run
+        FetchContent_Declare(harfbuzz URL https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz
+            URL_HASH SHA256=0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d DOWNLOAD_EXTRACT_TIMESTAMP ON SOURCE_SUBDIR none)
+        FetchContent_MakeAvailable(harfbuzz)
+        set(mkui_hb_dir ${harfbuzz_SOURCE_DIR})
+    else()
+        set(mkui_hb_dir ${MKUI_HARFBUZZ_DIR})
+    endif()
+    add_library(mkui_harfbuzz STATIC ${mkui_hb_dir}/src/harfbuzz.cc)
+    target_include_directories(mkui_harfbuzz SYSTEM PUBLIC ${mkui_hb_dir}/src)
+    target_compile_features(mkui_harfbuzz PRIVATE cxx_std_17)
+    if(MSVC)
+        target_compile_options(mkui_harfbuzz PRIVATE /w /bigobj /utf-8)
+    else()
+        target_compile_options(mkui_harfbuzz PRIVATE -w)
+    endif()
+    target_link_libraries(mkui PRIVATE mkui_harfbuzz)
+    target_compile_definitions(mkui PUBLIC MKUI_SHAPING)
 endif()
 
 if(MKUI_BUILD_TESTS)

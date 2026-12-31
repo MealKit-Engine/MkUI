@@ -48,6 +48,12 @@ struct Glyph {
 
 inline constexpr u32 kGlyphCode = 0x80000000u; // a "code point" that is a glyph's number (Atlas::sequence)
 
+// One glyph of shape(): which, the code point (index) its cluster starts at, and per em how far the pen goes and where it is drawn from
+struct ShapedPiece {
+    u32 glyph = 0, cluster = 0;
+    f32 advance = 0.0f, x = 0.0f, y = 0.0f; // y: up
+};
+
 struct FontMetrics {
     f32 ascent = 0.8f, descent = 0.2f, lineGap = 0.0f; // per em (descent is positive)
 };
@@ -91,6 +97,12 @@ public:
     // Several code points that a font draws as one (an emoji family, a flag): the "code point" to ask glyph() for with this font, 0: none.
     // used: how many of them it takes
     u32 sequence(i32& fontInOut, const u32* codepoints, size_t count, size_t& used);
+
+    // Built with HarfBuzz (MKUI_HARFBUZZ): Indic, Thai and other scripts that shape() joins and reorders are drawn right
+    static bool shapes();
+    i32 fontWith(i32 font, u32 codepoint); // the font glyph() takes this letter from
+    // The glyphs that font draws these code points with, from left to right. false: built without HarfBuzz, or no such font
+    bool shape(i32 font, const u32* codepoints, size_t count, std::vector<ShapedPiece>& out);
 
     ImageInfo image(const std::string& assetPath);
     // image() with its size known, also while it loads
