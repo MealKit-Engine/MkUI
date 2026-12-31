@@ -1044,7 +1044,7 @@ void App::drawProblems() {
 void App::keepUnsaved() {
     const bool ok = m_recovery.update(m_time, [this] {
         std::vector<mkkit::RecoveryFile> files;
-        if (!m_file.empty() && m_text != m_savedText) files.push_back({"assets/" + ownPath(m_file), m_text});
+        for (const std::string& f : unsavedScreens()) files.push_back({"assets/" + ownPath(f), f == m_file ? m_text : m_kept.at(f).text});
         if (themeDirty()) files.push_back({std::string("assets/") + kThemeFile, m_themeText});
         return files;
     });
@@ -1083,18 +1083,24 @@ void App::drawUnsavedDialog() {
         if (action == 1) m_quitConfirmed = true;
         else if (action == 2) openFile(std::string(m_pendingFile));
         else if (action == 3) openProject(std::string(m_pendingProject));
+        else if (action == 4) dropTab(std::string(m_closing));
     };
-    const bool screenOnly = m_pendingAction == 2; // the theme's edits stay open with the next screen
+    const bool closing = m_pendingAction == 4; // one screen: the theme's edits stay open
     std::vector<std::string> files;
-    if (m_text != m_savedText) files.push_back("assets/" + ownPath(m_file));
-    if (!screenOnly && themeDirty()) files.push_back(std::string("assets/") + kThemeFile);
+    if (closing) files.push_back("assets/" + ownPath(m_closing));
+    else
+        for (const std::string& f : unsavedScreens()) files.push_back("assets/" + ownPath(f));
+    if (!closing && themeDirty()) files.push_back(std::string("assets/") + kThemeFile);
     switch (mkkit::unsavedDialog(files, iconFont)) {
     case mkkit::UnsavedAnswer::Save:
-        if (screenOnly ? saveScreen() : save()) proceed(); // else the notice says why, and the question stays
+        if (closing ? openFile(std::string(m_closing)) && saveScreen() : saveAll()) proceed(); // else the notice says why, and the question stays
         break;
     case mkkit::UnsavedAnswer::Discard:
-        m_savedText = m_text; // drop the edits
-        if (!screenOnly) m_themeSaved = m_themeText;
+        if (!closing) { // drop the edits
+            m_savedText = m_text;
+            for (auto& [file, kept] : m_kept) kept.savedText = kept.text;
+            m_themeSaved = m_themeText;
+        }
         proceed();
         break;
     case mkkit::UnsavedAnswer::Cancel: m_pendingAction = 0, m_goToLine = 0; break;

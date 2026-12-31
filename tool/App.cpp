@@ -222,7 +222,7 @@ void App::shutdown() {
 
 std::string App::title() const {
     std::string t = "MkUI";
-    if (!m_file.empty()) t += " - " + m_file + (m_text != m_savedText || themeDirty() ? " *" : "");
+    if (!m_file.empty()) t += " - " + m_file + (unsaved() ? " *" : "");
     if (!m_project.empty()) t += " (" + utf8Of(pathOf(m_project).filename()) + ")";
     return t;
 }
@@ -275,6 +275,7 @@ bool App::openProject(const std::string& dir) {
     if (m_remember && m_info.valid) mkcontract::addRecentProject(dir);
     m_host.assets = assets;
     m_host.warnings.clear();
+    forgetTabs();
     m_file.clear(), m_text.clear(), m_savedText.clear();
     m_screen = kNoScreen;
     m_focusMap = {};
@@ -385,6 +386,12 @@ bool App::openFile(const std::string& uiPath) {
         notify(trf("Cannot read %s", uiPath.c_str()), true);
         return false;
     }
+    Kept kept;
+    bool hadKept = false;
+    if (uiPath != m_file) {
+        keepScreen();
+        if (const auto it = m_kept.find(uiPath); it != m_kept.end()) kept = std::move(it->second), hadKept = true, m_kept.erase(it);
+    }
     if (m_screen != kNoScreen) m_ui->close(m_screen);
     if (uiPath != m_file) m_valueSet.clear(), m_everythingOn = false; // a reload keeps the set shown
     m_host.warnings.clear();
@@ -403,6 +410,8 @@ bool App::openFile(const std::string& uiPath) {
     m_screen = m_ui->open(uiPath);
     loadValues();
     textChanged();
+    if (hadKept) restoreScreen(kept);
+    addTab(uiPath);
     Path path;
     if (const u32 line = std::exchange(m_goToLine, 0); line && m_sourceError.empty() && nodeAtLine(m_text, line, path)) select(std::move(path));
     return true;
@@ -425,6 +434,7 @@ bool App::saveOwnCopy() {
         notify(trf("Cannot write %s", own.c_str()), true);
         return false;
     }
+    std::replace(m_tabs.begin(), m_tabs.end(), m_file, own);
     m_file = own;
     m_savedText = m_text;
     m_fileTime = std::filesystem::last_write_time(path, ec);
@@ -541,8 +551,8 @@ void App::undo(bool redo) {
 }
 
 bool App::guardUnsaved(int next) {
-    // Another screen keeps the theme's edits: seeing them on several screens is the point
-    if (m_text == m_savedText && (next == 2 || !themeDirty())) return true;
+    // Going to another screen keeps everything: the one left stays open in its tab
+    if (next == 2 || !unsaved()) return true;
     m_pendingAction = next; // drawUnsavedDialog
     return false;
 }
@@ -691,6 +701,10 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("New screen..."), .chord = kNew, .enabled = project, .run = [this] { m_nameDialog = 1; }, .section = trn("File")},
         {.name = trn("Import SVG or Figma file..."), .enabled = project, .run = [this] { importDialog(); }, .section = trn("File")},
+        {.name = trn("Save all"), .chord = ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_S, .enabled = [this] { return unsaved(); }, .run = [this] { saveAll(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Close screen"), .chord = ImGuiMod_Ctrl | ImGuiKey_W, .enabled = [this] { return m_tabs.size() > 1; }, .run = [this] { closeTab(m_file); }, .section = trn("File")},
+        {.name = trn("Next screen"), .chord = ImGuiMod_Ctrl | ImGuiKey_PageDown, .enabled = [this] { return m_tabs.size() > 1; }, .run = [this] { nextTab(1); }, .section = trn("View")},
+        {.name = trn("Previous screen"), .chord = ImGuiMod_Ctrl | ImGuiKey_PageUp, .enabled = [this] { return m_tabs.size() > 1; }, .run = [this] { nextTab(-1); }, .section = trn("View")},
         {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
@@ -850,6 +864,13 @@ void App::assetsRenamed(const mkcontract::AssetRename& done) {
     std::string open = m_file;
     for (const auto& m : done.moves)
         if (m.from == "assets/" + m_file) open = m.to.substr(std::string_view("assets/").size());
+    std::vector<std::string> tabs = m_tabs; // all saved: asset renames wait for that
+    for (std::string& t : tabs)
+        for (const auto& m : done.moves)
+            if (m.from == "assets/" + t) t = m.to.substr(std::string_view("assets/").size());
+    forgetTabs();
+    m_tabs = tabs;
+    m_file.clear(); // nothing to keep of it
     m_history.clear(); // the steps before have the old name
     scanFiles();
     if (!open.empty()) openFile(open);
@@ -881,6 +902,8 @@ void App::drawMenu() {
         c.menuItem("New screen...");
         c.menuItem("Import SVG or Figma file...");
         c.menuItem("Save");
+        c.menuItem("Save all");
+        c.menuItem("Close screen");
         c.menuItem("Reload from disk");
         c.menuItem("Refresh");
         c.menuItem("Copy the Penpot plugin address"); // set up once per Penpot account: no button for it
@@ -918,6 +941,8 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
+        c.menuItem("Previous screen");
+        c.menuItem("Next screen");
         c.menuItem("Back");
         c.menuItem("Forward");
         c.menuItem("Fit preview");
@@ -1076,7 +1101,7 @@ void App::drawStatusBar() {
     const std::string selection = !m_also.empty() ? trf("%d nodes selected", static_cast<int>(m_also.size() + 1))
                                   : node          ? (node->name.empty() ? node->kind : node->name + " (" + node->kind + ")")
                                                   : std::string();
-    mkkit::statusBar({mkkit::unsavedStatus((m_text != m_savedText ? 1 : 0) + (themeDirty() ? 1 : 0), [this] { save(); }),
+    mkkit::statusBar({mkkit::unsavedStatus(static_cast<int>(unsavedScreens().size()) + (themeDirty() ? 1 : 0), [this] { saveAll(); }),
                       mkkit::problemsStatus(count, [this] { m_shell.dock.show("Problems"); }),
                       {.text = m_file.empty() ? std::string() : shownPath(m_file)}},
                      {std::move(live), std::move(cost), {.text = selection}});
@@ -1117,7 +1142,7 @@ void App::drawFiles() {
                             .state = component ? std::string(tr("Component")) : std::string(),
                             .picture = {},
                             .selected = f == m_file,
-                            .unsaved = f == m_file && m_text != m_savedText}))
+                            .unsaved = tabUnsaved(f)}))
             opened = f;
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem(tr("Open"))) opened = f;
@@ -1139,7 +1164,7 @@ void App::drawFiles() {
                             .detail = {},
                             .picture = {},
                             .selected = f == m_file,
-                            .unsaved = f == m_file && m_text != m_savedText,
+                            .unsaved = tabUnsaved(f),
                             .tooltip = tr("Comes with the module. Saving a change makes your own copy in assets/ui, and the module's file stays as it is")}))
             opened = f;
     }

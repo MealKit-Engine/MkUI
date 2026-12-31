@@ -24,7 +24,7 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkK
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 # Everything but main(), once for the app and its tests
-add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp AppWork.cpp AppWords.cpp Drive.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp FileWork.h FileWork.cpp PenpotServer.h PenpotServer.cpp Strings.h)
+add_library(mkui_app OBJECT App.h AppShared.h App.cpp AppInspector.cpp AppLibrary.cpp AppValues.cpp AppPreview.cpp AppEdit.cpp AppTheme.cpp AppCheck.cpp AppTimeline.cpp AppRuntime.cpp AppPen.cpp AppImport.cpp AppScreens.cpp AppIcons.cpp AppWork.cpp AppWords.cpp AppTabs.cpp Drive.cpp MadeUp.cpp Checks.h Checks.cpp WriteCheck.cpp Convert.cpp Picture.cpp ThemeRename.h ThemeRename.cpp FileWork.h FileWork.cpp PenpotServer.h PenpotServer.cpp Strings.h)
 target_link_libraries(mkui_app PUBLIC mkui mkui_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static) # mkcontract_client: live connection to running games
 if(WIN32)
     target_link_libraries(mkui_app PUBLIC ws2_32) # Penpot plugin server sockets
