@@ -221,6 +221,7 @@ std::string App::driveStep(const std::string& line) {
 void App::driveFrame() {
     if (!m_drive || m_drive->done) return;
     Drive& d = *m_drive;
+    ImGui::GetIO().KeyRepeatDelay = 60.0f; // a busy machine's frames are long: a pressed key must not count as held
     while (d.frames.empty() && !d.done) {
         if (d.next == d.lines.size()) {
             d.done = true;
