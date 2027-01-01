@@ -7,7 +7,7 @@
 //   drag play 40 0              interact on|off           wait 10 (frames)          copy <rest of the line> (\n: a new line)
 //   write ui/menu.ui from ui/other.ui                     another program saves the file     capture out.png
 //   expect file ui/menu.ui      expect selected play      expect selected none      expect saved      expect unsaved
-//   expect no problems
+//   expect no problems          expect warning <part>       expect no warning <part>
 //   expect text <part>          expect no text <part>     expect disk <file> <part> expect no disk <file> <part>
 //   expect box play 100 40 200 60                         expect action start       expect hidden play
 #include "AppShared.h"
@@ -184,6 +184,11 @@ std::string App::driveStep(const std::string& line) {
             if (m_screen != kNoScreen)
                 for (const std::string& e : m_ui->info(m_screen).errors) now += (now.empty() ? "" : "; ") + e;
             return now.empty() ? "" : got(now);
+        }
+        if (what == "warning" && n > at) { // in Problems
+            const std::vector<std::string> all = otherWarnings();
+            const bool found = std::any_of(all.begin(), all.end(), [&](const std::string& s) { return s.find(after(at)) != std::string::npos; });
+            return found != no ? "" : got(all.empty() ? "none" : all.front());
         }
         if (what == "saved" || what == "unsaved") return (m_text == m_savedText && !themeDirty()) == (what == "saved") ? "" : got(what == "saved" ? "unsaved edits" : "none");
         if (what == "text" && n > at) return (m_text.find(after(at)) == std::string::npos) == no ? "" : got("\n" + m_text);

@@ -1420,6 +1420,7 @@ void App::drawProblems() {
     for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
     for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
+    if (lacksFonts() && mkkit::actionButton(kIconAdd, tr("Add a starter font and theme"), {.iconFont = iconFont})) addStarterFiles();
     if (!m_actions.empty()) {
         ImGui::Separator();
         for (auto it = m_actions.rbegin(); it != m_actions.rend(); ++it) ImGui::TextDisabled(tr("action %s"), it->c_str());

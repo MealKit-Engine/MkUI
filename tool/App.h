@@ -151,6 +151,12 @@ private:
     using Path = SourcePath;
 
     bool openProject(const std::string& dir);
+    bool lacksFonts() const;      // assets/fonts has none: text isn't drawn
+    void addStarterFiles();       // the Designer's own font into assets/fonts, and a theme.ui if there is none
+    void checkFonts();            // fonts added or removed while it runs are read
+    std::string fontList() const; // what is in assets/fonts now
+    std::string m_fontList;
+    double m_fontCheck = 0.0;
     void startPenpot(); // Penpot plugin import server for the open project
     std::vector<std::string> screenFiles() const; // the .ui files of the project, sorted
     void scanFiles();
