@@ -398,6 +398,9 @@ private:
     const char* editedStateName() const; // as the preview's tab says it
     // true if it changed node. style: node stands for this theme style (no place, text or behaviour of its own)
     bool drawInspector(SourceNode& node, const ThemeEntry* style = nullptr);
+    std::vector<std::string> knownFields() const; // view-model fields a binding of the selected node can name
+    bool fieldInput(const char* id, std::string& name, float width);
+    std::string m_insertField; // "Add a value" of a text
     void spreadEdits(const SourceNode& was); // what drawInspector just changed on the first node, on the other selected ones
     bool makeComponent(const std::string& name);
     bool newScreen(const std::string& name);

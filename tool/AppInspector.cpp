@@ -1,9 +1,58 @@
 // MkUI window: Inspector, Properties, Source text, Problems, unsaved dialog.
 #include "AppShared.h"
+#include "Checks.h"
 #include <mkcontract/Files.h>
 #include <mkkit/Style.h>
 
 namespace mkui::tool {
+
+// What a binding row can offer: what the screen already reads, and what the values (typed here or taken from a running game) hold
+std::vector<std::string> App::knownFields() const {
+    const int node = m_hasSelection ? docNode(m_selected) : -1;
+    const std::string list = node >= 0 ? listAround(m_doc, m_doc.nodes[static_cast<size_t>(node)].parent) : std::string();
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& name) {
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    };
+    for (const FakeField& f : m_fields)
+        if (f.list == list) add(f.path);
+    for (const auto& [key, value] : m_values) { // "score", "items[0].name": the part after the rows it is in
+        const size_t row = key.rfind("].");
+        std::string around;
+        if (row != std::string::npos) {
+            for (size_t i = 0; i < row + 1; ++i) {
+                if (key[i] == '[') {
+                    i = key.find(']', i);
+                    around += "[]";
+                } else around += key[i];
+            }
+            if (around.size() >= 2) around.resize(around.size() - 2); // "items", "squads[].members"
+        }
+        if (around == list) add(row == std::string::npos ? key : key.substr(row + 2));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// A field name: typed, or picked from the known ones. true when it changed
+bool App::fieldInput(const char* id, std::string& name, float width) {
+    const float button = ImGui::GetFrameHeight();
+    ImGui::PushID(id);
+    ImGui::SetNextItemWidth(width - button);
+    bool changed = inputLine("##field", name);
+    ImGui::SameLine(0, 0);
+    if (ImGui::ArrowButton("##pick", ImGuiDir_Down)) ImGui::OpenPopup("##fields");
+    ImGui::SetItemTooltip("%s", tr("Pick a value the game gives this screen"));
+    if (ImGui::BeginPopup("##fields")) {
+        const std::vector<std::string> fields = knownFields();
+        if (fields.empty()) ImGui::TextDisabled("%s", tr("No values yet: type a name, or take values from a running game (Values)"));
+        for (const std::string& f : fields)
+            if (ImGui::Selectable(f.c_str(), f == name)) name = f, changed = true;
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
+}
 
 std::vector<float> App::stopPlaces(const std::vector<GradientStop>& stops) {
     std::vector<float> places(stops.size(), 0.0f);
@@ -724,6 +773,94 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         }
         ImGui::SetItemTooltip("%s", tr("Not drawn while its back shows: one side of a card"));
     }
+    // ---- Values of the game this node shows, without typing the lines
+    if (!style && others.empty() && (node.kind == "frame" || node.kind == "text" || node.kind == "image")) {
+        form::section(tr("Game data"));
+        const auto bound = [&](const char* name, const char* key, const char* tip) { // "<key> <field> [...]"
+            std::string line;
+            std::vector<std::string> w = get(node, key, line) ? words(line) : std::vector<std::string>{};
+            std::string field = w.empty() ? std::string() : w[0];
+            const float full = label(name, key);
+            if (fieldInput(key, field, full)) {
+                if (trim(field).empty()) unset(key);
+                else {
+                    if (w.empty()) w.resize(1);
+                    w[0] = trim(field);
+                    std::string out;
+                    for (const std::string& part : w) out += (out.empty() ? "" : " ") + part;
+                    set(key, out);
+                }
+            }
+            ImGui::SetItemTooltip("%s", tip);
+        };
+        { // Shows when: "visible <field>", "visible !<field>" or "visible {field} <op> <value>"
+            std::string line;
+            const std::vector<std::string> w = get(node, "visible", line) ? words(line) : std::vector<std::string>{};
+            static constexpr const char* kOps[] = {"==", "!=", "<", "<=", ">", ">="};
+            static constexpr const char* kLabels[] = {trn("is on"), trn("is off")};
+            std::string field, op = "on", value = "0";
+            if (!w.empty() && w[0].size() > 2 && w[0].front() == '{' && w[0].back() == '}') {
+                field = w[0].substr(1, w[0].size() - 2);
+                if (w.size() >= 3) op = w[1], value = line.substr(line.find(w[2], line.find(w[1]) + w[1].size()));
+            } else if (!w.empty()) {
+                field = w[0];
+                if (field.size() > 1 && field[0] == '!') field.erase(0, 1), op = "off";
+            }
+            const float full = label(tr("Shows when"), "visible");
+            bool edited = fieldInput("visible", field, full);
+            if (!field.empty()) {
+                const bool compares = op != "on" && op != "off";
+                form::label("");
+                ImGui::SetNextItemWidth(compares ? full * 0.4f : full);
+                if (ImGui::BeginCombo("##op", op == "on" ? tr(kLabels[0]) : op == "off" ? tr(kLabels[1]) : op.c_str())) {
+                    for (int i = 0; i < 2; ++i)
+                        if (ImGui::Selectable(tr(kLabels[i]), op == (i ? "off" : "on"))) op = i ? "off" : "on", edited = true;
+                    for (const char* o : kOps)
+                        if (ImGui::Selectable(o, op == o)) op = o, edited = true;
+                    ImGui::EndCombo();
+                }
+                if (compares) {
+                    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+                    ImGui::SetNextItemWidth(full * 0.6f - ImGui::GetStyle().ItemInnerSpacing.x);
+                    edited |= inputLine("##value", value);
+                }
+            }
+            if (edited) {
+                const std::string f = trim(field);
+                if (f.empty()) unset("visible");
+                else if (op == "on") set("visible", f);
+                else if (op == "off") set("visible", "!" + f);
+                else set("visible", "{" + f + "} " + op + " " + (trim(value).empty() ? std::string("0") : value));
+            }
+        }
+        if (node.kind == "frame") bound(tr("Disabled when"), "disabled", tr("A bool field: while it is on, the node and what is in it can't be used"));
+        if (node.kind != "text") {
+            bound(tr("Width from"), "widthRatio", tr("A number from 0 to 1 sets how much of the width is filled (a health or loading bar)"));
+            bound(tr("Sweep from"), "sweepField", tr("A number from 0 to 1 sets how much of the shape is drawn around its center (a cooldown ring)"));
+        }
+        if (node.kind == "image") {
+            std::string src;
+            std::string field = get(node, "src", src) && src.size() > 2 && src.front() == '{' ? src.substr(1, src.size() - 2) : std::string();
+            const float full = label(tr("Picture from"), "src");
+            if (fieldInput("src", field, full)) {
+                if (!trim(field).empty()) set("src", "{" + trim(field) + "}");
+                else unset("src");
+            }
+            ImGui::SetItemTooltip("%s", tr("A text field that names the picture to show"));
+        }
+        if (std::string content; node.kind == "text" && get(node, "content", content)) {
+            std::string field;
+            const float full = label(tr("Add a value"), "content");
+            if (fieldInput("content", m_insertField, full - ImGui::CalcTextSize(tr("Add")).x - ImGui::GetStyle().FramePadding.x * 2.0f - ImGui::GetStyle().ItemInnerSpacing.x)) {}
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::BeginDisabled(trim(m_insertField).empty());
+            if (ImGui::Button(tr("Add"))) set("content", content + (content.empty() || content.back() == ' ' ? "" : " ") + "{" + trim(m_insertField) + "}"), m_insertField.clear();
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("%s", tr("Puts the value into the text: it shows what the game has there"));
+        }
+        bound(tr("Color from"), "colorField", tr("A color field that tints the node"));
+    }
+
     if (!style && others.empty() && node.kind != "board" && node.kind != "use") {
         struct Kind {
             const char* key;
@@ -780,8 +917,9 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
             bool edited = false;
             for (size_t i = 0; i < names.size(); ++i) {
                 ImGui::PushID(static_cast<int>(i));
-                form::label(names[i]);
-                if (inputLine((std::string("##") + names[i]).c_str(), w[i])) edited = true;
+                const float full = form::label(names[i]);
+                if (std::strstr(names[i], "Field") && !std::strstr(names[i], "Same")) edited |= fieldInput(names[i], w[i], full);
+                else if (inputLine((std::string("##") + names[i]).c_str(), w[i])) edited = true;
                 ImGui::PopID();
             }
             if (key == "button") ImGui::SetItemTooltip(tr("Game code reads the action from ctx.ui.actions()"));
