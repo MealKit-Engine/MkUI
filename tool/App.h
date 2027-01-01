@@ -451,6 +451,9 @@ private:
         float line[4] = {};              // the insertion line (free: the box), board units
     } m_reorder;
     void findDrop(float lx, float ly);
+    void nudge(int dx, int dy, float step); // an arrow key: moves what is selected, or its place in a layout
+    double m_nudgeAt = -10.0;               // keys in quick succession are one undo step
+    std::string m_nudgeText;
     void dropReorder();
     bool selectedBox(NodeBox& out) const;  // drawn box of the selected source node (the first one: list rows repeat)
     void startDrag(int kind, int handle, float mx, float my);

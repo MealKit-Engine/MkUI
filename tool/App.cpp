@@ -820,6 +820,7 @@ void App::buildCommands(const std::string& userDir) {
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
     m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")},
                                {trn("Move without guides"), trn("Ctrl")}, {trn("Go into a widget"), trn("Double click, Ctrl + click: the innermost node")}, {trn("Reorder in a layout"), trn("Drag it to where it goes")},
+                               {trn("Nudge"), trn("Arrow keys (Shift: 10)")},
                                {trn("Select several"), trn("Shift + click, drag from an empty place")}};
 }
 

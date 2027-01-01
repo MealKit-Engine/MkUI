@@ -1,0 +1,16 @@
+# Arrow keys move what is selected by 1, with Shift by 10; a burst is one undo step. In a layout they change the order
+click play
+key RightArrow
+key RightArrow
+key Shift+DownArrow
+expect box play 102 210 300 80
+command Undo
+expect box play 100 200 300 80
+write ui/menu.ui from ui/pick_start.txt
+click second
+key UpArrow
+expect box second 100 100 400 80
+key UpArrow
+expect box second 100 100 400 80
+key DownArrow
+expect box second 100 200 400 80

@@ -477,6 +477,36 @@ void App::findDrop(float lx, float ly) {
     std::copy(edge, edge + 4, m_reorder.line);
 }
 
+void App::nudge(int dx, int dy, float step) {
+    float at[2];
+    if (movableCount() > 0) {
+        const std::string before = m_text;
+        for (const Path& path : selectedNodes())
+            if (designPos(path, at))
+                if (SourceNode* n = findNode(m_source, path)) setPlaced(*n, "pos", wholePair(at[0] + static_cast<float>(dx) * step, at[1] + static_cast<float>(dy) * step));
+        sourceEdited();
+        if (m_text != before) {
+            if (m_time - m_nudgeAt > 0.8 || before != m_nudgeText) pushUndo(before);
+            m_nudgeAt = m_time, m_nudgeText = m_text;
+        }
+        return;
+    }
+    const int d = docNode(m_selected);
+    if (!m_also.empty() || d <= 0) return;
+    const int around = m_doc.nodes[static_cast<size_t>(d)].parent;
+    const Path parent(m_selected.begin(), m_selected.end() - 1);
+    const SourceNode* p = findNode(m_source, parent);
+    std::string layout;
+    if (around < 0 || !p || !getStyledProperty(*p, "layout", m_doc, m_theme, layout)) return;
+    const std::vector<std::string> w = words(layout);
+    if (w.empty() || w[0] == "map" || (w[0] == "row" && !dx) || (w[0] == "column" && !dy)) return;
+    int by = dx + dy;
+    if (std::find(w.begin(), w.end(), "reverse") != w.end()) by = -by;
+    const int from = static_cast<int>(m_selected.back()), to = from + by;
+    if (to < 0 || to >= static_cast<int>(p->children.size())) return;
+    moveSelection(parent, static_cast<u32>(by < 0 ? to : to + 1));
+}
+
 void App::dropReorder() {
     if (!m_reorder.valid) return;
     const std::vector<Path> moving = selectedNodes();
@@ -791,7 +821,7 @@ void App::drawPreview(double dt) {
     bool* open = m_shell.dock.panel("Preview"); // nullptr: closed
     if (!open) return;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's then
+    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact || (m_hasSelection && !m_selected.empty()) ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's, or move the selection
     ImGui::PopStyleVar();
     drawTabs();
     drawPreviewBar();
@@ -1034,6 +1064,12 @@ void App::drawPreview(double dt) {
                 }
             }
         }
+    }
+    // Arrows move the selection by 1 (Shift: by 10), in a layout they change its place
+    if (!m_interact && !m_typing && !m_type.on && !m_pen.on && m_drag == 0 && !m_eyes.mirrored && ImGui::IsWindowFocused() && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && canEditNode()) {
+        const int dx = (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? 1 : 0);
+        const int dy = (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? 1 : 0);
+        if (dx || dy) nudge(dx, dy, io.KeyShift ? 10.0f : 1.0f);
     }
     if (m_drag) {
         const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Middle);

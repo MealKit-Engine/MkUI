@@ -864,3 +864,5 @@ What the gamepad starts on = 게임패드가 처음 가리키는 곳
 Back action = 뒤로 가기 액션
 Sent when the player presses Back (Escape, the gamepad's B) = 플레이어가 뒤로(Esc, 게임패드 B)를 누르면 보내요
 Turn on gamepad navigation = 게임패드 이동 켜기
+Nudge = 조금씩 옮기기
+Arrow keys (Shift: 10) = 방향키(Shift: 10)
