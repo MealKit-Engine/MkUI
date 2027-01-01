@@ -1160,6 +1160,12 @@ std::vector<std::string> App::otherWarnings() const {
         if (starts("UI: ") && std::find(errors.begin(), errors.end(), w.substr(4)) != errors.end()) continue;
         out.push_back(w);
     }
+    // "confirm" is what a button sends before anyone has named its action: two of them can't be told apart
+    std::string same;
+    int count = 0;
+    for (const Node& n : m_doc.nodes)
+        if (n.widget == WidgetKind::Button && n.action == "confirm") same += (count++ ? ", " : "") + n.name;
+    if (count > 1 && m_screen != kNoScreen) out.push_back(trf("Buttons that all send \"confirm\": %s. Give each its own action", same.c_str()));
     return out;
 }
 

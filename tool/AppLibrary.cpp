@@ -60,6 +60,15 @@ void App::insertNodes(std::vector<SourceNode> nodes, const Path* parent, const f
     const SourceNode* selected = m_hasSelection ? findNode(m_source, m_selected) : nullptr;
     const bool beside = pasted && selected && writeNodeText(*selected) == writeNodeText(nodes.back()); // copy and paste without selecting another place
     makeNamesUnique(m_source, nodes);
+    if (!pasted) { // a new button sends an action of its own, so that game code can tell them apart
+        const std::string screen = utf8Of(pathOf(m_file).stem());
+        const auto name = [&](const auto& self, SourceNode& n) -> void {
+            std::string action;
+            if (getProperty(n, "button", action) && action == "confirm") setProperty(n, "button", screen + "." + n.name);
+            for (SourceNode& c : n.children) self(self, c);
+        };
+        for (SourceNode& n : nodes) name(name, n);
+    }
     Path into;
     u32 at = 0xFFFFFFFFu;
     if (parent) {

@@ -416,6 +416,17 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         }
         if (current >= 0) {
             const std::string key = kinds[current].key;
+            if (key == "button") // the words on it are a text inside: edited here too
+                for (SourceNode& child : node.children) {
+                    if (child.kind != "text") continue;
+                    std::string words;
+                    if (getProperty(child, "content", words)) {
+                        const float full = row(tr("Label"));
+                        ImGui::SetNextItemWidth(full);
+                        if (inputLine("##label", words)) setProperty(child, "content", words), changed = true;
+                    } else if (getProperty(child, "key", words) && !window->SkipItems) drawWords(words);
+                    break;
+                }
             std::vector<std::string> w = words(line);
             std::vector<const char*> names;
             if (key == "button") names = {"Action"};
