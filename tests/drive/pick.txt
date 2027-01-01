@@ -1,0 +1,23 @@
+# A click takes the button, not its label; Ctrl or a double click goes in; a dragged layout child is reordered or moved to another box
+write ui/menu.ui from ui/pick_start.txt
+click firstLabel
+expect selected first
+click firstLabel
+expect selected first
+doubleclick firstLabel
+expect selected firstLabel
+key Escape
+click 1700 900
+click second
+expect selected second
+# upwards, over the first button
+drag second 0 -100
+expect box second 100 100 400 80
+expect box first 100 200 400 80
+command Undo
+expect box second 100 200 400 80
+# into the other column
+click second
+drag second 700 0
+expect box second 800 100 400 80
+expect unsaved

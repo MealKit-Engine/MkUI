@@ -3,10 +3,11 @@
 //
 //   open ui/menu.ui             select play title         command Duplicate         panel Find
 //   key Ctrl+Shift+V            type Hello                click play                click 960 540 (board units)
-//   doubleclick title
+//   doubleclick title           template menu (what "New screen..." starts from)
 //   drag play 40 0              interact on|off           wait 10 (frames)          copy <rest of the line> (\n: a new line)
 //   write ui/menu.ui from ui/other.ui                     another program saves the file     capture out.png
 //   expect file ui/menu.ui      expect selected play      expect selected none      expect saved      expect unsaved
+//   expect no problems          expect warning <part>       expect no warning <part>
 //   expect text <part>          expect no text <part>     expect disk <file> <part> expect no disk <file> <part>
 //   expect box play 100 40 200 60                         expect action start       expect hidden play
 #include "AppShared.h"
@@ -91,7 +92,9 @@ std::string App::driveStep(const std::string& line) {
     };
     const size_t n = w.size();
     if (w[0] == "open" && n == 2) requestFile(w[1]);
-    else if (w[0] == "select" && n >= 2) {
+    else if (w[0] == "template" && n == 2) {
+        if (!startNewScreenAs(w[1])) return "there is no template " + w[1];
+    } else if (w[0] == "select" && n >= 2) {
         clearSelection();
         for (size_t i = 1; i < n; ++i) {
             const auto find = [&](const auto& self, const SourceNode& node, Path path) -> bool {
@@ -178,6 +181,17 @@ std::string App::driveStep(const std::string& line) {
                     if (const SourceNode* s = findNode(m_source, p)) now += (now.empty() ? "" : " ") + (s->name.empty() ? s->kind : s->name);
             return (now.empty() ? "none" : now) == after(at) ? "" : got(now);
         }
+        if (what == "problems" && no) { // the file reads without an error
+            std::string now = m_sourceError;
+            if (m_screen != kNoScreen)
+                for (const std::string& e : m_ui->info(m_screen).errors) now += (now.empty() ? "" : "; ") + e;
+            return now.empty() ? "" : got(now);
+        }
+        if (what == "warning" && n > at) { // in Problems
+            const std::vector<std::string> all = otherWarnings();
+            const bool found = std::any_of(all.begin(), all.end(), [&](const std::string& s) { return s.find(after(at)) != std::string::npos; });
+            return found != no ? "" : got(all.empty() ? "none" : all.front());
+        }
         if (what == "saved" || what == "unsaved") return (m_text == m_savedText && !themeDirty()) == (what == "saved") ? "" : got(what == "saved" ? "unsaved edits" : "none");
         if (what == "text" && n > at) return (m_text.find(after(at)) == std::string::npos) == no ? "" : got("\n" + m_text);
         if (what == "disk" && n > at + 1) {
@@ -207,6 +221,7 @@ std::string App::driveStep(const std::string& line) {
 void App::driveFrame() {
     if (!m_drive || m_drive->done) return;
     Drive& d = *m_drive;
+    ImGui::GetIO().KeyRepeatDelay = 60.0f; // a busy machine's frames are long: a pressed key must not count as held
     while (d.frames.empty() && !d.done) {
         if (d.next == d.lines.size()) {
             d.done = true;

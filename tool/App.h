@@ -151,6 +151,12 @@ private:
     using Path = SourcePath;
 
     bool openProject(const std::string& dir);
+    bool lacksFonts() const;      // assets/fonts has none: text isn't drawn
+    void addStarterFiles();       // the Designer's own font into assets/fonts, and a theme.ui if there is none
+    void checkFonts();            // fonts added or removed while it runs are read
+    std::string fontList() const; // what is in assets/fonts now
+    std::string m_fontList;
+    double m_fontCheck = 0.0;
     void startPenpot(); // Penpot plugin import server for the open project
     std::vector<std::string> screenFiles() const; // the .ui files of the project, sorted
     void scanFiles();
@@ -178,6 +184,7 @@ private:
         std::string key, language, text, was; // key empty: the node's own "content"
         int session = 0;                      // a box of its own each time: ImGui remembers what one of the same name held
     } m_type;
+    bool m_makeStyle = false; // likewise
     bool m_translate = false; // the Properties button was pressed: done after the panel is drawn
     std::vector<std::pair<std::string, std::string>> m_words; // language, what the shown key says there
     std::string m_wordsKey;
@@ -249,6 +256,8 @@ private:
     void askThemeName(int dialog, ThemeKind kind, const std::string& from = {});
     void changeTheme(std::string before);    // one undo step per drag or typed value, then themeEdited
     void addTheme(ThemeKind kind, const std::string& name);
+    bool canMakeStyle() const; // the selected node has lines of its own that say how it looks
+    void makeStyleFromNode();  // they move into a style of theme.ui, which the node then names
     bool renameTheme(ThemeKind kind, const std::string& from, const std::string& to);
     void renamedOnDisk(const ThemeRename& rename, bool done);
     void goTo(const std::string& file, u32 line);
@@ -394,11 +403,21 @@ private:
     // pasted: the copied blocks; a copy of the selected node goes beside it, and nothing lands exactly on another node
     void insertNodes(std::vector<SourceNode> nodes, const Path* parent, const float* pos, const std::vector<SourceItem>* pasted = nullptr);
     void dropNode(SourceNode node, float lx, float ly); // library item dropped on the preview at board point lx, ly
+    const char* editedState() const;     // "hover", "pressed" ... while Properties edits that state's lines; nullptr: the normal look
+    const char* editedStateName() const; // as the preview's tab says it
     // true if it changed node. style: node stands for this theme style (no place, text or behaviour of its own)
     bool drawInspector(SourceNode& node, const ThemeEntry* style = nullptr);
+    bool sectionOpen(const char* name); // its title, which folds it (trn text); remembered between runs
+    std::vector<std::string> m_folded;  // sections that are closed
+    char m_propertyFilter[64] = {};
+    std::vector<std::string> knownFields() const; // view-model fields a binding of the selected node can name
+    bool fieldInput(const char* id, std::string& name, float width);
+    std::string m_insertField; // "Add a value" of a text
     void spreadEdits(const SourceNode& was); // what drawInspector just changed on the first node, on the other selected ones
     bool makeComponent(const std::string& name);
     bool newScreen(const std::string& name);
+    bool startNewScreenAs(const std::string& id); // what the next one starts as: blank, menu, hud, settings, list
+    int m_startAs = 0;
     void drawTreeNode(const SourceNode& node, Path& path);
     void drawProperties();
     void drawText();
@@ -431,6 +450,22 @@ private:
     void setPlaced(SourceNode& node, const char* key, const std::string& value); // into that line, else the node's own
     void uploadAtlases();
     int pickNode(float x, float y) const; // Document node under a logical point, -1 if none
+    // Picking on the preview (tool/AppPreview.cpp): a click takes the widget as a whole, a double click or Ctrl goes into it
+    bool isWholeWidget(const Path& path) const; // a button, a slider, a component, a bar: one thing to who picks it
+    Path pickedPath(const Path& hit) const;     // what a click on that node selects now
+    // A drag of nodes a layout places: where they would go when let go (at: before the child that is number at now)
+    struct Reorder {
+        bool valid = false, free = false;
+        Path parent;
+        u32 at = 0;
+        float pos[2] = {}, grab[2] = {}; // free: where the node goes; grab: from its corner to the pointer
+        float line[4] = {};              // the insertion line (free: the box), board units
+    } m_reorder;
+    void findDrop(float lx, float ly);
+    void nudge(int dx, int dy, float step); // an arrow key: moves what is selected, or its place in a layout
+    double m_nudgeAt = -10.0;               // keys in quick succession are one undo step
+    std::string m_nudgeText;
+    void dropReorder();
     bool selectedBox(NodeBox& out) const;  // drawn box of the selected source node (the first one: list rows repeat)
     void startDrag(int kind, int handle, float mx, float my);
     void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
@@ -650,7 +685,7 @@ private:
     State m_state = State::Normal; // the state m_stateNode is shown in
     int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels
-    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan, 4 select what is inside a rectangle
+    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan, 4 select what is inside a rectangle, 5 reorder in a layout
     struct DragItem {
         Path path;
         float x, y; // its position when the drag began

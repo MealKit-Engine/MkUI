@@ -1,0 +1,6 @@
+# A project without fonts gets the Designer's own, and the text shows without a restart
+expect warning no fonts
+command Add a starter font and theme
+wait 20
+expect no warning no fonts
+expect disk fonts/Pretendard-LICENSE.txt Open Font

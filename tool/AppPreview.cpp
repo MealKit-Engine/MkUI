@@ -375,6 +375,152 @@ int App::pickNode(float x, float y) const {
     return best;
 }
 
+bool App::isWholeWidget(const Path& path) const {
+    const SourceNode* n = findNode(m_source, path);
+    const int d = docNode(path);
+    if (!n || path.empty() || d < 0) return false;
+    if (n->kind == "use") return true;
+    const Node& node = m_doc.nodes[static_cast<size_t>(d)];
+    if (!node.dragGroup.empty() || !node.dropGroup.empty() || !node.opens.empty()) return true;
+    if (node.widget != WidgetKind::None && node.widget != WidgetKind::List && node.widget != WidgetKind::Scroll) return true;
+    if (n->children.size() != 1) return false; // a bar or a text box: the frame around its one working part
+    Path inside = path;
+    inside.push_back(0);
+    const int c = docNode(inside);
+    if (c < 0) return false;
+    const Node& part = m_doc.nodes[static_cast<size_t>(c)];
+    return part.widget == WidgetKind::TextInput || !part.widthRatioField.empty() || !part.sweepField.empty();
+}
+
+App::Path App::pickedPath(const Path& hit) const {
+    const auto startsWith = [](const Path& p, const Path& start) { return p.size() >= start.size() && std::equal(start.begin(), start.end(), p.begin()); };
+    size_t from = 1; // below a popup that shows, what opened it is not in the way
+    for (size_t depth = 1; depth <= hit.size(); ++depth) {
+        const SourceNode* n = findNode(m_source, Path(hit.begin(), hit.begin() + static_cast<std::ptrdiff_t>(depth)));
+        if (n && !n->name.empty() && std::any_of(m_doc.nodes.begin(), m_doc.nodes.end(), [&](const Node& o) { return o.opens == n->name; })) from = depth;
+    }
+    Path outer = hit;
+    for (size_t depth = from; depth < hit.size(); ++depth) {
+        const Path p(hit.begin(), hit.begin() + static_cast<std::ptrdiff_t>(depth));
+        if (isWholeWidget(p)) {
+            outer = p;
+            break;
+        }
+    }
+    if (m_hasSelection && m_also.empty() && !m_selected.empty()) {
+        if (m_selected.size() >= outer.size() && startsWith(hit, m_selected)) return m_selected; // on what is selected: it stays
+        if (m_selected.size() > outer.size() && startsWith(m_selected, outer)) // inside the same widget: beside the selected one
+            return Path(hit.begin(), hit.begin() + static_cast<std::ptrdiff_t>(std::min(m_selected.size(), hit.size())));
+    }
+    return outer;
+}
+
+void App::findDrop(float lx, float ly) {
+    const float grab[2] = {m_reorder.grab[0], m_reorder.grab[1]};
+    m_reorder = {};
+    m_reorder.grab[0] = grab[0], m_reorder.grab[1] = grab[1];
+    const std::vector<Path> moving = selectedNodes();
+    const auto isMoving = [&](const Path& p) {
+        return std::any_of(moving.begin(), moving.end(), [&](const Path& m) { return p.size() >= m.size() && std::equal(m.begin(), m.end(), p.begin()); });
+    };
+    const std::vector<NodeBox> boxes = m_ui->boxes(m_screen);
+    const NodeBox* best = nullptr;
+    for (const NodeBox& b : boxes) {
+        if (!b.visible || b.node >= m_docPaths.size() || untouchable(b.node) || lx < b.x || ly < b.y || lx >= b.x + b.w || ly >= b.y + b.h) continue;
+        const Path& p = m_docPaths[b.node];
+        const SourceNode* n = findNode(m_source, p);
+        if (!n || p.empty() || isMoving(p) || !isContainer(*n, m_doc, m_theme)) continue;
+        if (!best || b.depth >= best->depth) best = &b;
+    }
+    const Path parent = best ? m_docPaths[best->node] : Path{};
+    const SourceNode* into = findNode(m_source, parent);
+    NodeBox area{};
+    if (!into || !canMoveTo(parent) || !boxOf(parent, area)) return;
+    m_reorder.valid = true, m_reorder.parent = parent, m_reorder.at = static_cast<u32>(into->children.size());
+    std::string layout;
+    if (!getStyledProperty(*into, "layout", m_doc, m_theme, layout)) {
+        m_reorder.free = true;
+        m_reorder.pos[0] = std::round(lx - m_reorder.grab[0] - area.x), m_reorder.pos[1] = std::round(ly - m_reorder.grab[1] - area.y);
+        NodeBox own{};
+        if (selectedBox(own)) {
+            const float box[4] = {area.x + m_reorder.pos[0], area.y + m_reorder.pos[1], own.w, own.h};
+            std::copy(box, box + 4, m_reorder.line);
+        }
+        return;
+    }
+    const std::vector<std::string> w = words(layout);
+    const bool row = !w.empty() && (w[0] == "row" || w[0] == "grid");
+    const bool wraps = !w.empty() && (w[0] == "grid" || std::find(w.begin(), w.end(), "wrap") != w.end());
+    const bool reverse = std::find(w.begin(), w.end(), "reverse") != w.end();
+    NodeBox last{};
+    bool any = false;
+    for (u32 c = 0; c < into->children.size(); ++c) {
+        Path child = parent;
+        child.push_back(c);
+        NodeBox b{};
+        if (isMoving(child) || !boxOf(child, b)) continue;
+        bool before = row ? lx < b.x + b.w * 0.5f : ly < b.y + b.h * 0.5f;
+        if (reverse) before = !before;
+        if (wraps) before = ly < b.y || (ly < b.y + b.h && before);
+        if (before) {
+            m_reorder.at = c;
+            const float edge[4] = {b.x, b.y, row ? b.x : b.x + b.w, row ? b.y + b.h : b.y};
+            std::copy(edge, edge + 4, m_reorder.line);
+            if (reverse) (row ? m_reorder.line[0] : m_reorder.line[1]) += row ? b.w : b.h, (row ? m_reorder.line[2] : m_reorder.line[3]) += row ? b.w : b.h;
+            return;
+        }
+        last = b, any = true;
+    }
+    const NodeBox& b = any ? last : area;
+    const bool end = any && !reverse;
+    const float edge[4] = {row && end ? b.x + b.w : b.x, !row && end ? b.y + b.h : b.y, row ? (end ? b.x + b.w : b.x) : b.x + b.w, row ? b.y + b.h : (end ? b.y + b.h : b.y)};
+    std::copy(edge, edge + 4, m_reorder.line);
+}
+
+void App::nudge(int dx, int dy, float step) {
+    float at[2];
+    if (movableCount() > 0) {
+        const std::string before = m_text;
+        for (const Path& path : selectedNodes())
+            if (designPos(path, at))
+                if (SourceNode* n = findNode(m_source, path)) setPlaced(*n, "pos", wholePair(at[0] + static_cast<float>(dx) * step, at[1] + static_cast<float>(dy) * step));
+        sourceEdited();
+        if (m_text != before) {
+            if (m_time - m_nudgeAt > 0.8 || before != m_nudgeText) pushUndo(before);
+            m_nudgeAt = m_time, m_nudgeText = m_text;
+        }
+        return;
+    }
+    const int d = docNode(m_selected);
+    if (!m_also.empty() || d <= 0) return;
+    const int around = m_doc.nodes[static_cast<size_t>(d)].parent;
+    const Path parent(m_selected.begin(), m_selected.end() - 1);
+    const SourceNode* p = findNode(m_source, parent);
+    std::string layout;
+    if (around < 0 || !p || !getStyledProperty(*p, "layout", m_doc, m_theme, layout)) return;
+    const std::vector<std::string> w = words(layout);
+    if (w.empty() || w[0] == "map" || (w[0] == "row" && !dx) || (w[0] == "column" && !dy)) return;
+    int by = dx + dy;
+    if (std::find(w.begin(), w.end(), "reverse") != w.end()) by = -by;
+    const int from = static_cast<int>(m_selected.back()), to = from + by;
+    if (to < 0 || to >= static_cast<int>(p->children.size())) return;
+    moveSelection(parent, static_cast<u32>(by < 0 ? to : to + 1));
+}
+
+void App::dropReorder() {
+    if (!m_reorder.valid) return;
+    const std::vector<Path> moving = selectedNodes();
+    if (moving.size() == 1 && !m_reorder.free && !moving[0].empty() && Path(moving[0].begin(), moving[0].end() - 1) == m_reorder.parent &&
+        (m_reorder.at == moving[0].back() || m_reorder.at == moving[0].back() + 1))
+        return; // where it is
+    moveSelection(m_reorder.parent, m_reorder.at);
+    if (m_reorder.free && m_also.empty() && m_hasSelection)
+        if (SourceNode* n = findNode(m_source, m_selected)) {
+            setPlaced(*n, "pos", wholePair(m_reorder.pos[0], m_reorder.pos[1]));
+            sourceEdited();
+        }
+}
+
 namespace {
 
 std::string whole(float v) { return std::to_string(static_cast<int>(std::lround(v))); }
@@ -418,8 +564,13 @@ void App::startDrag(int kind, int handle, float mx, float my) {
         boxes.push_back({drawn.x, drawn.y, drawn.w, drawn.h});
     }
     if (kind == 1 && m_dragItems.empty()) {
-        m_drag = 0;
-        return; // selected only; layout children move with their parent
+        const int d = docNode(m_selected);
+        const int around = d < 0 ? -1 : m_doc.nodes[static_cast<size_t>(d)].parent;
+        const LayoutKind layout = around < 0 ? LayoutKind::None : m_doc.nodes[static_cast<size_t>(around)].layout;
+        m_drag = layout == LayoutKind::None || layout == LayoutKind::Map ? 0 : 5; // a layout places it: dragged to another place in one
+        m_dragArmed = false;
+        m_reorder = {};
+        return;
     }
     if (kind == 2) {
         if (m_dragItems.empty()) m_handle &= ~(1 | 4); // the left/top edges need a pos
@@ -567,6 +718,27 @@ void App::drawPreviewBar() {
     ImGui::EndGroup();
 }
 
+const char* App::editedState() const {
+    static constexpr const char* kWords[] = {nullptr, "hover", "pressed", "focus", "disabled", "checked", "show", "hide", "dragged", "drop"};
+    if (m_interact || !m_also.empty() || m_state == State::Normal || stateNode() != m_stateNode) return nullptr;
+    if (m_state == State::Invalid) return "invalid";
+    return static_cast<size_t>(m_state) < std::size(kWords) ? kWords[static_cast<size_t>(m_state)] : nullptr;
+}
+
+const char* App::editedStateName() const {
+    switch (m_state) {
+    case State::Hover: return trn("Hover");
+    case State::Pressed: return trn("Pressed");
+    case State::Focus: return trn("Focus");
+    case State::Disabled: return trn("Disabled");
+    case State::Checked: return trn("On");
+    case State::Dragged: return trn("Dragged");
+    case State::Drop: return trn("Drop");
+    case State::Invalid: return trn("Invalid");
+    default: return trn("Normal");
+    }
+}
+
 void App::drawStates() {
     struct Choice {
         State state;
@@ -649,12 +821,18 @@ void App::drawPreview(double dt) {
     bool* open = m_shell.dock.panel("Preview"); // nullptr: closed
     if (!open) return;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's then
+    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open, m_interact || (m_hasSelection && !m_selected.empty()) ? ImGuiWindowFlags_NoNavInputs : 0); // the arrow keys are the screen's, or move the selection
     ImGui::PopStyleVar();
     drawTabs();
     drawPreviewBar();
     if (m_screen == kNoScreen) {
-        mkkit::emptyState(tr("Pick a .ui file on the left"));
+        if (m_files.empty() && m_moduleFiles.empty()) {
+            mkkit::emptyState(tr("This project has no screens yet"));
+            const char* label = tr("New screen");
+            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(label).x - 60.0f * ImGui::GetStyle().FontScaleDpi) * 0.5f);
+            ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.5f + ImGui::GetFrameHeightWithSpacing() * 1.5f);
+            if (mkkit::actionButton(kIconAdd, label, {.primary = true, .iconFont = iconFont})) m_nameDialog = 1;
+        } else mkkit::emptyState(tr("Pick a .ui file on the left"));
         ImGui::End();
         return;
     }
@@ -673,6 +851,7 @@ void App::drawPreview(double dt) {
 
     // The whole panel takes the mouse (zoom and pan work outside the picture too)
     ImGui::SetCursorScreenPos(cursor);
+    ImGui::SetNextItemAllowOverlap(); // a button over the picture
     ImGui::InvisibleButton("##preview", ImVec2(std::max(avail.x, 1.0f), std::max(avail.y, 1.0f)),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
@@ -862,22 +1041,41 @@ void App::drawPreview(double dt) {
         else if (hoverHandle) startDrag(2, hoverHandle, mouse.x, mouse.y);
         else {
             const bool hit = hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size();
-            const Path path = hit ? m_docPaths[static_cast<size_t>(hoverNode)] : Path{};
+            const Path under = hit ? m_docPaths[static_cast<size_t>(hoverNode)] : Path{};
             const bool toggle = io.KeyShift || io.KeyCtrl;
-            if (path.empty()) { // the board or outside it: a rectangle around nodes, or a plain click
-                if (!toggle && hit) select(path);
+            if (under.empty()) { // the board or outside it: a rectangle around nodes, or a plain click
+                if (!toggle && hit) select(under);
                 else if (!toggle) clearSelection();
                 startDrag(4, toggle ? 1 : 0, mouse.x, mouse.y);
-            } else if (toggle) toggleSelect(path);
-            else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && startTyping(path)) select(path);
+            } else if (io.KeyShift) toggleSelect(pickedPath(under));
             else {
-                m_hasPressed = !m_also.empty() && isSelected(path); // a drag moves them all, a click selects this one
-                m_pressed = path;
-                if (!m_hasPressed) select(path);
-                startDrag(1, 0, mouse.x, mouse.y);
-                if (m_drag == 0 && std::exchange(m_hasPressed, false)) select(path);
+                Path path = io.KeyCtrl ? under : pickedPath(under); // Ctrl: the innermost one
+                bool typed = false;
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !io.KeyCtrl) { // one level further in
+                    const bool deeper = under.size() > path.size();
+                    if (deeper) path = Path(under.begin(), under.begin() + static_cast<std::ptrdiff_t>(path.size() + 1));
+                    if (path == under && startTyping(path)) select(path), typed = true;
+                    else if (deeper) select(path), typed = true; // picked, not dragged
+                }
+                if (!typed) {
+                    m_hasPressed = !m_also.empty() && isSelected(path); // a drag moves them all, a click selects this one
+                    m_pressed = path;
+                    if (!m_hasPressed) select(path);
+                    startDrag(1, 0, mouse.x, mouse.y);
+                    if (m_drag == 5) {
+                        NodeBox own{};
+                        if (selectedBox(own)) m_reorder.grab[0] = lx - own.x, m_reorder.grab[1] = ly - own.y;
+                    }
+                    if (m_drag == 0 && std::exchange(m_hasPressed, false)) select(path);
+                }
             }
         }
+    }
+    // Arrows move the selection by 1 (Shift: by 10), in a layout they change its place
+    if (!m_interact && !m_typing && !m_type.on && !m_pen.on && m_drag == 0 && !m_eyes.mirrored && ImGui::IsWindowFocused() && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && canEditNode()) {
+        const int dx = (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? 1 : 0);
+        const int dy = (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? 1 : 0);
+        if (dx || dy) nudge(dx, dy, io.KeyShift ? 10.0f : 1.0f);
     }
     if (m_drag) {
         const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
@@ -885,7 +1083,8 @@ void App::drawPreview(double dt) {
         if (m_drag == 3) m_panX += io.MouseDelta.x, m_panY += io.MouseDelta.y;
         else {
             if (!m_dragArmed && (std::fabs(dx) > 3 || std::fabs(dy) > 3)) m_dragArmed = true;
-            if (m_drag != 4 && m_dragArmed && down) applyDrag(dx / (fit * unit), dy / (fit * unit), io.KeyShift, m_guides && !io.KeyCtrl ? 6.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit) : 0.0f);
+            if (m_drag == 5 && m_dragArmed && down) findDrop(lx, ly);
+            else if (m_drag != 4 && m_drag != 5 && m_dragArmed && down) applyDrag(dx / (fit * unit), dy / (fit * unit), io.KeyShift, m_guides && !io.KeyCtrl ? 6.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit) : 0.0f);
         }
         if (!down) {
             if (m_drag == 4 && m_dragArmed) { // every node that is wholly inside
@@ -898,7 +1097,8 @@ void App::drawPreview(double dt) {
                 }
                 if (inside = topPaths(std::move(inside)); !inside.empty()) selectAll(std::move(inside));
             }
-            if (m_drag == 1 && !m_dragArmed && m_hasPressed) select(m_pressed);
+            if ((m_drag == 1 || m_drag == 5) && !m_dragArmed && m_hasPressed) select(m_pressed);
+            if (m_drag == 5 && m_dragArmed) dropReorder(), m_dragBefore = m_text; // moveSelection keeps its own undo step
             if (m_drag != 3 && m_dragBefore != m_text) pushUndo(m_dragBefore); // the whole drag is one undo step
             m_drag = 0;
             m_hasPressed = false;
@@ -906,10 +1106,19 @@ void App::drawPreview(double dt) {
         }
     }
 
+    if (hoverNode >= 0 && mapped && static_cast<size_t>(hoverNode) < m_docPaths.size()) { // what a click would take
+        const Path& under = m_docPaths[static_cast<size_t>(hoverNode)];
+        if (NodeBox nb{}; !under.empty() && boxOf(io.KeyCtrl ? under : pickedPath(under), nb) && !(hasBox && nb.node == sel.node))
+            draw->AddRect(toPanel(nb.x, nb.y), toPanel(nb.x + nb.w, nb.y + nb.h), IM_COL32(255, 255, 255, 110));
+    }
+    if (m_drag == 5 && m_dragArmed && m_reorder.valid) { // where it would go
+        constexpr ImU32 kColor = IM_COL32(255, 80, 160, 255);
+        const float* l = m_reorder.line;
+        if (m_reorder.free) draw->AddRect(toPanel(l[0], l[1]), toPanel(l[0] + l[2], l[1] + l[3]), kColor, 0, 0, 2.0f);
+        else draw->AddLine(toPanel(l[0], l[1]), toPanel(l[2], l[3]), kColor, 3.0f * ImGui::GetStyle().FontScaleDpi);
+    }
     for (const NodeBox& nb : m_ui->boxes(m_screen)) {
         if (!nb.visible) continue;
-        if (static_cast<int>(nb.node) == hoverNode && !(hasBox && nb.node == sel.node))
-            draw->AddRect(toPanel(nb.x, nb.y), toPanel(nb.x + nb.w, nb.y + nb.h), IM_COL32(255, 255, 255, 110));
         if (nb.overflow) draw->AddRect(toPanel(nb.x, nb.y), toPanel(nb.x + nb.w, nb.y + nb.h), IM_COL32(255, 120, 60, 200));
     }
     if (hasBox) {
@@ -942,6 +1151,16 @@ void App::drawPreview(double dt) {
     if (!pen && !m_interact && !m_eyes.mirrored) drawAnimationPath(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     else m_timeline.pathHot = -1;
     if (m_showFocus) drawFocusMap(*draw, toPanel);
+    if (m_showFocus && !m_focusMap.stops.empty() && !m_focusMap.navigation && !m_source.exported && m_sourceError.empty()) { // one click under the warning
+        const ImVec2 at = toPanel(0, 0);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + 8.0f * ImGui::GetStyle().FontScaleDpi, at.y + 8.0f * ImGui::GetStyle().FontScaleDpi + ImGui::GetTextLineHeightWithSpacing()));
+        ImGui::SetNextItemAllowOverlap();
+        if (ImGui::Button(tr("Turn on gamepad navigation")) && !m_source.root.children.empty()) {
+            snapshot();
+            setProperty(m_source.root.children[0], "navigation", "");
+            sourceEdited();
+        }
+    }
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW
                               : hoverHandle == 4 || hoverHandle == 8 ? ImGuiMouseCursor_ResizeNS

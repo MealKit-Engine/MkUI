@@ -371,7 +371,18 @@ files the game reads as they are.
   locks are kept in `<project>/art/ui/guides.txt`, which isn't shipped.
 - **Tests** records clicks: press the round button, use the screen in the preview, and what was pressed and the actions it sent are a test in
   `<project>/art/ui/tests/<name>.uitest` (`mkui/UiTest.h` describes the lines). They run here, with `--ui-test`, and in code with `mkui::runUiTest`.
-- **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
+- **Picking**: a click takes a button, slider, component or bar as a whole. A double click goes one level into it (on its label:
+  typing), Ctrl + click takes the innermost node. A node a layout places can be dragged: a line shows where it goes, in the same
+  layout or another one (in a frame without a layout it lands where it is let go). The arrow keys move the selection by 1 (Shift: 10);
+  in a layout they change its place in the order.
+- **State looks**: while Hover, Pressed, Focus, Disabled, On ... is chosen above the preview, Properties writes that state's `on` lines
+  (only what differs; the x beside a row takes it away) and the `transition`.
+- **Game data** in Properties binds `visible`, `disabled`, `widthRatio`, `sweepField`, `src {field}`, `colorField` and values in texts, with a list of
+  the fields the screen has. A board's **Screen** section has its size, background, `navigation`, `firstFocus` and `back`.
+- Sections of Properties fold (kept between runs) and **Find a setting** narrows the rows. Alt + click on an anchor also moves the node there.
+- **New screen** starts blank or as a main menu, HUD, settings or list. A button added from the Library sends `<screen>.<node>`. **Make style
+  from this node** moves its look into `ui/theme.ui`. A project without fonts is offered the Designer's own font and a small theme.
+- **Several nodes**: Shift + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
   in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
   buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
 - **Several screens** stay open as tabs above the preview, each with its own unsaved edits, undo steps and selection; going to another screen asks
@@ -392,7 +403,7 @@ files the game reads as they are.
   (work saved since then stays), until another screen is opened. Other open work keeps the
   theme's unsaved edits; Ctrl+S saves the screen and the theme.
 - **Preview** draws through `mkui::tessellate` on SDL_Renderer at a chosen resolution, with the project's fonts, images,
-  theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (layout children follow their parent), the eight handles resize it (only the dragged axes become numbers), smart guides snap to the edges, centers and equal gaps of the nodes beside it and to the parent (Ctrl: off for this drag, **View > Smart guides**: off), Shift snaps to 10 units, one drag is one undo step. With
+  theme (`ui/theme.ui`) and strings (`assets/strings/<language>.txt`). Wheel zooms at the mouse, the middle button (or Space + drag) pans, F fits. A click selects the node under it; dragging moves a node that has a number `pos` (one a layout places is dragged to another place in it), the eight handles resize it (only the dragged axes become numbers), smart guides snap to the edges, centers and equal gaps of the nodes beside it and to the parent (Ctrl: off for this drag, **View > Smart guides**: off), Shift snaps to 10 units, one drag is one undo step. With
   **Interact** on, buttons, sliders and inputs work and their actions are listed in **Problems**; the arrow keys, Enter and Esc or a
   gamepad (D-pad or left stick, A, B) move the focus as in the game. Orange boxes are cut text.
   **View > Show gamepad focus** draws where each direction leads from every widget (from the one under the mouse alone), with the

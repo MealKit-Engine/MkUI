@@ -1,0 +1,15 @@
+# The look of a node becomes a style of the theme, which it then names; one undo step
+click quit
+command Make style from this node
+expect text style quit
+expect no text #222222
+expect unsaved
+command Undo
+expect text #222222
+expect no text style quit
+command Redo
+command Save
+expect disk ui/theme.ui style quit
+expect disk ui/theme.ui fill #222222
+expect disk ui/menu.ui style quit
+expect no problems

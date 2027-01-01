@@ -112,6 +112,10 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/fluent-icons/FluentSyst
 add_custom_command(TARGET MkUI POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf $<TARGET_FILE_DIR:MkUI>)
+# Its license goes with the copy "Add a starter font" puts into a project
+add_custom_command(TARGET MkUI POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/LICENSE $<TARGET_FILE_DIR:MkUI>/Pretendard-LICENSE.txt)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/LICENSE DESTINATION . RENAME Pretendard-LICENSE.txt)
 install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)

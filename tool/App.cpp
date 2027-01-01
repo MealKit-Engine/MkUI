@@ -188,6 +188,11 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
     m_renderer = renderer;
     m_remember = !userDir.empty();
     m_userDir = userDir;
+    if (std::string folded; !userDir.empty() && readText(pathOf(userDir) / "folded.txt", folded)) {
+        std::istringstream in(folded);
+        for (std::string line; std::getline(in, line);)
+            if (!trim(line).empty()) m_folded.push_back(trim(line));
+    }
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
     m_picker.iconFont = iconFont;
@@ -293,11 +298,80 @@ bool App::openProject(const std::string& dir) {
     m_ui->setLocale(localeOf(m_language));
     m_eyes.variants.clear();
     applyEyes();
+    m_fontList = fontList();
     scanFiles();
     startPenpot();
     m_recovery.open(m_userDir, m_project);
     closeWork();
     return true;
+}
+
+std::string App::fontList() const {
+    std::vector<std::string> found;
+    std::error_code ec;
+    for (const auto& f : std::filesystem::directory_iterator(m_host.assets / "fonts", ec)) {
+        const std::string extension = utf8Of(f.path().extension());
+        if (extension != ".ttf" && extension != ".otf") continue;
+        const auto time = f.last_write_time(ec).time_since_epoch().count();
+        found.push_back(utf8Of(f.path().filename()) + " " + std::to_string(time) + " " + std::to_string(f.file_size(ec)));
+    }
+    std::sort(found.begin(), found.end());
+    std::string all;
+    for (const std::string& f : found) all += f + "\n";
+    return all;
+}
+
+bool App::lacksFonts() const { return !m_project.empty() && m_fontList.empty(); }
+
+// The runtime reads the fonts once, so a change of them makes a new one
+void App::checkFonts() {
+    if (m_project.empty() || m_time - m_fontCheck < 1.0) return;
+    m_fontCheck = m_time;
+    std::string now = fontList();
+    if (now == m_fontList) return;
+    m_fontList = std::move(now);
+    closeChecks();
+    closeScreens();
+    dropBefore();
+    m_ui->closeAll();
+    m_ui = std::make_unique<System>(m_host, valueBinder());
+    m_ui->setLocale(localeOf(m_language));
+    m_eyes.variants.clear();
+    applyEyes();
+    m_host.warnings.clear();
+    m_screen = kNoScreen;
+    refreshAssets();
+    if (m_file.empty()) return;
+    m_screen = m_ui->open(m_file);
+    loadValues();
+    textChanged();
+}
+
+void App::addStarterFiles() {
+    if (m_project.empty()) return;
+    const char* base = SDL_GetBasePath();
+    const std::filesystem::path from = pathOf(base ? base : ""), fonts = m_host.assets / "fonts";
+    std::error_code ec;
+    std::filesystem::create_directories(fonts, ec);
+    for (const char* name : {"Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf", "Pretendard-LICENSE.txt"}) {
+        if (std::filesystem::exists(fonts / name, ec)) continue;
+        if (!std::filesystem::copy_file(from / name, fonts / name, ec)) {
+            notify(trf("Cannot write %s", (std::string("assets/fonts/") + name).c_str()), true);
+            return;
+        }
+    }
+    const std::filesystem::path theme = m_host.assets / pathOf(kThemeFile);
+    if (!std::filesystem::exists(theme, ec)) {
+        const std::string text = uiFormatLine() + "\ncolor accent #3B6FE0\ncolor accentHover #5585F0\ncolor accentPressed #2C58B8\ncolor panel #1B2130E6\ncolor text #FFFFFF\nnumber gap 12\n";
+        if (!mkcontract::writeFile(mkcontract::utf8Of(theme), text)) {
+            notify(trf("Cannot write %s", kThemeFile), true);
+            return;
+        }
+        loadThemeFile();
+    }
+    m_fontCheck = -10.0;
+    checkFonts();
+    notify(tr("Added the font Pretendard to assets/fonts"));
 }
 
 // Penpot plugin import server for this project. The token is kept per project in the user's MkUI folder so the plugin's install
@@ -587,6 +661,7 @@ void App::frame(double dt) {
         if (guardUnsaved(1)) m_quitConfirmed = true;
     }
     checkExternalChange();
+    checkFonts();
     if (!m_host.assets.empty() && m_time - m_filesTime > 2.0) { // screens other apps added or removed show by themselves
         m_filesTime = m_time;
         if (screenFiles() != m_files) scanFiles();
@@ -663,7 +738,6 @@ void App::layoutDocks(unsigned dockspace) {
     ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.32f, nullptr, &center);
     ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.2f, nullptr, &center);
     ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.6f, nullptr, &left);
-    ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.55f, nullptr, &right);
     ImGui::DockBuilderDockWindow("###Files", left);
     ImGui::DockBuilderDockWindow("###Library", left);
     ImGui::DockBuilderDockWindow("###History", left);
@@ -671,7 +745,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Properties", right);
     ImGui::DockBuilderDockWindow("###Values", right);
     ImGui::DockBuilderDockWindow("###Theme", right);
-    ImGui::DockBuilderDockWindow("###Source", rightBottom);
+    ImGui::DockBuilderDockWindow("###Source", right); // a tab: Properties has the whole height
     ImGui::DockBuilderDockWindow("###Problems", bottom);
     ImGui::DockBuilderDockWindow("###Timeline", bottom);
     ImGui::DockBuilderDockWindow("###Machines", bottom);
@@ -707,6 +781,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Previous screen"), .chord = ImGuiMod_Ctrl | ImGuiKey_PageUp, .enabled = [this] { return m_tabs.size() > 1; }, .run = [this] { nextTab(-1); }, .section = trn("View")},
         {.name = trn("Save"), .chord = kSave, .enabled = [this] { return !m_file.empty() || themeDirty(); }, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Reload from disk"), .enabled = open, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
+        {.name = trn("Add a starter font and theme"), .enabled = [this] { return lacksFonts(); }, .run = [this] { addStarterFiles(); }, .section = trn("File")},
         {.name = trn("Refresh"), .enabled = project, .run = [this] { scanFiles(); }, .section = trn("File")},
         {.name = trn("Copy the Penpot plugin address"), .enabled = [this] { return m_penpot.running(); },
          .run = [this] {
@@ -752,6 +827,7 @@ void App::buildCommands(const std::string& userDir) {
         alignCommand(trn("Align bottom"), 5),
         alignCommand(trn("Equal gaps across"), 6),
         alignCommand(trn("Equal gaps down"), 7),
+        {.name = trn("Make style from this node"), .enabled = [this] { return canMakeStyle(); }, .run = [this] { makeStyleFromNode(); }, .section = trn("Edit")},
         {.name = trn("Make component"),
          .enabled = [this] {
              const SourceNode* sel = canEditNode() && m_also.empty() ? findNode(m_source, m_selected) : nullptr;
@@ -815,7 +891,9 @@ void App::buildCommands(const std::string& userDir) {
     });
     m_shell.shortcuts.fixedTitle = trn("Preview (fixed)");
     m_shell.shortcuts.fixed = {{trn("Zoom"), trn("Wheel")}, {trn("Pan"), trn("Middle drag, Space + left drag")}, {trn("Snap to 10"), trn("Shift")},
-                               {trn("Move without guides"), trn("Ctrl")}, {trn("Select several"), trn("Shift or Ctrl + click, drag from an empty place")}};
+                               {trn("Move without guides"), trn("Ctrl")}, {trn("Go into a widget"), trn("Double click, Ctrl + click: the innermost node")}, {trn("Reorder in a layout"), trn("Drag it to where it goes")},
+                               {trn("Nudge"), trn("Arrow keys (Shift: 10)")},
+                               {trn("Select several"), trn("Shift + click, drag from an empty place")}};
 }
 
 void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
@@ -1083,6 +1161,12 @@ std::vector<std::string> App::otherWarnings() const {
         if (starts("UI: ") && std::find(errors.begin(), errors.end(), w.substr(4)) != errors.end()) continue;
         out.push_back(w);
     }
+    // "confirm" is what a button sends before anyone has named its action: two of them can't be told apart
+    std::string same;
+    int count = 0;
+    for (const Node& n : m_doc.nodes)
+        if (n.widget == WidgetKind::Button && n.action == "confirm") same += (count++ ? ", " : "") + n.name;
+    if (count > 1 && m_screen != kNoScreen) out.push_back(trf("Buttons that all send \"confirm\": %s. Give each its own action", same.c_str()));
     return out;
 }
 
@@ -1225,7 +1309,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     if (ImGui::BeginPopupContextItem("##menu")) {
         if (!isSelected(path)) select(path);
         // Run after the tree is drawn: these commands change the nodes being walked
-        for (const char* name : {"Cut", "Copy", "Paste", "Paste look", "Duplicate", "Delete node", "Wrap in frame", "Make component", "Hide in the preview", "Lock in the preview"}) {
+        for (const char* name : {"Cut", "Copy", "Paste", "Paste look", "Duplicate", "Delete node", "Wrap in frame", "Make component", "Make style from this node", "Hide in the preview", "Lock in the preview"}) {
             const mkkit::Command* c = m_shell.commands.find(name);
             if (ImGui::MenuItem(m_shell.commands.label(name), m_shell.commands.shortcutOf(name).c_str(), false, c && mkkit::Commands::enabled(*c))) m_treeCommand = name;
         }
