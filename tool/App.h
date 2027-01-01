@@ -153,6 +153,7 @@ private:
     bool openProject(const std::string& dir);
     bool lacksFonts() const;      // assets/fonts has none: text isn't drawn
     void addStarterFiles();       // the Designer's own font into assets/fonts, and a theme.ui if there is none
+    void drawStartHereDialog();   // "this folder has no screens yet"
     void checkFonts();            // fonts added or removed while it runs are read
     std::string fontList() const; // what is in assets/fonts now
     std::string m_fontList;
@@ -710,6 +711,7 @@ private:
     std::string m_pendingFile;
     std::string m_pendingProject;
     std::string m_dialogProject, m_dialogImport;
+    std::string m_startHere; // an opened folder without assets/ui, being asked about
     std::mutex m_pendingMutex;
 };
 
