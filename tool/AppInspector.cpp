@@ -938,6 +938,11 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         }
         itemTip("%s", tr("Named property groups from the theme or above the board. Later ones win; the node's own settings win over all"));
     }
+    if (!style && canMakeStyle()) {
+        row(tr("Reuse this look"));
+        if (!window->SkipItems && ImGui::Button(tr("Make style from this node"))) m_makeStyle = true;
+        itemTip("%s", tr("Moves its colors, corners, shadows and state looks into a style of the theme, to give to other nodes too"));
+    }
     for (const char* key : {"fill", "color"}) {
         if (!get(node, key, value) || (node.kind == "board" && !style && key == std::string("fill"))) continue; // under Screen
         label(key == std::string("fill") ? tr("Fill") : tr("Text color"), key);
@@ -1343,6 +1348,10 @@ void App::drawProperties() {
         }
         if (const int what = std::exchange(m_arrangePick, -1); what >= 0) { // not inside drawInspector: it holds the node
             arrange(what);
+            n = findNode(m_source, m_selected);
+        }
+        if (std::exchange(m_makeStyle, false)) { // not inside drawInspector: it holds the node
+            makeStyleFromNode();
             n = findNode(m_source, m_selected);
         }
         if (std::exchange(m_translate, false)) {

@@ -827,6 +827,7 @@ void App::buildCommands(const std::string& userDir) {
         alignCommand(trn("Align bottom"), 5),
         alignCommand(trn("Equal gaps across"), 6),
         alignCommand(trn("Equal gaps down"), 7),
+        {.name = trn("Make style from this node"), .enabled = [this] { return canMakeStyle(); }, .run = [this] { makeStyleFromNode(); }, .section = trn("Edit")},
         {.name = trn("Make component"),
          .enabled = [this] {
              const SourceNode* sel = canEditNode() && m_also.empty() ? findNode(m_source, m_selected) : nullptr;
@@ -1308,7 +1309,7 @@ void App::drawTreeNode(const SourceNode& node, Path& path) {
     if (ImGui::BeginPopupContextItem("##menu")) {
         if (!isSelected(path)) select(path);
         // Run after the tree is drawn: these commands change the nodes being walked
-        for (const char* name : {"Cut", "Copy", "Paste", "Paste look", "Duplicate", "Delete node", "Wrap in frame", "Make component", "Hide in the preview", "Lock in the preview"}) {
+        for (const char* name : {"Cut", "Copy", "Paste", "Paste look", "Duplicate", "Delete node", "Wrap in frame", "Make component", "Make style from this node", "Hide in the preview", "Lock in the preview"}) {
             const mkkit::Command* c = m_shell.commands.find(name);
             if (ImGui::MenuItem(m_shell.commands.label(name), m_shell.commands.shortcutOf(name).c_str(), false, c && mkkit::Commands::enabled(*c))) m_treeCommand = name;
         }

@@ -173,6 +173,53 @@ void App::askThemeName(int dialog, ThemeKind kind, const std::string& from) {
     m_renameFrom = from;
 }
 
+namespace {
+
+// A line that says how a node looks, not where it is or what it does (a state's and a transition's too)
+bool isLookLine(const SourceItem& item) {
+    if (!isPropertyItem(item)) return false;
+    const std::vector<std::string> w = words(item.line);
+    for (const char* key : {"fill", "radius", "stroke", "strokeAlign", "dash", "shadow", "innerShadow", "glow", "backdropBlur", "opacity", "color", "textFill", "font", "fontSize", "on", "transition"})
+        if (!w.empty() && w[0] == key) return true;
+    return false;
+}
+
+} // namespace
+
+bool App::canMakeStyle() const {
+    const SourceNode* n = canEditNode() && m_also.empty() ? findNode(m_source, m_selected) : nullptr;
+    return n && n->kind != "use" && std::any_of(n->items.begin(), n->items.end(), isLookLine);
+}
+
+void App::makeStyleFromNode() {
+    if (!canMakeStyle()) return;
+    SourceNode* n = findNode(m_source, m_selected);
+    const std::string base = validThemeName(n->name) ? n->name : n->kind;
+    std::string name = base;
+    const auto taken = [&] { // by the theme, or by a style of this file, which would hide the theme's
+        return themeNameTaken(m_themeEntries, ThemeKind::Style, name) ||
+               std::any_of(m_doc.styles.begin(), m_doc.styles.end(), [&](const Style& s) { return s.name == name; });
+    };
+    for (int i = 2; taken(); ++i) name = base + std::to_string(i);
+    std::vector<std::string> body, used;
+    std::string value;
+    for (const SourceItem& item : n->items)
+        if (isLookLine(item)) body.push_back(item.line);
+    if (getProperty(*n, "style", value)) used = words(value);
+    snapshot();
+    std::erase_if(n->items, isLookLine);
+    used.push_back(name); // the last one wins, as the node's own lines did
+    std::string line;
+    for (const std::string& s : used) line += (line.empty() ? "" : " ") + s;
+    setProperty(*n, "style", line);
+    if (m_themeText.empty()) m_themeText = uiFormatLine() + "\n";
+    addThemeEntry(m_themeText, ThemeKind::Style, name, "", body);
+    m_text = writeSource(m_source);
+    themeEdited(); // reads the screen again with it
+    m_themeStyle = name;
+    notify(trf("Style %s is in the theme: give it to other nodes under Styles", name.c_str()));
+}
+
 void App::addTheme(ThemeKind kind, const std::string& name) {
     refreshAssets();
     std::string value;

@@ -184,6 +184,7 @@ private:
         std::string key, language, text, was; // key empty: the node's own "content"
         int session = 0;                      // a box of its own each time: ImGui remembers what one of the same name held
     } m_type;
+    bool m_makeStyle = false; // likewise
     bool m_translate = false; // the Properties button was pressed: done after the panel is drawn
     std::vector<std::pair<std::string, std::string>> m_words; // language, what the shown key says there
     std::string m_wordsKey;
@@ -255,6 +256,8 @@ private:
     void askThemeName(int dialog, ThemeKind kind, const std::string& from = {});
     void changeTheme(std::string before);    // one undo step per drag or typed value, then themeEdited
     void addTheme(ThemeKind kind, const std::string& name);
+    bool canMakeStyle() const; // the selected node has lines of its own that say how it looks
+    void makeStyleFromNode();  // they move into a style of theme.ui, which the node then names
     bool renameTheme(ThemeKind kind, const std::string& from, const std::string& to);
     void renamedOnDisk(const ThemeRename& rename, bool done);
     void goTo(const std::string& file, u32 line);
