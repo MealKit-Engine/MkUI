@@ -696,7 +696,7 @@ bool System::coveredAt(ScreenId screen, f32 x, f32 y) const {
     const Screen* of = m->find(screen);
     for (Screen& s : m->screens) {
         if (!of || &s == of || s.nodes.empty() || s.worldTemplate || s.panel || s.closing) continue;
-        if (s.layer < of->layer || (s.layer == of->layer && &s > of)) continue; // behind it: sortByLayer takes the earlier one of a layer first
+        if (s.layer < of->layer || (s.layer == of->layer && &s < of)) continue; // drawn before it
         bool blocks = false;
         if (m->hit(s, m->boardX(s, x), m->boardY(s, y), blocks) >= 0 || blocks) return true;
     }
