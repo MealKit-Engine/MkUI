@@ -263,7 +263,8 @@ bool App::openProject(const std::string& dir) {
     std::error_code ec;
     const std::filesystem::path assets = pathOf(dir) / "assets";
     if (!std::filesystem::is_directory(assets / "ui", ec)) {
-        notify(trf("No assets/ui folder in %s", dir.c_str()), true);
+        if (std::filesystem::is_directory(pathOf(dir), ec)) m_startHere = dir; // a new folder: ask before writing in it
+        else notify(trf("Cannot open %s: %s", dir.c_str(), tr("there is no such folder")), true);
         return false;
     }
     closeChecks();
@@ -372,6 +373,30 @@ void App::addStarterFiles() {
     m_fontCheck = -10.0;
     checkFonts();
     notify(tr("Added the font Pretendard to assets/fonts"));
+}
+
+// A folder without assets/ui (a new or a non-UI project): offer to start screens in it instead of only refusing
+void App::drawStartHereDialog() {
+    const std::string id = std::string(tr("Start screens here?")) + "###starthere";
+    if (!m_startHere.empty() && !ImGui::IsPopupOpen(id.c_str())) ImGui::OpenPopup(id.c_str());
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::Text(tr("This folder has no screens yet: %s"), m_startHere.c_str());
+    ImGui::TextUnformatted(tr("MkUI keeps screens in assets/ui. Make that folder to start."));
+    if (mkkit::actionButton(kIconAdd, tr("Start screens here"), {.primary = true, .iconFont = iconFont})) {
+        const std::string dir = std::exchange(m_startHere, {});
+        std::error_code ec;
+        std::filesystem::create_directories(pathOf(dir) / "assets" / "ui", ec);
+        if (ec) notify(trf("Cannot write %s", "assets/ui"), true);
+        else setPendingProject(dir);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) {
+        m_startHere.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 // Penpot plugin import server for this project. The token is kept per project in the user's MkUI folder so the plugin's install
@@ -701,6 +726,7 @@ void App::frame(double dt) {
     if (!m_project.empty()) keepUnsaved(), noteVisit(), sendEdits();
     drawUnsavedDialog();
     drawNameDialog();
+    drawStartHereDialog();
     drawAssetRename();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
@@ -1171,7 +1197,7 @@ std::vector<std::string> App::otherWarnings() const {
 }
 
 void App::drawStatusBar() {
-    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(otherWarnings().size() + m_focusMap.problems.size() + m_themeErrors.size());
+    int count = (m_sourceError.empty() ? 0 : 1) + static_cast<int>(otherWarnings().size() + m_focusMap.problems.size() + m_themeErrors.size()) + (lacksFonts() && m_screen == kNoScreen ? 1 : 0);
     if (m_screen != kNoScreen) count += static_cast<int>(m_ui->info(m_screen).errors.size());
     mkkit::StatusItem cost;
     if (m_screen != kNoScreen)

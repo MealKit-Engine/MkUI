@@ -429,21 +429,21 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                 }
             std::vector<std::string> w = words(line);
             std::vector<const char*> names;
-            if (key == "button") names = {"Action"};
-            else if (key == "toggle" || key == "textInput") names = {"Field", "Action (optional)"};
-            else if (key == "slider") names = {"Field", "Minimum", "Maximum", "Step", "Action (optional)"};
-            else if (key == "list") names = {"Field"};
-            else if (key == "radio") names = {"Field", "Value (or row)", "Action (optional)"};
-            else if (key == "step") names = {"Field", "Amount", "Minimum", "Maximum", "wrap or empty"};
-            else if (key == "pad") names = {"Field across", "Field down", "Action (optional)"};
-            else if (key == "typeKey") names = {"Types", "With Shift (optional)"};
-            else if (key == "resizes") names = {"Same width group", "Minimum", "Maximum", "Field (optional)"};
-            else if (key == "scroll") names = {"Direction (horizontal or empty)"};
+            if (key == "button") names = {trn("Action")};
+            else if (key == "toggle" || key == "textInput") names = {trn("Field"), trn("Action (optional)")};
+            else if (key == "slider") names = {trn("Field"), trn("Minimum"), trn("Maximum"), trn("Step"), trn("Action (optional)")};
+            else if (key == "list") names = {trn("Field")};
+            else if (key == "radio") names = {trn("Field"), trn("Value (or row)"), trn("Action (optional)")};
+            else if (key == "step") names = {trn("Field"), trn("Amount"), trn("Minimum"), trn("Maximum"), trn("wrap or empty")};
+            else if (key == "pad") names = {trn("Field across"), trn("Field down"), trn("Action (optional)")};
+            else if (key == "typeKey") names = {trn("Types"), trn("With Shift (optional)")};
+            else if (key == "resizes") names = {trn("Same width group"), trn("Minimum"), trn("Maximum"), trn("Field (optional)")};
+            else if (key == "scroll") names = {trn("Direction (horizontal or empty)")};
             if (w.size() < names.size()) w.resize(names.size());
             bool edited = false;
             for (size_t i = 0; i < names.size(); ++i) {
                 ImGui::PushID(static_cast<int>(i));
-                const float full = row(names[i]);
+                const float full = row(tr(names[i]));
                 if (std::strstr(names[i], "Field") && !std::strstr(names[i], "Same")) edited |= fieldInput(names[i], w[i], full);
                 else if (inputLine((std::string("##") + names[i]).c_str(), w[i])) edited = true;
                 ImGui::PopID();
@@ -1439,7 +1439,11 @@ void App::drawProblems() {
         for (const std::string& e : m_ui->info(m_screen).errors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     for (const std::string& e : m_themeErrors) ImGui::TextColored(mkkit::danger(), "%s", e.c_str());
     for (const std::string& p : m_focusMap.problems) ImGui::TextColored(mkkit::warning(), "%s", p.c_str());
-    for (const std::string& w : otherWarnings()) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
+    bool noFont = m_screen == kNoScreen; // with a screen open, only when it has text the runtime couldn't draw
+    for (const std::string& w : otherWarnings())
+        if (lacksFonts() && w.rfind("UI: no fonts in ", 0) == 0) noFont = true; // said below, in the user's language
+        else ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
+    if (lacksFonts() && noFont) ImGui::TextColored(mkkit::warning(), "%s", tr("This project has no font, so text doesn't show"));
     if (lacksFonts() && mkkit::actionButton(kIconAdd, tr("Add a starter font and theme"), {.iconFont = iconFont})) addStarterFiles();
     if (!m_actions.empty()) {
         ImGui::Separator();
