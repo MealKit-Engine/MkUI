@@ -688,6 +688,27 @@ void App::drawPreviewBar() {
     ImGui::EndGroup();
 }
 
+const char* App::editedState() const {
+    static constexpr const char* kWords[] = {nullptr, "hover", "pressed", "focus", "disabled", "checked", "show", "hide", "dragged", "drop"};
+    if (m_interact || !m_also.empty() || m_state == State::Normal || stateNode() != m_stateNode) return nullptr;
+    if (m_state == State::Invalid) return "invalid";
+    return static_cast<size_t>(m_state) < std::size(kWords) ? kWords[static_cast<size_t>(m_state)] : nullptr;
+}
+
+const char* App::editedStateName() const {
+    switch (m_state) {
+    case State::Hover: return trn("Hover");
+    case State::Pressed: return trn("Pressed");
+    case State::Focus: return trn("Focus");
+    case State::Disabled: return trn("Disabled");
+    case State::Checked: return trn("On");
+    case State::Dragged: return trn("Dragged");
+    case State::Drop: return trn("Drop");
+    case State::Invalid: return trn("Invalid");
+    default: return trn("Normal");
+    }
+}
+
 void App::drawStates() {
     struct Choice {
         State state;

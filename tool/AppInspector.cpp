@@ -157,6 +157,104 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         if (trim(w[0]).empty()) unset(key);
         else set(key, out);
     };
+    // How the looks blend from one state to another: the node's "transition <seconds> [easing]" line, not those of one property
+    const auto transitionRow = [&] {
+        SourceItem* line = nullptr;
+        float seconds = 0.0f;
+        for (SourceItem& item : node.items)
+            if (const std::vector<std::string> w = words(item.line); item.child < 0 && w.size() >= 2 && w[0] == "transition" && isNumber(w[1], seconds)) line = &item;
+        std::vector<std::string> w = line ? words(line->line) : std::vector<std::string>{"transition", "0"};
+        seconds = line ? static_cast<float>(std::atof(w[1].c_str())) : 0.0f;
+        const std::string ease = w.size() > 2 && w[2] != "delay" ? w[2] : "linear";
+        const auto write = [&](float s, const std::string& e) {
+            std::string out = "transition " + num(s) + (e == "linear" ? "" : " " + e);
+            for (size_t i = 2; i + 1 < w.size(); ++i)
+                if (w[i] == "delay") out += " delay " + w[i + 1];
+            if (line) {
+                if (s <= 0.0f) {
+                    node.items.erase(node.items.begin() + (line - node.items.data()));
+                    line = nullptr;
+                } else line->line = out;
+            } else if (s > 0.0f) {
+                size_t at = 0;
+                for (size_t i = 0; i < node.items.size(); ++i)
+                    if (isPropertyItem(node.items[i])) at = i + 1;
+                node.items.insert(node.items.begin() + static_cast<std::ptrdiff_t>(at), SourceItem{out, -1});
+            }
+            changed = true;
+        };
+        const float full = form::label(tr("Transition"), tr("How long a change of state takes to blend, and how it eases. 0: at once"));
+        ImGui::SetNextItemWidth(full * 0.4f);
+        float t = seconds;
+        if (ImGui::DragFloat("##transition", &t, 0.01f, 0.0f, 10.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp)) write(t, ease);
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::SetNextItemWidth(full * 0.6f - ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::BeginDisabled(seconds <= 0.0f);
+        if (ImGui::BeginCombo("##ease", ease.c_str())) {
+            for (int i = 0; i < static_cast<int>(Ease::Named); ++i) {
+                const std::string name = easeName(static_cast<Ease>(i));
+                if (ImGui::Selectable(name.c_str(), name == ease)) write(seconds, name);
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+    };
+
+    // ---- A state tab of the preview is on: these rows edit that state's "on" lines, shown over the normal look
+    if (const char* state = style ? nullptr : editedState()) {
+        form::section(trf("%s look", tr(editedStateName())).c_str());
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", tr("Only what differs from Normal is written. The x takes a difference away"));
+        ImGui::PopTextWrapPos();
+        if (mkkit::actionButton(kIconBack, tr("Back to Normal"), {.iconFont = iconFont})) m_state = State::Normal;
+        const auto row = [&](const char* name, const char* property, const char* fallback, const auto& edit) {
+            const std::string key = std::string("on ") + state + " " + property;
+            std::string now, own;
+            const bool has = get(node, key.c_str(), now);
+            if (!has && !get(node, property, now)) now = fallback;
+            const bool removable = getProperty(node, key, own);
+            ImGui::PushID(property);
+            const float full = form::label(has ? (std::string("\xE2\x97\x8F ") + name).c_str() : name, has ? tr("Set for this state") : tr("Same as Normal"));
+            const float button = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+            if (!has) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::SetNextItemWidth(full - button);
+            edit(key, now, full - button);
+            if (!has) ImGui::PopStyleColor();
+            if (removable) {
+                ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+                if (iconButton(kIconCancel, tr("Use the Normal value"))) unset(key.c_str());
+            }
+            ImGui::PopID();
+        };
+        const auto color = [&](const std::string& key, std::string& now, float) {
+            if (words(now).size() > 1) { // a gradient: as the line has it
+                if (inputLine("##v", now) && !trim(now).empty()) set(key.c_str(), now);
+            } else if (colorValue("##v", now)) set(key.c_str(), now);
+        };
+        const auto amount = [&](float speed, float lo, float hi, const char* format) {
+            return [&, speed, lo, hi, format](const std::string& key, std::string& now, float) {
+                float v = static_cast<float>(std::atof(now.c_str()));
+                if (ImGui::DragFloat("##v", &v, speed, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) set(key.c_str(), num(v));
+            };
+        };
+        const auto line = [&](const std::string& key, std::string& now, float) {
+            if (inputLine("##v", now) && !trim(now).empty()) set(key.c_str(), now);
+        };
+        if (node.kind == "text") row(tr("Text color"), "color", "#FFFFFF", color);
+        else row(tr("Fill"), "fill", "#FFFFFF00", color);
+        if (node.kind == "frame") row(tr("Stroke"), "stroke", "0 #FFFFFF", line);
+        if (node.kind != "text") row(tr("Corner radius"), "radius", "0", amount(0.5f, 0.0f, 10000.0f, "%.0f"));
+        row(tr("Opacity"), "opacity", "1", amount(0.01f, 0.0f, 1.0f, "%.2f"));
+        row(tr("Shadow"), "shadow", "0 0 0 0 #00000000", line);
+        row(tr("Zoom"), "zoom", "1", amount(0.005f, 0.0f, 10.0f, "%.2f"));
+        if (node.kind == "image") {
+            row(tr("Tint"), "tint", "#FFFFFF", color);
+            row(tr("Brightness"), "brightness", "0", amount(0.01f, -1.0f, 1.0f, "%.2f"));
+        }
+        transitionRow();
+        return changed;
+    }
+
     NodeBox drawn{};
     const bool hasBox = !style && selectedBox(drawn);
     std::string parentLayout;
@@ -479,6 +577,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         }
         if (node.kind == "frame" || node.kind == "image") number(tr("Corner radius"), "radius", 0.0f, 0.5f, 0.0f, 10000.0f, "%.0f");
         number(tr("Opacity"), "opacity", 1.0f, 0.01f, 0.0f, 1.0f, "%.2f");
+        if (others.empty()) transitionRow();
         if (node.kind == "frame" || node.kind == "image") {
             number(tr("Sweep"), "sweep", 1.0f, 0.005f, 0.0f, 1.0f, "%.2f");
             ImGui::SetItemTooltip("%s", tr("How much of the shape or picture is drawn, clockwise from the top (cooldown rings). \"sweepField <field>\" takes it from the view model"));

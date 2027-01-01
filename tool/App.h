@@ -394,6 +394,8 @@ private:
     // pasted: the copied blocks; a copy of the selected node goes beside it, and nothing lands exactly on another node
     void insertNodes(std::vector<SourceNode> nodes, const Path* parent, const float* pos, const std::vector<SourceItem>* pasted = nullptr);
     void dropNode(SourceNode node, float lx, float ly); // library item dropped on the preview at board point lx, ly
+    const char* editedState() const;     // "hover", "pressed" ... while Properties edits that state's lines; nullptr: the normal look
+    const char* editedStateName() const; // as the preview's tab says it
     // true if it changed node. style: node stands for this theme style (no place, text or behaviour of its own)
     bool drawInspector(SourceNode& node, const ThemeEntry* style = nullptr);
     void spreadEdits(const SourceNode& was); // what drawInspector just changed on the first node, on the other selected ones
