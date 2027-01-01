@@ -339,6 +339,9 @@ public:
     const std::vector<SoundCue>& sounds() const;
     bool wantsMouse() const;
     bool wantsFinger(u32 id) const; // one of FrameInput::fingers is on a widget: the game leaves it alone
+    // A widget or a filled panel of a screen in front of this one is at that pixel (on-screen controls that the game reads by itself: a menu over
+    // them takes the finger). As of the last update
+    bool coveredAt(ScreenId screen, f32 x, f32 y) const;
     bool wantsKeyboard() const;
     bool wantsKeyboard(u32 player) const; // several players: this one moves the focus of a screen, the others play on
     // A screen would use this player's confirm, even before it shows a focus (a dialogue line): the game leaves the key that
