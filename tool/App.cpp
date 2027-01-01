@@ -188,6 +188,11 @@ bool App::init(SDL_Renderer* renderer, const std::string& projectDir, const std:
     m_renderer = renderer;
     m_remember = !userDir.empty();
     m_userDir = userDir;
+    if (std::string folded; !userDir.empty() && readText(pathOf(userDir) / "folded.txt", folded)) {
+        std::istringstream in(folded);
+        for (std::string line; std::getline(in, line);)
+            if (!trim(line).empty()) m_folded.push_back(trim(line));
+    }
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
     m_picker.iconFont = iconFont;
@@ -663,7 +668,6 @@ void App::layoutDocks(unsigned dockspace) {
     ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.32f, nullptr, &center);
     ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.2f, nullptr, &center);
     ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.6f, nullptr, &left);
-    ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.55f, nullptr, &right);
     ImGui::DockBuilderDockWindow("###Files", left);
     ImGui::DockBuilderDockWindow("###Library", left);
     ImGui::DockBuilderDockWindow("###History", left);
@@ -671,7 +675,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Properties", right);
     ImGui::DockBuilderDockWindow("###Values", right);
     ImGui::DockBuilderDockWindow("###Theme", right);
-    ImGui::DockBuilderDockWindow("###Source", rightBottom);
+    ImGui::DockBuilderDockWindow("###Source", right); // a tab: Properties has the whole height
     ImGui::DockBuilderDockWindow("###Problems", bottom);
     ImGui::DockBuilderDockWindow("###Timeline", bottom);
     ImGui::DockBuilderDockWindow("###Machines", bottom);

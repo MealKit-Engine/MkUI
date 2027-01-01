@@ -234,6 +234,7 @@ void App::renamedOnDisk(const ThemeRename& rename, bool done) {
 // ---------------------------------------------------------------- Panel
 
 bool App::colorValue(const char* id, std::string& value) {
+    if (ImGui::GetCurrentWindow()->SkipItems) return false; // a folded or filtered row
     bool changed = false;
     ImGui::PushID(id);
     const float button = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemInnerSpacing.x;

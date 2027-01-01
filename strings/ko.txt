@@ -852,3 +852,4 @@ Add = 넣기
 Puts the value into the text: it shows what the game has there = 글에 값을 넣어요. 게임이 가진 값이 그 자리에 보여요
 Color from = 색 값
 A color field that tints the node = 이 노드에 색을 입히는 색 필드예요
+Find a setting = 설정 찾기
