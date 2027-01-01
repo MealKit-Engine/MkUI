@@ -5,7 +5,11 @@
 # Korean follows engine docs/TOOL_DESIGN.md section 4: short, plain words, sentences in 해요체, buttons and menu items a verb noun
 
 Outside the RGB range: shown with less chroma = RGB 범위 밖: 채도를 낮춰 표시해요
-No assets/ui folder in %s = %s에 assets/ui 폴더가 없어요
+there is no such folder = 그런 폴더가 없어요
+Start screens here? = 여기에서 화면을 만들까요?
+This folder has no screens yet: %s = 이 폴더에는 아직 화면이 없어요: %s
+MkUI keeps screens in assets/ui. Make that folder to start. = MkUI는 화면을 assets/ui에 저장해요. 이 폴더를 만들면 시작할 수 있어요.
+Start screens here = 여기에서 시작하기
 Cannot read %s = %s 파일을 읽을 수 없어요
 Cannot write %s = %s 파일을 쓸 수 없어요
 Saved %s = %s 파일을 저장했어요
@@ -881,3 +885,14 @@ Main menu = 메인 메뉴
 HUD (health and score) = HUD(체력과 점수)
 Settings = 설정
 This project has no screens yet = 이 프로젝트에는 아직 화면이 없어요
+Use English letters, digits, _ - and . only = 영문자, 숫자, _ - .만 쓸 수 있어요
+Use English letters, digits, _ and - only = 영문자, 숫자, _, -만 쓸 수 있어요
+This project has no font, so text doesn't show = 이 프로젝트에는 글꼴이 없어서 글자가 보이지 않아요
+Step = 간격
+Value (or row) = 값(또는 행)
+wrap or empty = 넘치면 되돌기(wrap) 또는 비움
+Field across = 가로 필드
+Field down = 세로 필드
+Types = 입력할 글자
+With Shift (optional) = Shift와 함께(선택)
+Direction (horizontal or empty) = 방향(horizontal 또는 비움)

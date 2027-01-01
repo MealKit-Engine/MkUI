@@ -210,6 +210,7 @@ bool App::newScreen(const std::string& name) {
         notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
+    if (lacksFonts()) addStarterFiles(); // or the labels of a new menu are blank until the warning is found
     const std::vector<Start> all = starts();
     std::string lines = all[static_cast<size_t>(std::clamp(m_startAs, 0, static_cast<int>(all.size()) - 1))].text;
     for (size_t at = 0; (at = lines.find("$S", at)) != std::string::npos;) lines.replace(at, 2, name);
@@ -340,6 +341,8 @@ void App::drawNameDialog() {
     } else if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText("##name", m_nameInput, sizeof m_nameInput, ImGuiInputTextFlags_EnterReturnsTrue);
     bool ok = kind >= 4 ? validThemeName(m_nameInput) : validName(m_nameInput);
+    // a Korean name or a space only greyed Create out, with no word why
+    if (!ok && m_nameInput[0]) ImGui::TextColored(mkkit::warning(), "%s", tr(kind >= 4 ? "Use English letters, digits, _ - and . only" : "Use English letters, digits, _ and - only"));
     if (kind >= 4 && ok && themeNameTaken(m_themeEntries, m_nameKind, m_nameInput)) {
         ok = false;
         if (kind == 4 || m_renameFrom != m_nameInput) ImGui::TextColored(mkkit::warning(), "%s", tr("The theme has this name already"));
