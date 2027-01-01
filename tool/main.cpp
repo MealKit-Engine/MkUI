@@ -17,6 +17,7 @@
 #include "Checks.h"
 #include "FileWork.h"
 
+#include <cstdio>
 #include <mkcontract/References.h>
 #include <mkkit/SdlApp.h>
 
@@ -32,7 +33,68 @@ namespace {
 
 } // namespace
 
+namespace {
+
+// --help. Windows: these are programs without a console, and SDL_Log reaches the one they were started from
+const char* const kHelp = R"HELP(Usage: MkUI [options]
+
+Window:
+  --project <folder>      open this MealKit project
+  --file <ui/menu.ui>     open that screen;  --select <node>
+  --zoom <factor>, --resolution <n>, --show Values, --values <set>, --follow, --game-lang <language>
+  --lang <code>           language of this run (en, ko, ...)
+  --theme <name>          dark, light, contrast or system
+  --ui-scale <percent>    size of text and controls;  --text-size <percent>
+  --size <w>x<h>          window size
+  --command <name>        run a command once the window is up (may repeat)
+  --palette <text>        open the command palette with this text
+  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --click <x>,<y>, --press <key>   with --frames: input for screen checks
+  --version               print the version
+  --help, -h              print this
+  --drive <script>        screen checks: play the input of a script
+
+Without a window, in every tool:
+  --uses <asset> --project <folder>                 where the project names it
+  --rename-asset <asset> --to <new path> --project <folder> [--dry-run] [--anyway]
+  --undo-rename --project <folder> [--dry-run]      takes the last rename back
+
+Without a window:
+  --write <ui/menu.ui> --from <text file> --project <folder> [--base <text file>] [--dry-run]
+                          the whole new text of a file, checked first
+  --undo-write <ui/menu.ui> --project <folder> [--dry-run]
+  --check-files --project <folder>    the same check of every file, writing nothing
+  --check-file <ui/menu.ui> --project <folder>
+  --find <text> [--replace <text>] [--match-case] [--whole-word] [--property <name>] [--dry-run]
+       --project <folder> [--file <ui/menu.ui>]
+  --diff <old.ui> <new.ui>
+  --merge <base> <ours> <theirs>      writes ours (git merge driver)
+  --ui-test [<name>] --project <folder>               the click tests in art/ui/tests
+  --focus-check | --theme-check --project <folder>
+  --convert [--dry-run] --project <folder>
+  --take [<set>] --project <folder> [--file <ui/menu.ui>] [--game-lang <language>]
+  --take-backdrop [<set>] --project <folder> --file <ui/menu.ui>
+  --layout-check, --text-check, --image-check [--approve] [--out <folder>]
+       --project <folder> [--file <ui/menu.ui>]
+)HELP";
+
+bool printedHelp(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") != 0 && std::strcmp(argv[i], "-h") != 0) continue;
+#ifdef _WIN32
+        SDL_Log("%s", kHelp);
+#else
+        std::fputs(kHelp, stdout);
+#endif
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    if (printedHelp(argc, argv)) return 0;
     if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, file, show, values, take, gameLang;
     bool follow = false, taking = false, backdrop = false, focusCheck = false, themeCheck = false, convert = false;
