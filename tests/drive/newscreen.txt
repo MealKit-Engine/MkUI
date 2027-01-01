@@ -8,3 +8,41 @@ expect file ui/pause.ui
 expect no problems
 expect disk ui/pause.ui end
 expect saved
+template menu
+command New screen...
+wait 5
+type menu_screen
+key Enter
+wait 10
+expect file ui/menu_screen.ui
+expect text firstFocus play
+expect text button menu_screen.play
+expect no problems
+expect saved
+template hud
+command New screen...
+wait 5
+type hud_screen
+key Enter
+wait 10
+expect file ui/hud_screen.ui
+expect no problems
+expect saved
+template settings
+command New screen...
+wait 5
+type settings_screen
+key Enter
+wait 10
+expect file ui/settings_screen.ui
+expect no problems
+expect saved
+template list
+command New screen...
+wait 5
+type list_screen
+key Enter
+wait 10
+expect file ui/list_screen.ui
+expect no problems
+expect saved

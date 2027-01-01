@@ -3,7 +3,7 @@
 //
 //   open ui/menu.ui             select play title         command Duplicate         panel Find
 //   key Ctrl+Shift+V            type Hello                click play                click 960 540 (board units)
-//   doubleclick title
+//   doubleclick title           template menu (what "New screen..." starts from)
 //   drag play 40 0              interact on|off           wait 10 (frames)          copy <rest of the line> (\n: a new line)
 //   write ui/menu.ui from ui/other.ui                     another program saves the file     capture out.png
 //   expect file ui/menu.ui      expect selected play      expect selected none      expect saved      expect unsaved
@@ -92,7 +92,9 @@ std::string App::driveStep(const std::string& line) {
     };
     const size_t n = w.size();
     if (w[0] == "open" && n == 2) requestFile(w[1]);
-    else if (w[0] == "select" && n >= 2) {
+    else if (w[0] == "template" && n == 2) {
+        if (!startNewScreenAs(w[1])) return "there is no template " + w[1];
+    } else if (w[0] == "select" && n >= 2) {
         clearSelection();
         for (size_t i = 1; i < n; ++i) {
             const auto find = [&](const auto& self, const SourceNode& node, Path path) -> bool {

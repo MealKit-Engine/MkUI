@@ -826,7 +826,13 @@ void App::drawPreview(double dt) {
     drawTabs();
     drawPreviewBar();
     if (m_screen == kNoScreen) {
-        mkkit::emptyState(tr("Pick a .ui file on the left"));
+        if (m_files.empty() && m_moduleFiles.empty()) {
+            mkkit::emptyState(tr("This project has no screens yet"));
+            const char* label = tr("New screen");
+            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(label).x - 60.0f * ImGui::GetStyle().FontScaleDpi) * 0.5f);
+            ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.5f + ImGui::GetFrameHeightWithSpacing() * 1.5f);
+            if (mkkit::actionButton(kIconAdd, label, {.primary = true, .iconFont = iconFont})) m_nameDialog = 1;
+        } else mkkit::emptyState(tr("Pick a .ui file on the left"));
         ImGui::End();
         return;
     }

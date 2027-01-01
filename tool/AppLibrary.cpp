@@ -24,6 +24,54 @@ bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme) {
 
 namespace {
 
+// What a new screen can start as. Plain colors, like the Library's widgets, so any theme takes them. $S stands for the screen's name
+struct Start {
+    const char* id;    // as --drive names it
+    const char* label; // trn text
+    std::string text;  // the board's lines
+};
+
+std::string indented(const std::string& lines, int by) {
+    std::string out, line;
+    for (std::istringstream in(lines); std::getline(in, line);) out += std::string(static_cast<size_t>(by), ' ') + line + "\n";
+    return out;
+}
+
+std::string button(const char* name, const char* label) {
+    return std::string("frame ") + name + "\n  size 360 72\n  layout row\n  justify center\n  align center\n  fill #3B6FE0\n  radius 10\n  button $S." + name +
+           "\n  on hover fill #5585F0\n  on pressed fill #2C58B8\n  on focus stroke 3 #FFFFFF\n  text " + name + "Label\n    content " + label + "\n    fontSize 28\n    color #FFFFFF\n  end\nend\n";
+}
+
+std::string heading(const char* words) {
+    return std::string("text heading\n  size hug hug\n  content ") + words + "\n  fontSize 56\n  color #FFFFFF\nend\n";
+}
+
+// A column in the middle of the screen
+std::string column(const char* name, int w, int h, const std::string& inside) {
+    return std::string("frame ") + name + "\n  pos " + std::to_string((1920 - w) / 2) + " " + std::to_string((1080 - h) / 2) + "\n  size " + std::to_string(w) + " " + std::to_string(h) +
+           "\n  constraints center center\n  layout column\n  align center\n  justify center\n  gap 20\n" + indented(inside, 2) + "end\n";
+}
+
+std::vector<Start> starts() {
+    const std::string menu = "fill #10141CFF\nnavigation\nfirstFocus play\n" +
+                             column("menu", 480, 560, heading("Game title") + button("play", "Play") + button("settings", "Settings") + button("quit", "Quit"));
+    const std::string hud =
+        "safeArea\nframe healthBar\n  pos 48 48\n  size 420 28\n  radius 14\n  fill #FFFFFF26\n  clip\n  frame healthFill\n    size fill fill\n    widthRatio health\n    radius 14\n    fill #4CC38A\n  end\nend\n"
+        "text score\n  pos 1572 48\n  size 300 48\n  constraints right top\n  content {score}\n  fontSize 40\n  textAlign right\n  color #FFFFFF\nend\n";
+    const std::string slider = "frame volume\n  size 360 28\n  radius 14\n  fill #FFFFFF26\n  slider volume 0 1 0.05\n  label Volume\n  on focus stroke 3 #FFFFFF\n"
+                               "  frame volumeFill\n    size fill fill\n    widthRatio volume\n    radius 14\n    fill #3B6FE0\n  end\n  frame volumeThumb\n    size 28 28\n    radius 14\n    fill #FFFFFF\n    thumb\n  end\nend\n";
+    const std::string settings = "fill #10141CFF\nnavigation\nfirstFocus volume\nback $S.back\n" +
+                                 column("settings", 520, 480, heading("Settings") + "text volumeName\n  size hug hug\n  content Volume\n  fontSize 26\n  color #FFFFFF\nend\n" + slider + button("back", "Back"));
+    const std::string list = "fill #10141CFF\nnavigation\nback $S.back\n" +
+                             column("page", 640, 800, heading("Items") +
+                                    "frame scrollArea\n  size 640 560\n  scroll\n  frame rows\n    size fill hug\n    layout column\n    gap 8\n    list items\n"
+                                    "    frame row\n      size fill 64\n      layout row\n      align center\n      padding 0 20\n      radius 8\n      fill #FFFFFF14\n      button $S.pick\n      on hover fill #FFFFFF26\n      on focus stroke 3 #FFFFFF\n"
+                                    "      text rowName\n        content {name}\n        fontSize 26\n        color #FFFFFF\n      end\n    end\n  end\nend\n" +
+                                    button("back", "Back"));
+    return {{"blank", trn("Blank"), ""}, {"menu", trn("Main menu"), menu}, {"hud", trn("HUD (health and score)"), hud},
+            {"settings", trn("Settings"), settings}, {"list", trn("List"), list}};
+}
+
 bool validName(const std::string& s) {
     if (s.empty() || s.size() > 48) return false;
     for (char c : s)
@@ -162,7 +210,10 @@ bool App::newScreen(const std::string& name) {
         notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
-    if (!mkcontract::writeFile(mkcontract::utf8Of(file), "# MkUI screen: " + name + "\n" + uiFormatLine() + "\nboard " + name + " 1920 1080\nend\n")) {
+    const std::vector<Start> all = starts();
+    std::string lines = all[static_cast<size_t>(std::clamp(m_startAs, 0, static_cast<int>(all.size()) - 1))].text;
+    for (size_t at = 0; (at = lines.find("$S", at)) != std::string::npos;) lines.replace(at, 2, name);
+    if (!mkcontract::writeFile(mkcontract::utf8Of(file), "# MkUI screen: " + name + "\n" + uiFormatLine() + "\nboard " + name + " 1920 1080\n" + indented(lines, 2) + "end\n")) {
         notify(trf("Cannot write %s", asset.c_str()), true);
         return false;
     }
@@ -253,6 +304,13 @@ void App::drawLibrary() {
     ImGui::End();
 }
 
+bool App::startNewScreenAs(const std::string& id) {
+    const std::vector<Start> all = starts();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (id == all[i].id) return m_startAs = static_cast<int>(i), true;
+    return false;
+}
+
 void App::drawNameDialog() {
     if (m_nameDialog) {
         ImGui::OpenPopup("###name");
@@ -269,7 +327,17 @@ void App::drawNameDialog() {
                            : kind == 4 ? tr("Name in the theme (letters, digits, _ - and .)")
                            : kind == 5 ? tr("The new name is written in the theme and in every screen that uses it, and those files are saved")
                                        : tr("A situation this screen is seen in, like tagger or paused: starts as a copy of the values shown now"));
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (kind == 1) {
+        const std::vector<Start> all = starts();
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(1); // the name, not this
+        ImGui::TextUnformatted(tr("Start from"));
+        ImGui::SameLine();
+        if (ImGui::BeginCombo("##start", tr(all[static_cast<size_t>(m_startAs)].label))) {
+            for (size_t i = 0; i < all.size(); ++i)
+                if (ImGui::Selectable(tr(all[i].label), static_cast<int>(i) == m_startAs)) m_startAs = static_cast<int>(i);
+            ImGui::EndCombo();
+        }
+    } else if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText("##name", m_nameInput, sizeof m_nameInput, ImGuiInputTextFlags_EnterReturnsTrue);
     bool ok = kind >= 4 ? validThemeName(m_nameInput) : validName(m_nameInput);
     if (kind >= 4 && ok && themeNameTaken(m_themeEntries, m_nameKind, m_nameInput)) {

@@ -416,6 +416,8 @@ private:
     void spreadEdits(const SourceNode& was); // what drawInspector just changed on the first node, on the other selected ones
     bool makeComponent(const std::string& name);
     bool newScreen(const std::string& name);
+    bool startNewScreenAs(const std::string& id); // what the next one starts as: blank, menu, hud, settings, list
+    int m_startAs = 0;
     void drawTreeNode(const SourceNode& node, Path& path);
     void drawProperties();
     void drawText();
