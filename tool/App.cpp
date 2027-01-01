@@ -795,7 +795,7 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .enabled = [this, what] { return canEditNode() && movableCount() >= (what >= 6 ? 3 : 1); },
                               .run = [this, what] { arrange(what); }, .section = trn("Edit")};
     };
-    m_shell.help.page = "manual/ui.html";
+    m_shell.help.page = "manual/mkui.html";
     m_shell.help.about = std::string("MkUI ") + MKUI_VERSION;
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open project folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
