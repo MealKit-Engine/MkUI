@@ -371,7 +371,11 @@ files the game reads as they are.
   locks are kept in `<project>/art/ui/guides.txt`, which isn't shipped.
 - **Tests** records clicks: press the round button, use the screen in the preview, and what was pressed and the actions it sent are a test in
   `<project>/art/ui/tests/<name>.uitest` (`mkui/UiTest.h` describes the lines). They run here, with `--ui-test`, and in code with `mkui::runUiTest`.
-- **Several nodes**: Shift or Ctrl + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
+- **Picking**: a click takes a button, slider, component or bar as a whole. A double click goes one level into it (on its label:
+  typing), Ctrl + click takes the innermost node. A node a layout places can be dragged: a line shows where it goes, in the same
+  layout or another one (in a frame without a layout it lands where it is let go). The arrow keys move the selection by 1 (Shift: 10);
+  in a layout they change its place in the order.
+- **Several nodes**: Shift + click, or drag a rectangle from an empty place. Dragging moves them together, and a value set
   in Properties goes to all of them (rows they differ in are marked `*`; of a position or size only the number that changed). The
   buttons at the top of Properties align them and make their gaps equal; one node alone aligns to its parent.
 - **Several screens** stay open as tabs above the preview, each with its own unsaved edits, undo steps and selection; going to another screen asks

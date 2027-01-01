@@ -191,6 +191,8 @@ inline std::vector<std::string> words(const std::string& s) {
 
 // The picture of a widget in the Library and of a node in the Tree (AppIcons.cpp)
 enum class WidgetIcon : u8 { Board, Frame, Shape, Component, Column, Row, Grid, Text, Dialogue, Image, Button, Toggle, Slider, Progress, Input, List, Ring, Portrait, Slots, Tooltip, Key, Scroll, Tabs, DropDown, Dialog, Stepper, Radial, Color, Menu, Pages, Keyboard, Radio, Particles };
+// A node new ones may go into: the board, or a frame with a layout that isn't itself a widget (tool/AppLibrary.cpp)
+bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme);
 void drawWidgetIcon(ImDrawList* list, WidgetIcon icon, ImVec2 at, float side); // in the text color, dimmed when disabled
 WidgetIcon iconOf(const SourceNode& node, const Document& doc, const Theme& theme);
 std::string iconRoom(); // spaces in front of a row's name, where its picture goes

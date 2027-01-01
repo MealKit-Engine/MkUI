@@ -431,6 +431,19 @@ private:
     void setPlaced(SourceNode& node, const char* key, const std::string& value); // into that line, else the node's own
     void uploadAtlases();
     int pickNode(float x, float y) const; // Document node under a logical point, -1 if none
+    // Picking on the preview (tool/AppPreview.cpp): a click takes the widget as a whole, a double click or Ctrl goes into it
+    bool isWholeWidget(const Path& path) const; // a button, a slider, a component, a bar: one thing to who picks it
+    Path pickedPath(const Path& hit) const;     // what a click on that node selects now
+    // A drag of nodes a layout places: where they would go when let go (at: before the child that is number at now)
+    struct Reorder {
+        bool valid = false, free = false;
+        Path parent;
+        u32 at = 0;
+        float pos[2] = {}, grab[2] = {}; // free: where the node goes; grab: from its corner to the pointer
+        float line[4] = {};              // the insertion line (free: the box), board units
+    } m_reorder;
+    void findDrop(float lx, float ly);
+    void dropReorder();
     bool selectedBox(NodeBox& out) const;  // drawn box of the selected source node (the first one: list rows repeat)
     void startDrag(int kind, int handle, float mx, float my);
     void applyDrag(float dx, float dy, bool grid, float reach); // logical units since the drag started; reach: of the guides, 0 none
@@ -650,7 +663,7 @@ private:
     State m_state = State::Normal; // the state m_stateNode is shown in
     int m_stateNode = -1;          // index in m_doc.nodes
     float m_zoom = 1.0f, m_panX = 0.0f, m_panY = 0.0f; // 1 = the resolution fits the panel; pan in panel pixels
-    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan, 4 select what is inside a rectangle
+    int m_drag = 0;          // 0 none, 1 move, 2 resize, 3 pan, 4 select what is inside a rectangle, 5 reorder in a layout
     struct DragItem {
         Path path;
         float x, y; // its position when the drag began

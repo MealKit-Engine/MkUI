@@ -4,8 +4,8 @@
 #include <mkcontract/Files.h>
 
 namespace mkui::tool {
-namespace {
 
+namespace detail {
 // Where a new node may go inside: the board, or a frame with a layout that isn't itself a widget (a button, a toggle row, a text
 // box). Anything else gets the node beside it, so Button twice gives two buttons, not a button in a button
 bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme) {
@@ -20,6 +20,9 @@ bool isContainer(const SourceNode& n, const Document& doc, const Theme& theme) {
             if (get(c, w, v)) return false;
     return true;
 }
+} // namespace detail
+
+namespace {
 
 bool validName(const std::string& s) {
     if (s.empty() || s.size() > 48) return false;
