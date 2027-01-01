@@ -312,7 +312,7 @@ std::string App::fontList() const {
     for (const auto& f : std::filesystem::directory_iterator(m_host.assets / "fonts", ec)) {
         const std::string extension = utf8Of(f.path().extension());
         if (extension != ".ttf" && extension != ".otf") continue;
-        const auto time = f.last_write_time(ec).time_since_epoch().count();
+        const auto time = static_cast<long long>(f.last_write_time(ec).time_since_epoch().count()); // 128 bits with libc++
         found.push_back(utf8Of(f.path().filename()) + " " + std::to_string(time) + " " + std::to_string(f.file_size(ec)));
     }
     std::sort(found.begin(), found.end());
