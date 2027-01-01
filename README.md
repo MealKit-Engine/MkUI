@@ -1,6 +1,6 @@
 # MkUI
 
-Game screen UI runtime, part of the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family. Free, MIT.
+Game screen UI runtime, part of the [MealKit Engine](https://github.com/MealKit-Engine/MealKit) tool family. Free, MIT.
 
 > **Beta (v0.x).** APIs and the `.ui` format may change between versions. Feedback and bug reports are welcome.
 
