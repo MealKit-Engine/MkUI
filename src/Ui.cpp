@@ -692,6 +692,16 @@ bool System::wantsMouse() const { return m->wantsMouse; }
 bool System::wantsFinger(u32 id) const {
     return std::any_of(m->fingers.begin(), m->fingers.end(), [&](const Impl::Finger& f) { return f.id == id && f.on; });
 }
+bool System::coveredAt(ScreenId screen, f32 x, f32 y) const {
+    const Screen* of = m->find(screen);
+    for (Screen& s : m->screens) {
+        if (!of || &s == of || s.nodes.empty() || s.worldTemplate || s.panel || s.closing) continue;
+        if (s.layer < of->layer || (s.layer == of->layer && &s > of)) continue; // behind it: sortByLayer takes the earlier one of a layer first
+        bool blocks = false;
+        if (m->hit(s, m->boardX(s, x), m->boardY(s, y), blocks) >= 0 || blocks) return true;
+    }
+    return false;
+}
 bool System::wantsKeyboard() const { return m->wantsKeyboard; }
 bool System::takesConfirm(u32 player) const { return player < 32 && (m->confirmOf & (1u << player)) != 0; }
 bool System::wantsKeyboard(u32 player) const { return player < 32 && (m->keyboardOf & (1u << player)) != 0; }
