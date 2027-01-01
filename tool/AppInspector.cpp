@@ -748,11 +748,36 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     if (!style && !placedByLayout && node.kind != "board") {
         do {
         // Anchor: 3x3 grid (which edge or center it stays attached to), with stretch/scale per axis beside it
+        // With Alt the node also goes to that spot of its parent (stretch: fills it)
+        const auto place = [&] {
+            if (!hasBox || m_selected.empty()) return;
+            const Path up(m_selected.begin(), m_selected.end() - 1);
+            const SourceNode* parent = findNode(m_source, up);
+            NodeBox around{};
+            if (!parent || !boxOf(up, around)) return;
+            float room[2] = {around.w, around.h};
+            if (const std::vector<float> args = up.empty() ? numbers(parent->args) : std::vector<float>{}; args.size() == 2) room[0] = args[0], room[1] = args[1];
+            float size[2] = {drawn.w, drawn.h}, at[2] = {0.0f, 0.0f};
+            std::vector<float> pos = get(node, "pos", value) ? numbers(value) : std::vector<float>{0.0f, 0.0f};
+            if (pos.size() != 2) return;
+            bool stretched = false;
+            const std::vector<std::string> now = get(node, "constraints", value) ? words(value) : std::vector<std::string>{"left", "top"};
+            for (size_t axis = 0; axis < 2 && axis < now.size(); ++axis) {
+                const std::string& side = now[axis];
+                if (side == "leftright" || side == "topbottom") at[axis] = 0.0f, size[axis] = room[axis], stretched = true;
+                else if (side == "right" || side == "bottom") at[axis] = room[axis] - size[axis];
+                else if (side == "center") at[axis] = (room[axis] - size[axis]) * 0.5f;
+                else if (side == "scale") at[axis] = pos[axis];
+            }
+            set("pos", num(std::round(at[0])) + " " + num(std::round(at[1])));
+            if (stretched) set("size", num(std::round(size[0])) + " " + num(std::round(size[1])));
+        };
         std::vector<std::string> c = get(node, "constraints", value) ? words(value) : std::vector<std::string>{};
         if (c.size() != 2) c = {"left", "top"};
         auto write = [&] {
             if (c[0] == "left" && c[1] == "top") unset("constraints");
             else set("constraints", c[0] + " " + c[1]);
+            if (ImGui::GetIO().KeyAlt) place();
         };
         const char* hs[] = {"left", "center", "right"};
         const char* vs[] = {"top", "center", "bottom"};
@@ -768,7 +793,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(on ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg));
                 if (ImGui::Button("##a", ImVec2(s, s))) c = {hs[col], vs[row]}, write();
                 ImGui::PopStyleColor();
-                itemTip("%s %s", hs[col], vs[row]);
+                itemTip("%s %s\n%s", hs[col], vs[row], tr("Alt + click: also move it there"));
                 ImGui::PopID();
             }
         const char* hAll[] = {"left", "center", "right", "leftright", "scale"};

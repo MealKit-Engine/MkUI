@@ -866,3 +866,4 @@ Sent when the player presses Back (Escape, the gamepad's B) = 플레이어가 �
 Turn on gamepad navigation = 게임패드 이동 켜기
 Nudge = 조금씩 옮기기
 Arrow keys (Shift: 10) = 방향키(Shift: 10)
+Alt + click: also move it there = Alt + 클릭: 그 자리로 옮기기까지
