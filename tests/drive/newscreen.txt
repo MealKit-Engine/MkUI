@@ -1,0 +1,10 @@
+# A new screen is a whole file: nothing to fix, and it takes widgets at once
+command New screen...
+wait 5
+type pause
+key Enter
+wait 10
+expect file ui/pause.ui
+expect no problems
+expect disk ui/pause.ui end
+expect saved

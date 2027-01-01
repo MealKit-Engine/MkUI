@@ -150,7 +150,7 @@ bool App::newScreen(const std::string& name) {
         notify(trf("%s exists already", asset.c_str()), true);
         return false;
     }
-    if (!mkcontract::writeFile(mkcontract::utf8Of(file), "# MkUI screen: " + name + "\n" + uiFormatLine() + "\nboard " + name + " 1920 1080\n")) {
+    if (!mkcontract::writeFile(mkcontract::utf8Of(file), "# MkUI screen: " + name + "\n" + uiFormatLine() + "\nboard " + name + " 1920 1080\nend\n")) {
         notify(trf("Cannot write %s", asset.c_str()), true);
         return false;
     }
