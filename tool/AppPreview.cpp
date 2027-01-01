@@ -815,6 +815,7 @@ void App::drawPreview(double dt) {
 
     // The whole panel takes the mouse (zoom and pan work outside the picture too)
     ImGui::SetCursorScreenPos(cursor);
+    ImGui::SetNextItemAllowOverlap(); // a button over the picture
     ImGui::InvisibleButton("##preview", ImVec2(std::max(avail.x, 1.0f), std::max(avail.y, 1.0f)),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
@@ -1108,6 +1109,16 @@ void App::drawPreview(double dt) {
     if (!pen && !m_interact && !m_eyes.mirrored) drawAnimationPath(*draw, toPanel, lx, ly, 8.0f * ImGui::GetStyle().FontScaleDpi / (fit * unit), hovered && m_drag == 0 && !onSplit);
     else m_timeline.pathHot = -1;
     if (m_showFocus) drawFocusMap(*draw, toPanel);
+    if (m_showFocus && !m_focusMap.stops.empty() && !m_focusMap.navigation && !m_source.exported && m_sourceError.empty()) { // one click under the warning
+        const ImVec2 at = toPanel(0, 0);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + 8.0f * ImGui::GetStyle().FontScaleDpi, at.y + 8.0f * ImGui::GetStyle().FontScaleDpi + ImGui::GetTextLineHeightWithSpacing()));
+        ImGui::SetNextItemAllowOverlap();
+        if (ImGui::Button(tr("Turn on gamepad navigation")) && !m_source.root.children.empty()) {
+            snapshot();
+            setProperty(m_source.root.children[0], "navigation", "");
+            sourceEdited();
+        }
+    }
     if (hoverHandle)
         ImGui::SetMouseCursor(hoverHandle == 1 || hoverHandle == 2   ? ImGuiMouseCursor_ResizeEW
                               : hoverHandle == 4 || hoverHandle == 8 ? ImGuiMouseCursor_ResizeNS

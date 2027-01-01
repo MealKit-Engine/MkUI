@@ -634,6 +634,60 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         doesSomething |= !style && get(node, key, value);
     if (doesSomething) behaviour(), gameData();
 
+    // ---- The screen as a whole (the board)
+    if (!style && node.kind == "board") {
+        section(trn("Screen"));
+        std::vector<float> size = numbers(node.args);
+        if (size.size() == 2) {
+            row(tr("Size"), tr("The size the screen is designed at; \"at\" lines give other shapes their own"));
+            if (ImGui::DragFloat2("##boardsize", size.data(), 2.0f, 64.0f, 16384.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp))
+                node.args = num(std::round(size[0])) + " " + num(std::round(size[1])), changed = true;
+        }
+        std::string fill;
+        const bool filled = get(node, "fill", fill);
+        row(tr("Background"));
+        if (!filled) {
+            if (iconButton(kIconAdd, tr("Add a background"))) set("fill", "#10141CFF");
+        } else {
+            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+            if (words(fill).size() > 1) {
+                if (inputLine("##background", fill) && !trim(fill).empty()) set("fill", fill);
+            } else if (colorValue("##background", fill)) set("fill", fill);
+            if (!window->SkipItems) ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            if (iconButton(kIconRemove, tr("Remove"))) unset("fill");
+        }
+        bool navigation = get(node, "navigation", value);
+        check(tr("Gamepad and keyboard navigation"));
+        if (checkbox(tr("Gamepad and keyboard navigation"), &navigation)) navigation ? set("navigation", "") : unset("navigation");
+        itemTip("%s", tr("Without it the screen is for the mouse and touch only (a HUD)"));
+        std::string first;
+        const bool hasFirst = get(node, "firstFocus", first);
+        row(tr("First focus"), tr("What the gamepad starts on"));
+        if (ImGui::BeginCombo("##firstfocus", hasFirst ? first.c_str() : tr("(the first one)"))) {
+            if (ImGui::Selectable(tr("(the first one)"), !hasFirst) && hasFirst) unset("firstFocus");
+            for (const Node& d : m_doc.nodes)
+                if (d.widget != WidgetKind::None && d.widget != WidgetKind::List && d.widget != WidgetKind::Scroll && !d.name.empty() && ImGui::Selectable(d.name.c_str(), first == d.name)) set("firstFocus", d.name);
+            ImGui::EndCombo();
+        }
+        std::string back;
+        get(node, "back", back);
+        row(tr("Back action"), tr("Sent when the player presses Back (Escape, the gamepad's B)"));
+        const float full = ImGui::CalcItemWidth(), button = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(full - button);
+        bool edited = inputLine("##back", back);
+        if (!window->SkipItems) ImGui::SameLine(0, 0);
+        if (ImGui::ArrowButton("##backpick", ImGuiDir_Down)) ImGui::OpenPopup("##backs");
+        if (ImGui::BeginPopup("##backs")) {
+            std::vector<std::string> actions = {"back", "ui.close", "menu.back"};
+            for (const Node& d : m_doc.nodes)
+                if (!d.action.empty() && std::find(actions.begin(), actions.end(), d.action) == actions.end()) actions.push_back(d.action);
+            for (const std::string& a : actions)
+                if (ImGui::Selectable(a.c_str(), a == back)) back = a, edited = true;
+            ImGui::EndPopup();
+        }
+        if (edited) trim(back).empty() ? unset("back") : set("back", trim(back));
+    }
+
     // ---- Layout: position, size modes, anchors
     if (!style || node.kind == "frame" || get(node, "size", value)) section(trn("Layout"));
     if (!style && node.kind != "board") if (!window->SkipItems) drawArrange();
@@ -826,7 +880,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
     }
     for (const std::string& n : used) // unknown ones too, so they can be taken off
         if (std::find(styleNames.begin(), styleNames.end(), n) == styleNames.end()) styleNames.push_back(n);
-    if (node.kind != "board" || !styleNames.empty() || get(node, "fill", value)) section(trn("Style"));
+    if (node.kind != "board" || !styleNames.empty()) section(trn("Style"));
     if (!styleNames.empty()) {
         std::string joined;
         for (const std::string& n : used) joined += (joined.empty() ? "" : " ") + n;
@@ -849,7 +903,7 @@ bool App::drawInspector(SourceNode& node, const ThemeEntry* style) {
         itemTip("%s", tr("Named property groups from the theme or above the board. Later ones win; the node's own settings win over all"));
     }
     for (const char* key : {"fill", "color"}) {
-        if (!get(node, key, value)) continue;
+        if (!get(node, key, value) || (node.kind == "board" && !style && key == std::string("fill"))) continue; // under Screen
         label(key == std::string("fill") ? tr("Fill") : tr("Text color"), key);
         if (std::string(key) == "color") {
             if (colorValue((std::string("##") + key).c_str(), value)) set(key, value);
