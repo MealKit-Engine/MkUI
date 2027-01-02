@@ -71,7 +71,8 @@ void App::forgetTabs() {
 bool App::saveAll() {
     const std::string was = m_file;
     for (const std::string& f : unsavedScreens()) {
-        if (!openFile(f) || !saveScreen()) return false;
+        // The open one is not opened again: that reads the file over the edits
+        if ((f != m_file && !openFile(f)) || !saveScreen()) return false;
     }
     if (m_file != was && !was.empty()) openFile(was);
     return !themeDirty() || saveTheme();

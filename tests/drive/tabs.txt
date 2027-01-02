@@ -21,3 +21,18 @@ expect file ui/menu.ui
 expect saved
 command Close screen
 expect file ui/other.ui
+# Save all with edits in the screen that is open: they are written, not read over by the file
+open ui/menu.ui
+select play
+drag play 40 0
+command Save all
+expect saved
+expect disk ui/menu.ui pos 200 210
+# A screen deleted by another program while it has edits: Save all writes it again
+open ui/other.ui
+select back
+drag back 40 0
+delete ui/other.ui
+open ui/menu.ui
+command Save all
+expect disk ui/other.ui pos 49 0

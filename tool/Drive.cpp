@@ -163,6 +163,10 @@ std::string App::driveStep(const std::string& line) {
         const auto file = m_host.assets / pathOf(w[1]);
         std::filesystem::last_write_time(file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(2), ec);
         rest(90); // the Designer looks now and then
+    } else if (w[0] == "delete" && n == 2) { // as another program would
+        std::error_code ec;
+        if (!std::filesystem::remove(m_host.assets / pathOf(w[1]), ec)) return "cannot delete " + w[1];
+        rest(90);
     } else if (w[0] == "capture" && n >= 2) { // the window as the last frame left it
         SDL_Surface* shot = SDL_RenderReadPixels(m_renderer, nullptr);
         const bool ok = shot && SDL_SavePNG(shot, after(1).c_str());
