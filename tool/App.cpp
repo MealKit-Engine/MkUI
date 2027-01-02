@@ -482,8 +482,13 @@ void App::scanFiles() {
 bool App::openFile(const std::string& uiPath) {
     std::string text;
     if (!m_host.readFile(uiPath, text)) {
-        notify(trf("Cannot read %s", uiPath.c_str()), true);
-        return false;
+        // Deleted by another program: edits kept here are what is left of it, and saving writes the file again
+        const auto it = m_kept.find(uiPath);
+        if (it == m_kept.end() || it->second.text == it->second.savedText) {
+            notify(trf("Cannot read %s", uiPath.c_str()), true);
+            return false;
+        }
+        text = it->second.savedText;
     }
     Kept kept;
     bool hadKept = false;

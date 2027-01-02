@@ -1505,7 +1505,7 @@ void App::drawUnsavedDialog() {
     if (!closing && themeDirty()) files.push_back(std::string("assets/") + kThemeFile);
     switch (mkkit::unsavedDialog(files, iconFont)) {
     case mkkit::UnsavedAnswer::Save:
-        if (closing ? openFile(std::string(m_closing)) && saveScreen() : saveAll()) proceed(); // else the notice says why, and the question stays
+        if (closing ? (m_closing == m_file || openFile(std::string(m_closing))) && saveScreen() : saveAll()) proceed(); // else the notice says why, and the question stays
         break;
     case mkkit::UnsavedAnswer::Discard:
         if (!closing) { // drop the edits
