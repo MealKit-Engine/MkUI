@@ -2086,6 +2086,12 @@ void testPrompts() {
     check(b.ui.textOf(b.screen, "a") == "Press <cap:Return> now", "a prompt shows the theme's text for the key");
     check(b.ui.textOf(b.screen, "b") == "<cap:W><cap:A><cap:S><cap:D>", "an action on several keys shows them all");
     check(b.ui.textOf(b.screen, "c") == "<cap:-> <cap:?>" && b.errors().find("no input action 'nope'") != std::string::npos, "nothing bound, and an unknown action (reported)");
+    Bench brackets;
+    brackets.open("@format ui 1\nboard t 1000 500\n  text a\n    content Settings (<action:free>)!\n  end\n  text b\n    content \xE8\xA8\xAD\xE5\xAE\x9A\xEF\xBC\x88<action:free>\xEF\xBC\x89\n  end\n"
+                  "  text c\n    content Go (<action:confirm>)\n  end\nend\n", "@format ui 1\n");
+    check(brackets.ui.textOf(brackets.screen, "a") == "Settings!" && brackets.ui.textOf(brackets.screen, "b") == "\xE8\xA8\xAD\xE5\xAE\x9A",
+          "empty brackets go with a prompt that has nothing to show");
+    check(brackets.ui.textOf(brackets.screen, "c") == "Go (<cap:Enter>)", "brackets around a bound action stay");
     b.host.pad = true;
     b.frame();
     check(b.ui.textOf(b.screen, "a") == "Press <img:ui/prompts/a.png> now", "with a gamepad the same text shows its picture");
