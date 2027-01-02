@@ -59,7 +59,7 @@ Styles apply only where they are named, and `id`/`set` lines can't be in one. `s
 
 | Lines | What they do |
 |---|---|
-| `<action:confirm>` in a text | The key or button bound to that action on the device used last (`Host::actionInputs`; `mkui::bindingInputs` picks it out of a binding). Drawn as a keycap, or as the theme's `prompt <input> <picture or text>` (`prompt pad.A ui/prompts/a.png`) |
+| `<action:confirm>` in a text | The key or button bound to that action on the device used last (`Host::actionInputs`; `mkui::bindingInputs` picks it out of a binding). Drawn as a keycap, or as the theme's `prompt <input> <picture or text>` (`prompt pad.A ui/prompts/a.png`). `Settings (<action:x>)` is "Settings" when nothing is bound |
 | `safeArea`, `bleed` | The children stay out of `Viewport::safe` (notch, system bars) and `System::setSafeMargin` (TV edges); a `bleed` child goes to the edges all the same |
 | `at portrait\|landscape\|ultrawide\|aspect <op> <n> <property line>` | The line applies while the screen has that shape (width / height; portrait below 1, ultrawide from 2.3). On the board, `at portrait size 1080 1920` changes the reference size |
 | `at width\|height <op> <n>`, `at dpi <op> <n>`, `at device desktop\|phone\|tablet\|handheld\|tv\|headset` | The same by how large the screen is in the hand (`width` and `height` are pixels at 96 dpi, so 1080 pixels at 480 dpi are 216), how fine it is, and what it is (`Viewport::dpi`, `Viewport::device`). Several in a row must all hold: `at device phone at portrait gap 8` |

@@ -332,6 +332,21 @@ void System::Impl::appendCounting(std::string& out, RNode& n, size_t which, cons
     appendValue(out, shown, spec, binder, locale);
 }
 
+namespace {
+// "Settings (<action:menu.settings>)" where nothing is bound: just "Settings", without the empty brackets and the space before them.
+// rest: what follows the prompt; i: the last character read, moved over the closing bracket
+bool dropBrackets(std::string& before, std::string_view rest, size_t& i) {
+    for (const auto& [open, close] : {std::pair<std::string_view, std::string_view>{"(", ")"}, {"\xEF\xBC\x88", "\xEF\xBC\x89"}}) { // also full width
+        if (!before.ends_with(open) || !rest.starts_with(close)) continue;
+        before.resize(before.size() - open.size());
+        while (!before.empty() && before.back() == ' ') before.pop_back();
+        i += close.size();
+        return true;
+    }
+    return false;
+}
+} // namespace
+
 // "<action:name>": the inputs bound to the action, each as the theme's picture or text for it, or its name on a keycap
 void System::Impl::expandPrompts(Screen& s, const Node& d, std::string& text) {
     promptBuf.clear();
@@ -348,6 +363,8 @@ void System::Impl::expandPrompts(Screen& s, const Node& d, std::string& text) {
         if (!host.actionInputs(actionBuf, inputsBuf)) {
             bindingError(s, "no input action '" + actionBuf + "' (text " + d.name + ")");
             inputsBuf = "?";
+        } else if (inputsBuf.empty() && dropBrackets(promptBuf, src.substr(close + 1), i)) {
+            continue;
         } else if (inputsBuf.empty()) {
             inputsBuf = "-"; // nothing bound on this device
         }
