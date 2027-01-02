@@ -1,0 +1,8 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name HarfBuzz
+version 15.1.0
+license MIT-old
+source https://github.com/harfbuzz/harfbuzz
+licenseFile COPYING
+part Universal Shaping Engine data by Microsoft | COPYING-ms-use
+# Not in the repository: CMakeLists.txt downloads it. COPYING and COPYING-ms-use (src/ms-use/COPYING) are from that archive.
