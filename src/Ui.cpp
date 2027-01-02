@@ -1,5 +1,7 @@
 #include "UiImpl.h"
 
+#include <span>
+
 #include "mkui/Draw.h"
 
 namespace mkui {
@@ -525,20 +527,21 @@ void System::Impl::reloadChanged() {
 
 std::string bindingInputs(std::string_view kind, std::string_view keys, std::string_view mouse, std::string_view pad, bool gamepad) {
     const auto take = [](std::string_view list, const char* device, size_t most) {
-        std::vector<std::string_view> words;
-        for (size_t i = 0; i < list.size() && words.size() < most;) {
+        std::string_view words[4]; // not a vector: a prompt is asked for every frame (most is 4 at most)
+        size_t count = 0;
+        for (size_t i = 0; i < list.size() && count < most;) {
             size_t end = list.find_first_of(" \t", i);
             if (end == std::string_view::npos) end = list.size();
             std::string_view w = list.substr(i, end - i);
             if (w.size() > 1 && w[0] == '-') w.remove_prefix(1); // "-DPadDown": the negative side
-            if (!w.empty() && w != "-") words.push_back(w);
+            if (!w.empty() && w != "-") words[count++] = w;
             i = end + 1;
             const bool whole = w.ends_with("Stick") || w.ends_with("X") || w.ends_with("Y") || w == "DPad"; // one input for every direction
             if (whole && w.size() > 1) break;
         }
-        if (words.size() == 4) std::swap(words[1], words[2]); // up down left right -> up left down right, as the keys lie
+        if (count == 4) std::swap(words[1], words[2]); // up down left right -> up left down right, as the keys lie
         std::string out;
-        for (const std::string_view w : words) {
+        for (const std::string_view w : std::span(words, count)) {
             if (!out.empty()) out += ' ';
             out += device;
             out += w;
